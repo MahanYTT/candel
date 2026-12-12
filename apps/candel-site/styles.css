@@ -25,6 +25,48 @@
   --font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+
+[data-theme="dark"] {
+  --bg: #0c0e12;
+  --surface: #13161d;
+  --surface-subtle: #181c25;
+  --ink: #f4f5f7;
+  --ink-secondary: #a1a8b8;
+  --ink-muted: #6c7486;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+}
+
+[data-theme="dark"] .btn-dark {
+  background: #ffffff;
+  color: #090d16;
+}
+
+[data-theme="dark"] .btn-dark:hover {
+  background: #e5e7eb;
+}
+
+[data-theme="dark"] .btn-light,
+[data-theme="dark"] .prov-pill,
+[data-theme="dark"] .prov-readout,
+[data-theme="dark"] .search-input-wrap,
+[data-theme="dark"] .search-row,
+[data-theme="dark"] .layer-row {
+  background: #13161d;
+  color: var(--ink);
+  border-color: var(--border);
+}
+
+[data-theme="dark"] .prov-pill.active,
+[data-theme="dark"] .switch.on {
+  background: #ffffff;
+  color: #090d16;
+}
+
+[data-theme="dark"] .switch.on::after {
+  background: #090d16;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
   margin: 0;
@@ -66,90 +108,221 @@ button {
   padding: 0 24px;
 }
 
-/* Floating Minimalist Navbar */
-.nav-wrap {
+/* Liner-Inspired Floating Split-Island Navbar */
+.hb {
   position: sticky;
-  top: 14px;
-  z-index: 50;
-  padding: 0 20px;
-  pointer-events: none;
+  top: 0;
+  z-index: 60;
+  width: 100%;
+  --island-bg: linear-gradient(to bottom, rgba(255, 255, 255, 0.72), rgba(220, 240, 224, 0.72));
+  --island-bg-hover: linear-gradient(to bottom, rgba(255, 255, 255, 0.88), rgba(220, 240, 224, 0.88));
+  --island-ink: #12151c;
+  --island-dim: rgba(18, 21, 28, 0.62);
+  --pill-bg: rgba(255, 255, 255, 0.72);
+  --glow-0: rgba(190, 232, 200, 0.22);
+  --glow-1: rgba(190, 232, 200, 0.36);
+  --glow-2: rgba(190, 232, 200, 0.14);
 }
 
-.nav {
-  pointer-events: auto;
-  max-width: 820px;
-  margin: 0 auto;
-  height: 52px;
-  padding: 6px 7px 6px 14px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.82);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid rgba(9, 13, 22, 0.08);
-  box-shadow:
-    0 6px 24px -8px rgba(9, 13, 22, 0.09),
-    0 1px 2px rgba(9, 13, 22, 0.04);
+[data-theme="dark"] .hb {
+  --island-bg: linear-gradient(to bottom, rgba(255, 255, 255, 0.06), rgba(185, 225, 195, 0.12));
+  --island-bg-hover: linear-gradient(to bottom, rgba(255, 255, 255, 0.1), rgba(185, 225, 195, 0.18));
+  --island-ink: #ffffff;
+  --island-dim: rgba(255, 255, 255, 0.68);
+  --pill-bg: rgba(255, 255, 255, 0.11);
+  --glow-0: rgba(160, 215, 175, 0.1);
+  --glow-1: rgba(160, 215, 175, 0.15);
+  --glow-2: rgba(160, 215, 175, 0.05);
+}
+
+.hb-fade {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 92px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, var(--bg) 32%, transparent);
+}
+
+.hb-glow {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 260px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, var(--glow-0) 0, var(--glow-1) 60px, var(--glow-2) 140px, transparent 260px);
+}
+
+.hb-row {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 14px 24px;
 }
 
-.brand {
+.hb-logo {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-weight: 600;
-  font-size: 0.94rem;
-  letter-spacing: -0.03em;
+  gap: 10px;
+  flex: none;
   color: var(--ink);
+  transition: opacity 0.2s ease;
 }
 
-.brand-logo {
-  width: 22px;
+.hb-logo:hover {
+  opacity: 0.78;
+}
+
+.hb-mark {
+  width: 28px;
   height: 22px;
   display: block;
+  flex: none;
 }
 
-.nav-links {
+.hb-wordmark {
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.hb-center {
   display: flex;
   align-items: center;
-  gap: 4px;
-  font-size: 0.84rem;
-  font-weight: 500;
-  color: var(--ink-secondary);
+  justify-content: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
 }
 
-.nav-links a {
-  padding: 6px 11px;
+.hb-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.hb-island {
+  display: inline-flex;
+  align-items: center;
+  height: 44px;
   border-radius: 999px;
-  transition: color 0.14s ease, background 0.14s ease;
+  background: var(--island-bg);
+  -webkit-backdrop-filter: blur(22px);
+  backdrop-filter: blur(22px);
+  color: var(--island-ink);
+  border: 1px solid var(--border);
+  transition: background 0.22s ease;
 }
 
-.nav-links a:hover {
-  color: var(--ink);
-  background: rgba(9, 13, 22, 0.05);
+.hb-links {
+  position: relative;
+  padding: 5px;
+  gap: 0;
 }
 
-.nav-actions {
-  display: flex;
+.hb-pill {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: 0;
+  width: 0;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s ease;
+}
+
+.hb-links:hover .hb-pill,
+.hb-links:focus-within .hb-pill {
+  opacity: 1;
+}
+
+.hb-link {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 14.5px;
+  font-weight: 500;
+  color: var(--island-dim);
+  white-space: nowrap;
+  transition: color 0.2s ease;
 }
 
-.icon-link {
+.hb-link:hover {
+  color: var(--island-ink);
+}
+
+.hb-github {
+  gap: 8px;
+  padding: 0 18px;
+  font-size: 14.5px;
+  font-weight: 500;
+}
+
+.hb-github:hover {
+  background: var(--island-bg-hover);
+}
+
+.theme-toggle {
+  padding: 4px;
+  gap: 2px;
+}
+
+.theme-opt {
   width: 34px;
   height: 34px;
   border-radius: 999px;
   display: grid;
   place-items: center;
-  color: var(--ink-secondary);
-  transition: color 0.14s ease, background 0.14s ease;
+  color: var(--island-dim);
+  transition: background 0.18s ease, color 0.18s ease;
 }
 
-.icon-link:hover {
-  color: var(--ink);
-  background: rgba(9, 13, 22, 0.06);
+.theme-opt:hover {
+  color: var(--island-ink);
+}
+
+.theme-opt[aria-pressed="true"] {
+  background: var(--pill-bg);
+  color: var(--island-ink);
+}
+
+.hb-cta {
+  padding: 0 18px;
+  font-size: 14px;
+  font-weight: 600;
+  background: var(--ink);
+  color: var(--bg);
+  border-color: transparent;
+}
+
+.hb-cta:hover {
+  opacity: 0.88;
+}
+
+@media (max-width: 860px) {
+  .hb-links {
+    display: none;
+  }
+  .hb-row {
+    padding: 12px 16px;
+  }
 }
 
 /* Buttons */

@@ -453,6 +453,38 @@
     });
   }
 
+
+  // Sliding hover pill on Liner-style nav island
+  const navLinks = document.querySelectorAll(".hb-link");
+  const pill = document.getElementById("hb-pill");
+  if (pill && navLinks.length) {
+    const movePill = (el) => {
+      pill.style.width = `${el.offsetWidth}px`;
+      pill.style.transform = `translateX(${el.offsetLeft}px)`;
+    };
+    navLinks.forEach((link) => {
+      link.addEventListener("mouseenter", () => movePill(link));
+      link.addEventListener("focus", () => movePill(link));
+    });
+  }
+
+  // Light / Dark theme toggle
+  const setTheme = (mode) => {
+    if (mode === "dark") document.documentElement.setAttribute("data-theme", "dark");
+    else document.documentElement.removeAttribute("data-theme");
+    document.querySelectorAll("[data-theme-set]").forEach((b) => {
+      b.setAttribute("aria-pressed", String(b.dataset.themeSet === mode));
+    });
+    try { localStorage.setItem("candel-theme", mode); } catch (_) {}
+  };
+  document.querySelectorAll("[data-theme-set]").forEach((btn) => {
+    btn.addEventListener("click", () => setTheme(btn.dataset.themeSet));
+  });
+  try {
+    const saved = localStorage.getItem("candel-theme");
+    if (saved === "dark" || saved === "light") setTheme(saved);
+  } catch (_) {}
+
   window.addEventListener("resize", draw);
   loadSym("BTC/USDT");
 })();
