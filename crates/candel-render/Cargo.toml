@@ -1,0 +1,14 @@
+[package]
+name = "candel-render"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "wgpu instanced GPU chart renderer and camera-relative WGSL shaders for Candel."
+
+[dependencies]
+candel-core = { path = "../candel-core" }
+bytemuck.workspace = true
+wgpu.workspace = true

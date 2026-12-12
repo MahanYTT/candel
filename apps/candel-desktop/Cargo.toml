@@ -1,0 +1,15 @@
+[package]
+name = "candel-desktop"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Native macOS/Windows/Linux desktop trading terminal for Candel (candel.app)."
+
+[dependencies]
+candel-core = { path = "../../crates/candel-core" }
+candel-render = { path = "../../crates/candel-render" }
+eframe.workspace = true
+egui.workspace = true
