@@ -1,6 +1,10 @@
 // Candel (https://candel.app) — Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
+use candel_ai::{
+    build_market_context, deterministic_structure_plan, AiProvider, ChartCopilot, CopilotPlan,
+    CopilotRequest, EnvKeyStore, KeyStore, MarketBias, ProviderConfig,
+};
 use candel_compute::{
     compute_fib_levels, compute_risk_reward, to_heikin_ashi, BollingerBands, BollingerPoint, Ema,
     Rsi, Supertrend, SupertrendPoint, Vwap, VwapPoint,
@@ -11,12 +15,13 @@ use candel_core::{
 };
 use candel_render::ChartCamera;
 use eframe::egui;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Candel — candel.app (v0.3)")
-            .with_inner_size([1480.0_f32, 920.0_f32]),
+            .with_title("Candel — candel.app (v0.4 AI Core)")
+            .with_inner_size([1520.0_f32, 940.0_f32]),
         ..Default::default()
     };
     eframe::run_native(
@@ -35,6 +40,27 @@ enum ActiveTool {
     FibRetracement,
     LongPosition,
     ShortPosition,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RightPanelTab {
+    AiCopilot,
+    ObjectTree,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopilotBackend {
+    LocalOffline,
+    Provider(AiProvider),
+}
+
+impl CopilotBackend {
+    fn label(self) -> &'static str {
+        match self {
+            Self::LocalOffline => "Local (Offline Engine)",
+            Self::Provider(p) => p.display_name(),
+        }
+    }
 }
 
 struct IndicatorCache {
@@ -69,7 +95,8 @@ struct CandelApp {
     pending_anchor: Option<AnchorPoint>,
     magnet_mode: bool,
     show_ai_layers: bool,
-    show_object_tree: bool,
+    show_right_panel: bool,
+    right_tab: RightPanelTab,
     show_ema20: bool,
     show_ema50: bool,
     show_bb: bool,
@@ -77,6 +104,17 @@ struct CandelApp {
     show_supertrend: bool,
     show_rsi: bool,
     status_msg: String,
+
+    // v0.4 AI Copilot state
+    ai_backend: CopilotBackend,
+    ai_model: String,
+    ai_api_key: String,
+    ai_base_url: String,
+    ai_prompt: String,
+    ai_busy: bool,
+    ai_last_plan: Option<CopilotPlan>,
+    ai_tx: Sender<Result<CopilotPlan, String>>,
+    ai_rx: Receiver<Result<CopilotPlan, String>>,
 }
 
 impl CandelApp {
@@ -92,6 +130,8 @@ impl CandelApp {
         };
         camera.auto_fit_y(&raw_candles);
 
+        let (ai_tx, ai_rx) = mpsc::channel();
+
         Self {
             raw_candles,
             ha_candles,
@@ -102,15 +142,27 @@ impl CandelApp {
             pending_anchor: None,
             magnet_mode: true,
             show_ai_layers: true,
-            show_object_tree: true,
+            show_right_panel: true,
+            right_tab: RightPanelTab::AiCopilot,
             show_ema20: true,
             show_ema50: false,
             show_bb: false,
             show_vwap: true,
             show_supertrend: false,
             show_rsi: true,
-            status_msg: "v0.3 Ready — 100k candles | O(1) indicators + full Human-AI drawing bus"
+            status_msg:
+                "v0.4 AI Core Ready — 100k candles | BYOK Copilot + 100% Human-AI drawing parity"
+                    .into(),
+            ai_backend: CopilotBackend::LocalOffline,
+            ai_model: AiProvider::OpenAi.default_model().into(),
+            ai_api_key: String::new(),
+            ai_base_url: String::new(),
+            ai_prompt: "Mark key liquidity levels, swing Fib retracement, and a 2.5R trade plan"
                 .into(),
+            ai_busy: false,
+            ai_last_plan: None,
+            ai_tx,
+            ai_rx,
         }
     }
 
@@ -277,104 +329,92 @@ impl CandelApp {
         }
     }
 
-    fn run_demo_ai_structure_pass(&mut self) {
-        let range = self.camera.visible_range(self.raw_candles.len());
-        if range.len() < 15 {
+    fn apply_copilot_plan(&mut self, plan: CopilotPlan) {
+        let count = plan.envelopes.len();
+        for env in &plan.envelopes {
+            let _ = self.bus.dispatch(env.clone());
+        }
+        self.status_msg = format!(
+            "AI ({}) dispatched {count} ChartCommands — bias: {:?}",
+            plan.agent_id, plan.bias
+        );
+        self.ai_last_plan = Some(plan);
+    }
+
+    fn trigger_copilot(&mut self, ctx: &egui::Context, force_local: bool) {
+        if self.ai_busy {
             return;
         }
-        let slice = &self.raw_candles[range.clone()];
-        let (min_idx, min_c) = slice
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, c)| c.low)
-            .unwrap_or((0, &slice[0]));
-        let (max_idx, max_c) = slice
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, c)| c.high)
-            .unwrap_or((slice.len() - 1, &slice[slice.len() - 1]));
+        let range = self.camera.visible_range(self.raw_candles.len());
+        let start = range.start.saturating_sub(120);
+        let slice = &self.raw_candles[start..range.end];
+        let market_ctx = build_market_context(self.bus.state(), slice, 80, None);
+        let prompt = self.ai_prompt.clone();
 
-        let ai_actor = Actor::Ai {
-            agent_id: "structure-council".into(),
-            rationale: Some("Visible swing Fib + liquidity demand zone".into()),
+        if force_local || matches!(self.ai_backend, CopilotBackend::LocalOffline) {
+            let plan = deterministic_structure_plan(&market_ctx, &prompt);
+            self.apply_copilot_plan(plan);
+            return;
+        }
+
+        let CopilotBackend::Provider(provider) = self.ai_backend else {
+            return;
         };
+        let api_key = if self.ai_api_key.trim().is_empty() {
+            EnvKeyStore.get_key(provider)
+        } else {
+            Some(self.ai_api_key.trim().to_string())
+        };
+        let mut cfg = ProviderConfig::new(provider, api_key);
+        if !self.ai_model.trim().is_empty() {
+            cfg.model = self.ai_model.trim().to_string();
+        }
+        if !self.ai_base_url.trim().is_empty() {
+            cfg.base_url = Some(self.ai_base_url.trim().to_string());
+        }
 
-        // 1. AI Fib Retracement from swing low to swing high
-        let fib = DrawingObject::new(
-            "AI: Structure",
-            ai_actor.clone(),
-            DrawingTool::FibRetracement {
-                levels: vec![
-                    0.0_f32, 0.236_f32, 0.382_f32, 0.5_f32, 0.618_f32, 0.786_f32, 1.0_f32,
-                ],
-                extend_right: false,
-            },
-            vec![
-                AnchorPoint {
-                    timestamp_ns: min_c.timestamp_ns,
-                    price: min_c.low,
-                },
-                AnchorPoint {
-                    timestamp_ns: max_c.timestamp_ns,
-                    price: max_c.high,
-                },
-            ],
-            DrawingStyle {
-                stroke_color: "#38BDF8".into(),
-                label: Some("AI Swing Fib".into()),
-                ..Default::default()
-            },
-        );
-        let _ = self.bus.dispatch(CommandEnvelope::new(
-            ai_actor.clone(),
-            ChartCommand::DrawObject { object: fib },
-        ));
+        let req = CopilotRequest {
+            prompt,
+            context: market_ctx,
+            provider_config: cfg,
+        };
+        let tx = self.ai_tx.clone();
+        let repaint_ctx = ctx.clone();
+        self.ai_busy = true;
+        self.status_msg = format!("Running {} copilot...", provider.display_name());
 
-        // 2. AI Long Position R:R Box at 0.618 retrace
-        let span = max_c.high.to_f64() - min_c.low.to_f64();
-        let entry = max_c.high.to_f64() - span * 0.618;
-        let sl = min_c.low.to_f64() - span * 0.05;
-        let tp = max_c.high.to_f64();
-        let start_bar = range.start + min_idx.max(max_idx);
-        let end_bar = (start_bar + 20).min(self.raw_candles.len().saturating_sub(1));
-        let rr_box = DrawingObject::new(
-            "AI: Scenarios",
-            ai_actor.clone(),
-            DrawingTool::LongPosition {
-                entry: Price::from_f64(entry),
-                stop_loss: Price::from_f64(sl),
-                take_profit: Price::from_f64(tp),
-                risk_percent: Some(1.0_f32),
-            },
-            vec![
-                AnchorPoint {
-                    timestamp_ns: self.raw_candles[start_bar].timestamp_ns,
-                    price: Price::from_f64(entry),
-                },
-                AnchorPoint {
-                    timestamp_ns: self.raw_candles[end_bar].timestamp_ns,
-                    price: Price::from_f64(entry),
-                },
-            ],
-            DrawingStyle {
-                label: Some("AI 0.618 Long Plan".into()),
-                ..Default::default()
-            },
-        );
-        let _ = self.bus.dispatch(CommandEnvelope::new(
-            ai_actor,
-            ChartCommand::DrawObject { object: rr_box },
-        ));
-
-        self.status_msg = format!(
-            "AI plotted Swing Fib + 0.618 Long R:R plan ({} objects on bus)",
-            self.bus.state().drawings.len()
-        );
+        std::thread::spawn(move || {
+            let result = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt.block_on(async move {
+                    ChartCopilot::new()
+                        .run(&req)
+                        .await
+                        .map_err(|e| e.to_string())
+                }),
+                Err(e) => Err(format!("async runtime error: {e}")),
+            };
+            let _ = tx.send(result);
+            repaint_ctx.request_repaint();
+        });
     }
 }
 
 impl eframe::App for CandelApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Poll async BYOK AI Copilot responses without blocking the UI thread
+        while let Ok(res) = self.ai_rx.try_recv() {
+            self.ai_busy = false;
+            match res {
+                Ok(plan) => self.apply_copilot_plan(plan),
+                Err(err) => {
+                    self.status_msg = format!("AI Copilot error: {err}");
+                }
+            }
+        }
+
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.active_tool = ActiveTool::Cursor;
             self.pending_anchor = None;
@@ -423,7 +463,7 @@ impl eframe::App for CandelApp {
 
                 ui.separator();
                 if ui.button("AI: Auto-Structure").clicked() {
-                    self.run_demo_ai_structure_pass();
+                    self.trigger_copilot(ctx, true);
                 }
                 if ui.button("Undo").clicked() {
                     let _ = self.bus.undo();
@@ -432,7 +472,7 @@ impl eframe::App for CandelApp {
                     let _ = self.bus.redo();
                 }
                 ui.checkbox(&mut self.show_ai_layers, "AI Layers");
-                ui.checkbox(&mut self.show_object_tree, "Objects");
+                ui.checkbox(&mut self.show_right_panel, "Sidebar");
             });
         });
 
@@ -464,51 +504,176 @@ impl eframe::App for CandelApp {
                 ui.checkbox(&mut self.magnet_mode, "Magnet");
             });
 
-        // Right object tree & layer inspector
-        if self.show_object_tree {
-            egui::SidePanel::right("object_tree")
-                .exact_width(240.0_f32)
+        // Right Sidebar: AI Copilot (v0.4) & Object Tree
+        if self.show_right_panel {
+            egui::SidePanel::right("right_sidebar")
+                .exact_width(290.0_f32)
                 .show(ctx, |ui| {
-                    ui.heading("Object Tree");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(
+                            &mut self.right_tab,
+                            RightPanelTab::AiCopilot,
+                            "AI Copilot",
+                        );
+                        ui.selectable_value(
+                            &mut self.right_tab,
+                            RightPanelTab::ObjectTree,
+                            format!("Objects ({})", self.bus.state().drawings.len()),
+                        );
+                    });
                     ui.separator();
-                    let objects: Vec<DrawingObject> =
-                        self.bus.state().drawings.values().cloned().collect();
-                    if objects.is_empty() {
-                        ui.label("No drawings yet. Pick a tool or click AI: Auto-Structure.");
-                    }
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        for obj in objects {
-                            ui.group(|ui| {
-                                let badge = match &obj.author {
-                                    Actor::Human => "HUMAN",
-                                    Actor::Ai { .. } => "AI",
-                                };
-                                let title = obj
-                                    .style
-                                    .label
-                                    .clone()
-                                    .unwrap_or_else(|| format!("{:?}", obj.tool));
-                                ui.label(format!("[{badge}] {title}"));
-                                ui.small(format!("Layer: {}", obj.layer_id));
-                                ui.horizontal(|ui| {
-                                    if matches!(obj.author, Actor::Ai { .. })
-                                        && ui.small_button("Keep").clicked()
-                                    {
-                                        let _ = self.bus.dispatch(CommandEnvelope::new(
-                                            Actor::Human,
-                                            ChartCommand::PromoteAiObjectToHuman { id: obj.id },
-                                        ));
+
+                    match self.right_tab {
+                        RightPanelTab::AiCopilot => {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                ui.label("Provider (BYOK):");
+                                let prev_backend = self.ai_backend;
+                                egui::ComboBox::from_id_salt("ai_provider")
+                                    .selected_text(self.ai_backend.label())
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut self.ai_backend,
+                                            CopilotBackend::LocalOffline,
+                                            CopilotBackend::LocalOffline.label(),
+                                        );
+                                        for &p in AiProvider::ALL {
+                                            ui.selectable_value(
+                                                &mut self.ai_backend,
+                                                CopilotBackend::Provider(p),
+                                                p.display_name(),
+                                            );
+                                        }
+                                    });
+                                if prev_backend != self.ai_backend {
+                                    if let CopilotBackend::Provider(p) = self.ai_backend {
+                                        self.ai_model = p.default_model().into();
                                     }
-                                    if ui.small_button("Delete").clicked() {
-                                        let _ = self.bus.dispatch(CommandEnvelope::new(
-                                            Actor::Human,
-                                            ChartCommand::DeleteObject { id: obj.id },
-                                        ));
+                                }
+
+                                if let CopilotBackend::Provider(p) = self.ai_backend {
+                                    ui.add_space(4.0_f32);
+                                    ui.label("Model:");
+                                    ui.text_edit_singleline(&mut self.ai_model);
+                                    if p.requires_api_key() {
+                                        ui.label("API Key (or env var):");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.ai_api_key)
+                                                .password(true)
+                                                .hint_text("sk-... / leave blank for env"),
+                                        );
+                                    } else {
+                                        ui.label("Ollama URL (optional):");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.ai_base_url)
+                                                .hint_text("http://127.0.0.1:11434"),
+                                        );
+                                    }
+                                }
+
+                                ui.add_space(6.0_f32);
+                                ui.label("Prompt:");
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut self.ai_prompt)
+                                        .desired_rows(3)
+                                        .desired_width(f32::INFINITY),
+                                );
+
+                                ui.add_space(6.0_f32);
+                                ui.horizontal(|ui| {
+                                    let run_btn = ui.add_enabled(
+                                        !self.ai_busy,
+                                        egui::Button::new(if self.ai_busy {
+                                            "Analyzing..."
+                                        } else {
+                                            "Run Copilot"
+                                        }),
+                                    );
+                                    if run_btn.clicked() {
+                                        self.trigger_copilot(ctx, false);
+                                    }
+                                    if ui.button("Clear AI").clicked() {
+                                        for layer in
+                                            ["AI: Structure", "AI: Liquidity", "AI: Scenarios"]
+                                        {
+                                            let _ = self.bus.dispatch(CommandEnvelope::new(
+                                                Actor::Human,
+                                                ChartCommand::DeleteLayer {
+                                                    layer_id: layer.into(),
+                                                },
+                                            ));
+                                        }
+                                        self.status_msg = "Cleared AI layers".into();
                                     }
                                 });
+
+                                if let Some(plan) = &self.ai_last_plan {
+                                    ui.separator();
+                                    let (bias_txt, bias_col) = match plan.bias {
+                                        MarketBias::Bullish => {
+                                            ("BULLISH", egui::Color32::from_rgb(34, 197, 94))
+                                        }
+                                        MarketBias::Bearish => {
+                                            ("BEARISH", egui::Color32::from_rgb(239, 68, 68))
+                                        }
+                                        MarketBias::Neutral => {
+                                            ("NEUTRAL", egui::Color32::from_rgb(148, 163, 184))
+                                        }
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.colored_label(bias_col, bias_txt);
+                                        ui.small(format!(
+                                            "conf {:.0}% • {} cmds",
+                                            plan.confidence * 100.0_f32,
+                                            plan.envelopes.len()
+                                        ));
+                                    });
+                                    ui.label(&plan.summary);
+                                }
                             });
                         }
-                    });
+                        RightPanelTab::ObjectTree => {
+                            let objects: Vec<DrawingObject> =
+                                self.bus.state().drawings.values().cloned().collect();
+                            if objects.is_empty() {
+                                ui.label("No drawings yet. Pick a tool or run AI Copilot to draw.");
+                            }
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                for obj in objects {
+                                    ui.group(|ui| {
+                                        let badge = match &obj.author {
+                                            Actor::Human => "HUMAN",
+                                            Actor::Ai { .. } => "AI",
+                                        };
+                                        let title = obj
+                                            .style
+                                            .label
+                                            .clone()
+                                            .unwrap_or_else(|| format!("{:?}", obj.tool));
+                                        ui.label(format!("[{badge}] {title}"));
+                                        ui.small(format!("Layer: {}", obj.layer_id));
+                                        ui.horizontal(|ui| {
+                                            if matches!(obj.author, Actor::Ai { .. })
+                                                && ui.small_button("Keep").clicked()
+                                            {
+                                                let _ = self.bus.dispatch(CommandEnvelope::new(
+                                                    Actor::Human,
+                                                    ChartCommand::PromoteAiObjectToHuman {
+                                                        id: obj.id,
+                                                    },
+                                                ));
+                                            }
+                                            if ui.small_button("Delete").clicked() {
+                                                let _ = self.bus.dispatch(CommandEnvelope::new(
+                                                    Actor::Human,
+                                                    ChartCommand::DeleteObject { id: obj.id },
+                                                ));
+                                            }
+                                        });
+                                    });
+                                }
+                            });
+                        }
+                    }
                 });
         }
 
@@ -535,7 +700,6 @@ impl eframe::App for CandelApp {
                         rect.bottom() - ((v.clamp(0.0, 100.0) / 100.0) as f32) * rect.height()
                     };
 
-                    // 70 / 30 reference lines
                     for lvl in [30.0, 50.0, 70.0] {
                         let y = rsi_y(lvl);
                         painter.line_segment(

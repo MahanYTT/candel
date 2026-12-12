@@ -9,6 +9,7 @@ homepage.workspace = true
 description = "Ultra-lean ARM64/x86_64 backend daemon for Candel (optimized for Raspberry Pi 5)."
 
 [dependencies]
+candel-ai = { path = "../../crates/candel-ai" }
 candel-core = { path = "../../crates/candel-core" }
 candel-feed = { path = "../../crates/candel-feed" }
 candel-store = { path = "../../crates/candel-store" }

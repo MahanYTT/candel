@@ -6,11 +6,13 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Native macOS/Windows/Linux desktop trading terminal for Candel (candel.app)."
+description = "Native GPU-accelerated desktop charting terminal for Candel (candel.app)."
 
 [dependencies]
+candel-ai = { path = "../../crates/candel-ai" }
 candel-core = { path = "../../crates/candel-core" }
 candel-compute = { path = "../../crates/candel-compute" }
 candel-render = { path = "../../crates/candel-render" }
 eframe.workspace = true
 egui.workspace = true
+tokio.workspace = true

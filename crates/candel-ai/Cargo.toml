@@ -1,0 +1,19 @@
+[package]
+name = "candel-ai"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Provider-agnostic BYOK AI gateway, dual-modal market context serializer, and autonomous ChartCommand copilot for Candel."
+
+[dependencies]
+candel-core = { path = "../candel-core" }
+candel-compute = { path = "../candel-compute" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true

@@ -8,10 +8,14 @@ use axum::{
     },
     http::StatusCode,
     response::IntoResponse,
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
-use candel_core::{Candle, CommandBus, Symbol, Timeframe};
+use candel_ai::{
+    build_market_context, deterministic_structure_plan, AiProvider, ChartCopilot, CopilotPlan,
+    CopilotRequest, EnvKeyStore, KeyStore, ProviderConfig,
+};
+use candel_core::{Candle, ChartState, CommandBus, Symbol, Timeframe};
 use candel_feed::{BinanceFeed, CoinbaseFeed, FeedEvent};
 use candel_store::LocalCandleStore;
 use serde::{Deserialize, Serialize};
@@ -27,6 +31,7 @@ struct AppState {
     store: Arc<LocalCandleStore>,
     binance: BinanceFeed,
     coinbase: CoinbaseFeed,
+    copilot: ChartCopilot,
 }
 
 #[derive(Serialize)]
@@ -37,6 +42,15 @@ struct HealthResponse {
     license: &'static str,
     author: &'static str,
     feed_subscribers: usize,
+}
+
+#[derive(Serialize)]
+struct ProviderInfo {
+    id: &'static str,
+    name: &'static str,
+    default_model: &'static str,
+    requires_api_key: bool,
+    env_key_configured: bool,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +65,28 @@ struct CandlesQuery {
     limit: usize,
 }
 
+#[derive(Deserialize)]
+struct AiAnalyzeRequest {
+    #[serde(default = "default_exchange")]
+    exchange: String,
+    #[serde(default = "default_ticker")]
+    ticker: String,
+    #[serde(default = "default_tf")]
+    tf: String,
+    #[serde(default = "default_limit")]
+    limit: usize,
+    prompt: String,
+    /// Optional BYOK provider (`openai`, `anthropic`, `gemini`, `openrouter`, `ollama`).
+    /// If omitted, runs the deterministic offline structure analyzer.
+    provider: Option<AiProvider>,
+    model: Option<String>,
+    api_key: Option<String>,
+    base_url: Option<String>,
+    chart_image_png_base64: Option<String>,
+    #[serde(default = "default_true")]
+    broadcast_commands: bool,
+}
+
 fn default_exchange() -> String {
     "BINANCE".into()
 }
@@ -63,13 +99,16 @@ fn default_tf() -> String {
 fn default_limit() -> usize {
     250
 }
+fn default_true() -> bool {
+    true
+}
 
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "candel_daemon=info,candel_feed=info".into()),
+                .unwrap_or_else(|_| "candel_daemon=info,candel_feed=info,candel_ai=info".into()),
         )
         .init();
 
@@ -99,12 +138,15 @@ async fn main() {
         store,
         binance: BinanceFeed::new(),
         coinbase: CoinbaseFeed::new(),
+        copilot: ChartCopilot::new(),
     };
 
     let app = Router::new()
         .route("/health", get(health))
         .route("/api/v1/schema/commands", get(command_schema))
         .route("/api/v1/candles", get(get_candles))
+        .route("/api/v1/ai/providers", get(list_ai_providers))
+        .route("/api/v1/ai/analyze", post(ai_analyze))
         .route("/api/v1/ws", get(ws_handler))
         .with_state(state);
 
@@ -114,7 +156,8 @@ async fn main() {
         .unwrap_or(8787);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     info!(
-        "candel-daemon v0.2 listening on http://{addr} (data_dir={})",
+        "candel-daemon v{} listening on http://{addr} (data_dir={})",
+        env!("CARGO_PKG_VERSION"),
         data_dir.display()
     );
 
@@ -142,26 +185,36 @@ async fn command_schema(State(state): State<AppState>) -> Json<serde_json::Value
     Json((*state.command_schema).clone())
 }
 
-async fn get_candles(
-    State(state): State<AppState>,
-    Query(q): Query<CandlesQuery>,
-) -> Result<Json<Vec<Candle>>, (StatusCode, String)> {
-    let tf = parse_timeframe(&q.tf)
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("unsupported tf: {}", q.tf)))?;
-    let symbol = Symbol::new(q.exchange.to_uppercase(), q.ticker.to_uppercase());
-    let limit = q.limit.clamp(1, 2000);
+async fn list_ai_providers() -> Json<Vec<ProviderInfo>> {
+    let ks = EnvKeyStore;
+    let items = AiProvider::ALL
+        .iter()
+        .map(|&p| ProviderInfo {
+            id: p.id(),
+            name: p.display_name(),
+            default_model: p.default_model(),
+            requires_api_key: p.requires_api_key(),
+            env_key_configured: ks.get_key(p).is_some(),
+        })
+        .collect();
+    Json(items)
+}
 
-    // 1. Check local RPi 5 binary cache first
+async fn fetch_or_load_candles(
+    state: &AppState,
+    symbol: &Symbol,
+    tf: Timeframe,
+    limit: usize,
+) -> Result<Vec<Candle>, (StatusCode, String)> {
     if let Some(cached) = state
         .store
-        .load_recent(&symbol, tf, limit)
+        .load_recent(symbol, tf, limit)
         .ok()
         .filter(|c| c.len() >= limit)
     {
-        return Ok(Json(cached));
+        return Ok(cached);
     }
 
-    // 2. Fetch live historical candles from exchange REST API and cache locally
     let fetched = match symbol.exchange.as_str() {
         "BINANCE" => state
             .binance
@@ -181,8 +234,74 @@ async fn get_candles(
         }
     };
 
-    let _ = state.store.upsert(&symbol, tf, &fetched);
-    Ok(Json(fetched))
+    let _ = state.store.upsert(symbol, tf, &fetched);
+    Ok(fetched)
+}
+
+async fn get_candles(
+    State(state): State<AppState>,
+    Query(q): Query<CandlesQuery>,
+) -> Result<Json<Vec<Candle>>, (StatusCode, String)> {
+    let tf = parse_timeframe(&q.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("unsupported tf: {}", q.tf)))?;
+    let symbol = Symbol::new(q.exchange.to_uppercase(), q.ticker.to_uppercase());
+    let limit = q.limit.clamp(1, 2000);
+    let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
+    Ok(Json(candles))
+}
+
+async fn ai_analyze(
+    State(state): State<AppState>,
+    Json(req): Json<AiAnalyzeRequest>,
+) -> Result<Json<CopilotPlan>, (StatusCode, String)> {
+    let tf = parse_timeframe(&req.tf).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("unsupported tf: {}", req.tf),
+        )
+    })?;
+    let symbol = Symbol::new(req.exchange.to_uppercase(), req.ticker.to_uppercase());
+    let limit = req.limit.clamp(30, 1000);
+    let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
+
+    let chart_state = ChartState {
+        symbol,
+        timeframe: tf,
+        ..Default::default()
+    };
+    let ctx = build_market_context(&chart_state, &candles, 80, req.chart_image_png_base64);
+
+    let plan = match req.provider {
+        Some(provider) => {
+            let api_key = req.api_key.or_else(|| EnvKeyStore.get_key(provider));
+            let mut cfg = ProviderConfig::new(provider, api_key);
+            if let Some(m) = req.model.filter(|s| !s.trim().is_empty()) {
+                cfg.model = m;
+            }
+            cfg.base_url = req.base_url;
+            let copilot_req = CopilotRequest {
+                prompt: req.prompt,
+                context: ctx,
+                provider_config: cfg,
+            };
+            state
+                .copilot
+                .run(&copilot_req)
+                .await
+                .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?
+        }
+        None => deterministic_structure_plan(&ctx, &req.prompt),
+    };
+
+    if req.broadcast_commands {
+        for env in &plan.envelopes {
+            if let Ok(serialized) = serde_json::to_string(env) {
+                let _ = state.cmd_tx.send(serialized);
+            }
+        }
+    }
+
+    Ok(Json(plan))
 }
 
 fn parse_timeframe(raw: &str) -> Option<Timeframe> {
@@ -208,11 +327,13 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
     let mut cmd_rx = state.cmd_tx.subscribe();
     let mut feed_rx = state.feed_tx.subscribe();
 
-    let _ = socket
-        .send(Message::Text(
-            r#"{"event":"connected","service":"candel-daemon","version":"0.2.0"}"#.into(),
-        ))
-        .await;
+    let hello = serde_json::json!({
+        "event": "connected",
+        "service": "candel-daemon",
+        "version": env!("CARGO_PKG_VERSION")
+    })
+    .to_string();
+    let _ = socket.send(Message::Text(hello)).await;
 
     loop {
         tokio::select! {
