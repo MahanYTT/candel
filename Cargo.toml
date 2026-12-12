@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/candel-core",
+    "crates/candel-render",
+    "apps/candel-desktop",
+    "apps/candel-daemon",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["MahanYTT <https://github.com/MahanYTT>"]
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/MahanYTT/candel"
+homepage = "https://candel.app"
+rust-version = "1.80"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+schemars = "0.8"
+uuid = { version = "1.11", features = ["v4", "serde"] }
+thiserror = "2.0"
+bytemuck = { version = "1.19", features = ["derive"] }
+wgpu = "23.0"
+eframe = "0.29"
+egui = "0.29"
+tokio = { version = "1.41", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+axum = { version = "0.7", features = ["ws"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+
+# Ultra-lean profile for Raspberry Pi 5 (ARM64) deployment
+[profile.rpi5]
+inherits = "release"
+lto = "fat"
+opt-level = "s"
+strip = "symbols"
+panic = "abort"
