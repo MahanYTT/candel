@@ -3,317 +3,324 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Candel — Native Rust Trading Terminal &amp; AI Charting Engine</title>
-  <meta name="description" content="Candel is an open-source, GPU-accelerated Rust trading terminal with 240 FPS charting, native BYOK AI copilot, deterministic backtesting, and 100% Human-AI tool parity." />
-  <meta property="og:title" content="Candel — Native Rust Trading Terminal &amp; AI Charting Engine" />
-  <meta property="og:description" content="240 FPS GPU charting, fixed-point market math, sandboxed strategy backtesting, and a native AI copilot that draws directly on your chart." />
+  <title>Candel — Native Rust charting and AI trading terminal</title>
+  <meta name="description" content="240 FPS native Rust charting, an AI copilot that draws directly on your chart, and deterministic backtesting. Free and open source." />
+  <meta property="og:title" content="Candel — Native Rust charting and AI trading terminal" />
+  <meta property="og:description" content="Your charts, AI and backtests in one native terminal." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://candel.app/" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="nav-wrap">
-    <div class="container nav">
+  <header class="nav-wrap">
+    <div class="wrap nav">
       <a href="#" class="brand">
         <span class="brand-mark" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-            <rect x="3" y="4" width="3" height="8" rx="1" fill="#10b981"/>
-            <line x1="4.5" y1="1.5" x2="4.5" y2="14.5" stroke="#10b981" stroke-width="1.3" stroke-linecap="round"/>
-            <rect x="10" y="6" width="3" height="6" rx="1" fill="#06b6d4"/>
-            <line x1="11.5" y1="3" x2="11.5" y2="14" stroke="#06b6d4" stroke-width="1.3" stroke-linecap="round"/>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+            <rect x="3" y="4" width="3" height="8" rx="1" fill="#22c55e"/>
+            <line x1="4.5" y1="1.5" x2="4.5" y2="14.5" stroke="#22c55e" stroke-width="1.3" stroke-linecap="round"/>
+            <rect x="10" y="6" width="3" height="6" rx="1" fill="#ffffff"/>
+            <line x1="11.5" y1="3" x2="11.5" y2="14" stroke="#ffffff" stroke-width="1.3" stroke-linecap="round"/>
           </svg>
         </span>
         <span>Candel</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#features">Features</a>
-        <a href="#parity">AI Parity</a>
-        <a href="#quickstart">Quick Start</a>
+        <a href="#download">Build</a>
+        <a href="#faq">FAQ</a>
         <a href="https://github.com/MahanYTT/candel/blob/main/ROADMAP.md">Roadmap</a>
       </nav>
       <div class="nav-actions">
-        <a class="btn btn-secondary btn-sm" href="https://github.com/MahanYTT/candel">GitHub</a>
-        <a class="btn btn-primary btn-sm" href="#quickstart">Get Started</a>
+        <a class="btn btn-light btn-sm" href="https://github.com/MahanYTT/candel">GitHub</a>
+        <a class="btn btn-dark btn-sm" href="#download">Download</a>
       </div>
     </div>
-  </div>
+  </header>
 
   <main>
     <section class="hero">
-      <div class="container">
-        <div class="eyebrow">
-          <span class="eyebrow-dot"></span>
-          <span>Open Source • Native Rust + wgpu • v0.5</span>
-        </div>
-        <h1>The native trading terminal built for humans and AI.</h1>
+      <div class="wrap">
+        <h1>Your charts, AI and backtests in one terminal.</h1>
         <p class="hero-sub">
-          240 FPS GPU-accelerated charting, fixed-point market math, sandboxed strategy backtesting, and a native AI copilot that uses the exact same drawing and indicator tools you do.
+          240 FPS native Rust charting, an AI copilot that draws directly on your chart, and deterministic bar replay. Free and open source.
         </p>
-        <div class="hero-cta">
-          <a class="btn btn-primary" href="#quickstart">Build &amp; Run Candel</a>
-          <a class="btn btn-secondary" href="https://github.com/MahanYTT/candel">Explore Source on GitHub</a>
+        <div class="hero-actions">
+          <a class="btn btn-dark" href="#download">Download for desktop</a>
+          <a class="btn btn-light" href="https://github.com/MahanYTT/candel">View on GitHub</a>
         </div>
+        <div class="hero-meta">Available for Windows, macOS and Linux.</div>
 
-        <div class="terminal-frame" aria-label="Interactive Candel Terminal Preview">
-          <div class="term-topbar">
-            <div class="term-left">
+        <div class="app-stage" aria-label="Candel interactive terminal preview">
+          <div class="app-topbar">
+            <div class="app-topbar-left">
               <div class="win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-              <div class="sym-tabs" role="tablist" aria-label="Symbol">
-                <button class="pill-btn active" data-symbol="BTC/USDT">BTC/USDT</button>
-                <button class="pill-btn" data-symbol="ETH/USDT">ETH/USDT</button>
-                <button class="pill-btn" data-symbol="NVDA">NVDA</button>
-                <button class="pill-btn" data-symbol="EUR/USD">EUR/USD</button>
+              <div class="seg-group">
+                <button class="seg-btn active" data-sym="BTC/USDT">BTC/USDT</button>
+                <button class="seg-btn" data-sym="ETH/USDT">ETH/USDT</button>
+                <button class="seg-btn" data-sym="NVDA">NVDA</button>
+                <button class="seg-btn" data-sym="EUR/USD">EUR/USD</button>
               </div>
-              <div class="tf-tabs" role="tablist" aria-label="Timeframe">
-                <button class="pill-btn" data-tf="1m">1m</button>
-                <button class="pill-btn" data-tf="5m">5m</button>
-                <button class="pill-btn active" data-tf="15m">15m</button>
-                <button class="pill-btn" data-tf="1H">1H</button>
-                <button class="pill-btn" data-tf="4H">4H</button>
+              <div class="seg-group">
+                <button class="seg-btn" data-tf="1m">1m</button>
+                <button class="seg-btn" data-tf="5m">5m</button>
+                <button class="seg-btn active" data-tf="15m">15m</button>
+                <button class="seg-btn" data-tf="1H">1H</button>
+                <button class="seg-btn" data-tf="4H">4H</button>
               </div>
             </div>
-            <div class="term-right">
-              <div class="live-price-hud">
-                <span class="live-price" id="hud-price">96,420.00</span>
-                <span class="live-chg up" id="hud-chg">+2.84%</span>
+            <div class="app-topbar-right">
+              <div class="hud-price-wrap">
+                <span class="hud-price" id="hud-price">96,420.00</span>
+                <span class="hud-chg up" id="hud-chg">+2.84%</span>
               </div>
             </div>
           </div>
 
-          <div class="term-body">
-            <div class="chart-pane">
-              <div class="chart-toolbar">
-                <div class="ohlc-readout" id="ohlc-readout">
+          <div class="app-workspace">
+            <div class="tool-rail" aria-label="Drawing tools">
+              <button class="tool-btn active" title="Crosshair">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>
+              </button>
+              <button class="tool-btn" title="Trendline">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="4" y1="20" x2="20" y2="4"/><circle cx="4" cy="20" r="2"/><circle cx="20" cy="4" r="2"/></svg>
+              </button>
+              <button class="tool-btn" title="Fibonacci">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+              </button>
+              <button class="tool-btn" title="Zone">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="6" width="16" height="12" rx="2"/></svg>
+              </button>
+              <button class="tool-btn" title="Long / Short R:R">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+              </button>
+            </div>
+
+            <div class="chart-area">
+              <div class="chart-subbar">
+                <div class="ohlc-line" id="ohlc-line">
                   <span>O <strong>96,120.00</strong></span>
                   <span>H <strong>96,540.00</strong></span>
                   <span>L <strong>95,980.00</strong></span>
                   <span>C <strong>96,420.00</strong></span>
                 </div>
-                <div class="layer-toggles">
-                  <button class="layer-chip on" data-layer="ema">EMA 14/34</button>
-                  <button class="layer-chip on" data-layer="liquidity">AI: Liquidity</button>
-                  <button class="layer-chip on" data-layer="fib">AI: Fibs</button>
-                  <button class="layer-chip on" data-layer="rr">AI: 2.5R</button>
+                <div class="layer-pills">
+                  <button class="layer-pill on" data-layer="ema">EMA 14/34</button>
+                  <button class="layer-pill on" data-layer="liquidity">AI: Liquidity</button>
+                  <button class="layer-pill on" data-layer="fib">AI: Fibs</button>
+                  <button class="layer-pill on" data-layer="rr">AI: 2.5R</button>
                 </div>
               </div>
-              <div class="canvas-wrap">
-                <canvas id="terminal-canvas"></canvas>
+              <div class="canvas-box">
+                <canvas id="chart-canvas"></canvas>
               </div>
             </div>
-
-            <aside class="copilot-pane">
-              <div class="copilot-head">
-                <span class="copilot-title">AI Copilot</span>
-                <span class="ai-badge">BYOK • Local</span>
-              </div>
-
-              <div class="bias-card">
-                <div class="bias-row">
-                  <span class="bias-label">MARKET READ</span>
-                  <span class="bias-val" id="bias-val">BULLISH • 82%</span>
-                </div>
-                <p class="bias-text" id="bias-text">
-                  Price reclaimed the 15m EMA ribbon above key demand. Mapped liquidity pool, 0.618 retracement, and 2.5R long scenario.
-                </p>
-              </div>
-
-              <div class="cmd-log" id="cmd-log">
-                <div class="cmd-log-title">Executed ChartCommands</div>
-                <div class="cmd-item"><span><span class="tag">DrawZone</span> · AI: Liquidity</span><span class="ok">OK</span></div>
-                <div class="cmd-item"><span><span class="tag">DrawFibRetracement</span> · AI: Structure</span><span class="ok">OK</span></div>
-                <div class="cmd-item"><span><span class="tag">DrawLongPosition</span> · AI: Scenarios</span><span class="ok">OK</span></div>
-              </div>
-
-              <div class="prompt-chips">
-                <button class="prompt-chip" data-preset="liquidity">▸ Map liquidity &amp; swing Fibs</button>
-                <button class="prompt-chip" data-preset="setup">▸ Plot ATR-calibrated 2.5R setup</button>
-                <button class="prompt-chip" data-preset="backtest">▸ Run deterministic EMA backtest</button>
-              </div>
-            </aside>
-          </div>
-        </div>
-
-        <div class="metrics-strip">
-          <div class="metric-cell">
-            <div class="metric-num">240 FPS</div>
-            <div class="metric-desc">Native Metal, Vulkan &amp; DX12 rendering via wgpu instancing.</div>
-          </div>
-          <div class="metric-cell">
-            <div class="metric-num">1e-8</div>
-            <div class="metric-desc">Fixed-point integer pricing with zero floating-point drift.</div>
-          </div>
-          <div class="metric-cell">
-            <div class="metric-num">100%</div>
-            <div class="metric-desc">Human–AI parity across every drawing, indicator, and alert tool.</div>
-          </div>
-          <div class="metric-cell">
-            <div class="metric-num">0 Cloud Lock-In</div>
-            <div class="metric-desc">Bring any LLM key or run local Ollama models privately.</div>
           </div>
         </div>
       </div>
     </section>
 
     <section id="features" class="section">
-      <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">Platform Architecture</div>
-          <h2>Built from the metal up for serious market work.</h2>
-          <p>No Electron overhead, no browser tab lag, and no walled-garden paywalls. Every subsystem is engineered in pure Rust for speed, determinism, and extensibility.</p>
+      <div class="wrap">
+        <div class="slug">/features</div>
+        <h2 class="section-title">Everything in sync. Down to the tick.</h2>
+        <p class="section-lead">Built in Rust from the ground up: GPU charting, BYOK AI tools, and instant deterministic backtesting.</p>
+
+        <div class="bento-grid">
+          <div class="bento-tile">
+            <div class="tile-stage">
+              <div class="prov-pills">
+                <button class="prov-pill active" data-prov="openai">OpenAI</button>
+                <button class="prov-pill" data-prov="anthropic">Anthropic</button>
+                <button class="prov-pill" data-prov="gemini">Gemini</button>
+                <button class="prov-pill" data-prov="ollama">Ollama</button>
+                <button class="prov-pill" data-prov="offline">Offline</button>
+              </div>
+              <div class="prov-readout">
+                <div class="prov-row">
+                  <span style="color: var(--ink-muted);">MODEL</span>
+                  <strong id="prov-model">gpt-4o</strong>
+                </div>
+                <div class="prov-row">
+                  <span style="color: var(--ink-muted);">MODE</span>
+                  <span id="prov-mode">BYOK · Dual-Modal</span>
+                </div>
+                <div class="prov-row">
+                  <span style="color: var(--ink-muted);">STATUS</span>
+                  <span class="status-dot" id="prov-lat">420 ms</span>
+                </div>
+              </div>
+            </div>
+            <div>
+              <div class="tile-caption">Bring any model, or run fully offline.</div>
+              <div class="tile-sub">Connect OpenAI, Anthropic, Gemini, OpenRouter, or local Ollama with your own key.</div>
+            </div>
+          </div>
+
+          <div class="bento-tile">
+            <div class="tile-stage">
+              <div class="search-input-wrap">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7e8699" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input id="demo-search" type="text" placeholder="Search symbols, tools, or scripts..." />
+              </div>
+              <div class="search-results" id="demo-results"></div>
+            </div>
+            <div>
+              <div class="tile-caption">Search that keeps up with you.</div>
+              <div class="tile-sub">Jump across symbols, drawing tools, and saved strategies without leaving the keyboard.</div>
+            </div>
+          </div>
+
+          <div class="bento-tile">
+            <div class="tile-stage dark-stage">
+              <div class="api-log">
+                <div><span class="api-ok">POST</span> /api/v1/backtest/run <span class="api-ok">200 OK</span></div>
+                <div class="api-dim">script: ema_9_21_cross.candel · fuel: 14,280</div>
+                <div class="api-dim">fills: next-bar open · 4 bps fee · 2 bps slip</div>
+                <div class="api-hi" style="margin-top:8px;" id="bt-summary">Sharpe 1.94 · Win 64.3% · Max DD 4.1% · 500 MC</div>
+              </div>
+              <div class="mc-bar-wrap">
+                <span class="api-dim">Zero-lookahead engine</span>
+                <button class="mini-run-btn" id="rerun-bt">Re-run</button>
+              </div>
+            </div>
+            <div>
+              <div class="tile-caption">Test strategies in milliseconds.</div>
+              <div class="tile-sub">Sandboxed Pine-style scripting, bar-by-bar replay, and seeded Monte Carlo tear sheets.</div>
+            </div>
+          </div>
+
+          <div class="bento-tile">
+            <div class="tile-stage">
+              <div class="layer-list">
+                <div class="layer-row">
+                  <div>
+                    <div class="layer-name">AI: Liquidity</div>
+                    <div class="layer-meta">Demand &amp; supply zones</div>
+                  </div>
+                  <button class="switch on" data-switch="liquidity" aria-label="Toggle AI Liquidity"></button>
+                </div>
+                <div class="layer-row">
+                  <div>
+                    <div class="layer-name">AI: Structure</div>
+                    <div class="layer-meta">Swing Fib retracements</div>
+                  </div>
+                  <button class="switch on" data-switch="fib" aria-label="Toggle AI Structure"></button>
+                </div>
+                <div class="layer-row">
+                  <div>
+                    <div class="layer-name">AI: Scenarios</div>
+                    <div class="layer-meta">ATR-calibrated 2.5R plans</div>
+                  </div>
+                  <button class="switch on" data-switch="rr" aria-label="Toggle AI Scenarios"></button>
+                </div>
+              </div>
+            </div>
+            <div>
+              <div class="tile-caption">AI draws on isolated layers you control.</div>
+              <div class="tile-sub">Toggle, promote, or clear AI drawings in one click without touching your own work.</div>
+            </div>
+          </div>
         </div>
 
-        <div class="bento">
-          <div class="bento-card">
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-            </div>
-            <h3>GPU-Native Charting Engine</h3>
-            <p>Camera-relative WGSL shaders render dense multi-year histories, Heikin Ashi, Renko, Kagi, Point &amp; Figure, Range bars, and synchronized multi-pane layouts smoothly.</p>
+        <div class="spec-grid">
+          <div class="spec-cell">
+            <h3>Zero telemetry by default</h3>
+            <p>No tracking, no accounts required, and your API keys stay on your machine.</p>
           </div>
-
-          <div class="bento-card">
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-            </div>
-            <h3>Event-Sourced Command Bus</h3>
-            <p>Trendlines, channels, pitchforks, Fibonacci levels, harmonics, Elliott Waves, and R:R boxes flow through one typed Rust command bus with atomic undo/redo and isolated AI layers.</p>
+          <div class="spec-cell">
+            <h3>240 FPS GPU canvas</h3>
+            <p>Native Metal, Vulkan, and DX12 rendering via wgpu with zero browser tab lag.</p>
           </div>
-
-          <div class="bento-card">
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            </div>
-            <h3>BYOK &amp; Local AI Copilot</h3>
-            <p>Connect OpenAI, Anthropic, Google Gemini, OpenRouter, or local Ollama with dual-modal OHLCV + chart-image context and a zero-cost offline structure fallback.</p>
+          <div class="spec-cell">
+            <h3>Fixed-point market math</h3>
+            <p>1e-8 integer pricing eliminates floating-point drift across backtests and orders.</p>
           </div>
-
-          <div class="bento-card">
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-            </div>
-            <h3>Sandboxed Scripting &amp; Replay</h3>
-            <p>Write custom indicators and strategies in a Pine-inspired DSL with deterministic fuel limits, zero-lookahead bar-by-bar replay, and instant equity tear sheets.</p>
+          <div class="spec-cell">
+            <h3>100% Human–AI parity</h3>
+            <p>Every drawing and indicator runs through one typed, undoable Rust command bus.</p>
           </div>
-
-          <div class="bento-card">
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-            </div>
-            <h3>Deterministic Backtesting</h3>
-            <p>Model realistic spread, slippage, and maker/taker commissions alongside Sharpe, Sortino, Calmar, max drawdown, and seeded Monte Carlo resampling.</p>
+          <div class="spec-cell">
+            <h3>Zero-lookahead replay</h3>
+            <p>Step bar-by-bar with strict cursor isolation and blind AI setup critiques.</p>
           </div>
-
-          <div class="bento-card">
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-            </div>
-            <h3>Always-On Market Daemon</h3>
-            <p>Deploy a single static Rust binary on any Linux x86_64 or ARM64 server for shared WebSocket fan-out, local market caching, REST/WS APIs, and 24/7 AI analysis.</p>
+          <div class="spec-cell">
+            <h3>Open source &amp; verifiable</h3>
+            <p>Audit every line of Rust, compile it yourself, or self-host the market daemon.</p>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="parity" class="section">
-      <div class="container split-grid">
-        <div>
-          <div class="section-kicker">Human–AI Tool Parity</div>
-          <h2 style="font-size: clamp(1.7rem, 3vw, 2.3rem); font-weight: 800; letter-spacing: -0.03em; line-height: 1.14; margin-bottom: 14px;">
-            AI that operates the chart, not just a chat box.
-          </h2>
-          <p style="color: var(--text-secondary); font-size: 0.98rem;">
-            Every tool in Candel is backed by an auto-exported JSON schema. Whether you click on the canvas or invoke an AI agent over API, both emit identical, auditable commands.
-          </p>
-          <div class="parity-list">
-            <div class="parity-item">
-              <span class="parity-num">01</span>
-              <div>
-                <strong>Isolated AI Layers</strong>
-                <span>Toggle or clear AI: Structure, AI: Liquidity, and AI: Scenarios in one click without touching your manual annotations.</span>
-              </div>
-            </div>
-            <div class="parity-item">
-              <span class="parity-num">02</span>
-              <div>
-                <strong>Full Context Serialization</strong>
-                <span>Send exact OHLCV bars, live indicator snapshots, swing structure, and rendered chart frames in a single call.</span>
-              </div>
-            </div>
-            <div class="parity-item">
-              <span class="parity-num">03</span>
-              <div>
-                <strong>Blind Bar Replay Audits</strong>
-                <span>Ask the copilot to critique setups bar-by-bar with zero future-candle leakage.</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="code-card">
-          <div class="code-bar">
-            <span>ChartCommand • Event-Sourced JSON</span>
-            <span style="color: var(--bull);">Validated Schema</span>
-          </div>
-          <pre class="code-body"><code>{
-  <span class="tok-k">"actor"</span>: <span class="tok-s">"ai:copilot"</span>,
-  <span class="tok-k">"layer"</span>: <span class="tok-s">"AI: Scenarios"</span>,
-  <span class="tok-k">"command"</span>: {
-    <span class="tok-k">"type"</span>: <span class="tok-s">"AddDrawing"</span>,
-    <span class="tok-k">"tool"</span>: <span class="tok-s">"LongPosition"</span>,
-    <span class="tok-k">"entry"</span>: <span class="tok-n">96420.00</span>,
-    <span class="tok-k">"stop_loss"</span>: <span class="tok-n">95610.00</span>,
-    <span class="tok-k">"take_profit"</span>: <span class="tok-n">98445.00</span>,
-    <span class="tok-k">"risk_reward"</span>: <span class="tok-n">2.5</span>,
-    <span class="tok-k">"label"</span>: <span class="tok-s">"4H Demand Reclaim (2.5R)"</span>
-  }
-}</code></pre>
-        </div>
-      </div>
-    </section>
-
-    <section id="quickstart" class="section">
-      <div class="container">
-        <div class="install-box">
+    <section id="download" class="section">
+      <div class="wrap">
+        <div class="slug">/build</div>
+        <div class="install-card">
           <div>
-            <div class="section-kicker">Quick Start</div>
-            <h2 style="font-size: clamp(1.6rem, 2.8vw, 2.15rem); font-weight: 800; letter-spacing: -0.03em; line-height: 1.15; margin-bottom: 12px;">
-              Compile natively in under a minute.
-            </h2>
-            <p style="color: var(--text-secondary); font-size: 0.95rem; margin-bottom: 22px;">
-              Candel builds cleanly on Windows, macOS, and Linux with standard Rust tooling—no proprietary SDKs or native C database dependencies required.
-            </p>
-            <div style="display:flex; gap:10px; flex-wrap:wrap;">
-              <a class="btn btn-primary btn-sm" href="https://github.com/MahanYTT/candel">Clone Repository</a>
-              <a class="btn btn-secondary btn-sm" href="https://github.com/MahanYTT/candel/blob/main/ROADMAP.md">Read Roadmap</a>
-            </div>
+            <h2 class="section-title" style="font-size: clamp(1.5rem, 2.6vw, 2rem);">Build natively in seconds.</h2>
+            <p class="section-lead" style="margin-bottom: 18px;">Standard Rust toolchain. Zero proprietary SDKs or heavy database installs.</p>
+            <a class="btn btn-dark btn-sm" href="https://github.com/MahanYTT/candel">Clone on GitHub</a>
           </div>
-
-          <div class="code-card">
-            <div class="code-bar">
-              <div class="install-tabs" style="margin:0;">
-                <button class="pill-btn active" data-install="desktop">Desktop</button>
-                <button class="pill-btn" data-install="daemon">Daemon</button>
-                <button class="pill-btn" data-install="test">Verify</button>
+          <div class="cmd-box">
+            <div class="cmd-box-bar">
+              <div class="seg-group">
+                <button class="seg-btn active" data-cmd="desktop">Desktop</button>
+                <button class="seg-btn" data-cmd="daemon">Daemon</button>
+                <button class="seg-btn" data-cmd="test">Test</button>
               </div>
-              <button class="copy-btn" id="copy-install">Copy</button>
+              <button class="copy-btn" id="copy-cmd">Copy</button>
             </div>
-            <pre class="code-body"><code id="install-code">git clone https://github.com/MahanYTT/candel.git
+            <pre><code id="install-cmd">git clone https://github.com/MahanYTT/candel.git
 cd candel
 cargo run --release -p candel-desktop</code></pre>
           </div>
         </div>
       </div>
     </section>
+
+    <section id="faq" class="section">
+      <div class="wrap">
+        <div class="slug">/faq</div>
+        <h2 class="section-title" style="margin-bottom: 24px;">Common questions</h2>
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Is Candel completely free and open source?</summary>
+            <p>Yes. Candel is licensed under GNU AGPL-3.0-or-later. All charting, indicators, scripting, backtesting, and AI tools are free with no paywalled indicator limits.</p>
+          </details>
+          <details class="faq-item">
+            <summary>Which AI providers are supported?</summary>
+            <p>OpenAI, Anthropic, Google Gemini, OpenRouter, and local Ollama models, plus a built-in zero-cost offline structure analyzer.</p>
+          </details>
+          <details class="faq-item">
+            <summary>What platforms are supported?</summary>
+            <p>Windows, macOS, and Linux natively via Rust and wgpu (DX12, Metal, Vulkan), plus a single-binary Linux x86_64/ARM64 daemon.</p>
+          </details>
+          <details class="faq-item">
+            <summary>Does Candel collect my data or API keys?</summary>
+            <p>No. Keys are stored locally via environment variables or a 0600 local keystore and sent only to the provider you select.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <section class="closing-cta">
+        <h2>Start charting the right way.</h2>
+        <p>Free forever. Native for Windows, macOS and Linux.</p>
+        <div class="hero-actions">
+          <a class="btn btn-dark" href="#download">Download for desktop</a>
+          <a class="btn btn-light" href="https://github.com/MahanYTT/candel">GitHub</a>
+        </div>
+      </section>
+    </div>
   </main>
 
   <footer>
-    <div class="container footer-inner">
-      <div>
-        <strong style="color: var(--text);">Candel</strong> (candel.app) — Copyright &copy; 2026 <strong style="color: var(--text);">MahanYTT</strong> · GNU AGPL-3.0-or-later
-      </div>
+    <div class="wrap footer-row">
+      <div>&copy; 2026 <strong>MahanYTT</strong> · Candel (candel.app) · GNU AGPL-3.0-or-later</div>
       <div class="footer-links">
         <a href="https://github.com/MahanYTT/candel">GitHub</a>
         <a href="https://github.com/MahanYTT/candel/blob/main/ROADMAP.md">Roadmap</a>
