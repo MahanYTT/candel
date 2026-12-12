@@ -354,22 +354,11 @@ button {
   }
 }
 
-/* Buttons — Razor-Sharp Anti-Aliased Cursor-Origin Radial Fill */
+/* Buttons — Zero-Bleed Cursor-Origin Radial Fill */
 .btn, .hb-cta {
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  -webkit-backface-visibility: hidden;
-  backface-visibility: hidden;
-  transform: translateZ(0);
-}
-
-.btn {
-  clip-path: inset(0 round 999px);
-}
-
-.hb-cta {
-  clip-path: inset(0 round 11px);
 }
 
 .btn::before, .hb-cta::before {
@@ -377,7 +366,7 @@ button {
   position: absolute;
   left: var(--x, 50%);
   top: var(--y, 50%);
-  width: 250%;
+  width: 260%;
   aspect-ratio: 1;
   border-radius: 50%;
   background: var(--btn-fill, #4f46e5);
@@ -385,7 +374,6 @@ button {
   transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
   z-index: -1;
   pointer-events: none;
-  will-change: transform;
 }
 
 .btn:hover::before, .hb-cta:hover::before {
@@ -403,54 +391,64 @@ button {
   font-size: 0.9rem;
   font-weight: 500;
   letter-spacing: -0.015em;
-  transition: transform 0.14s ease, color 0.22s ease, box-shadow 0.22s ease;
+  transition:
+    transform 0.14s ease,
+    color 0.22s ease,
+    box-shadow 0.22s ease,
+    background-color 0.16s ease 0.16s;
   white-space: nowrap;
 }
 
 .btn:active {
-  transform: scale(0.985) translateZ(0);
+  transform: scale(0.985);
 }
 
 .btn-dark {
-  background: var(--ink);
+  background-color: var(--ink);
   color: #ffffff;
   --btn-fill: #4f46e5;
 }
 
 .btn-dark:hover {
+  background-color: #4f46e5;
   color: #ffffff;
+  box-shadow: inset 0 0 0 1px #4f46e5;
 }
 
 .btn-light {
-  background: var(--surface);
+  background-color: var(--surface);
   color: var(--ink);
   box-shadow: inset 0 0 0 1px var(--border-strong);
   --btn-fill: #090d16;
 }
 
 .btn-light:hover {
+  background-color: #090d16;
   color: #ffffff;
   box-shadow: inset 0 0 0 1px #090d16;
 }
 
 [data-theme="dark"] .btn-dark {
-  background: #ffffff;
+  background-color: #ffffff;
   color: #090d16;
   --btn-fill: #4f46e5;
 }
 
 [data-theme="dark"] .btn-dark:hover {
+  background-color: #4f46e5;
   color: #ffffff;
+  box-shadow: inset 0 0 0 1px #4f46e5;
 }
 
 [data-theme="dark"] .btn-light {
-  background: #13161d;
+  background-color: #13161d;
   color: #f4f5f7;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
   --btn-fill: #ffffff;
 }
 
 [data-theme="dark"] .btn-light:hover {
+  background-color: #ffffff;
   color: #090d16;
   box-shadow: inset 0 0 0 1px #ffffff;
 }
@@ -458,6 +456,12 @@ button {
 .hb-cta {
   --btn-fill: #090d16;
   font-weight: 500;
+  transition: color 0.22s ease, background-color 0.16s ease 0.16s;
+}
+
+.hb-cta:hover {
+  background-color: #090d16;
+  color: #ffffff;
 }
 
 [data-theme="dark"] .hb-cta {
@@ -465,6 +469,7 @@ button {
 }
 
 [data-theme="dark"] .hb-cta:hover {
+  background-color: #ffffff;
   color: #090d16;
 }
 
