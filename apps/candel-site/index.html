@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Candel — Open-Source Rust Charting &amp; AI Trading Terminal</title>
+  <meta name="description" content="Commercial-grade open-source Rust charting terminal with 240 FPS wgpu rendering, 100% Human-AI tool parity, and an ultra-lean ARM64 backend." />
+  <style>
+    :root {
+      --bg: #070a10;
+      --panel: #0e1420;
+      --border: #1e293b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --bull: #22c55e;
+      --bear: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at 20% 0%, #0f1b2e 0%, var(--bg) 55%);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    a { color: inherit; text-decoration: none; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 22px 0; border-bottom: 1px solid rgba(148,163,184,0.12);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.15rem; letter-spacing: 0.04em; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bull); box-shadow: 0 0 12px var(--bull); }
+    nav { display: flex; gap: 24px; font-size: 0.92rem; color: var(--muted); }
+    nav a:hover { color: var(--text); }
+    .hero { padding: 72px 0 40px; text-align: center; }
+    .badge {
+      display: inline-block; padding: 5px 12px; border-radius: 999px;
+      border: 1px solid rgba(56,189,248,0.35); background: rgba(56,189,248,0.08);
+      color: var(--accent); font-size: 0.8rem; font-weight: 600; margin-bottom: 18px;
+    }
+    h1 { font-size: clamp(2.2rem, 5vw, 3.6rem); line-height: 1.1; font-weight: 800; letter-spacing: -0.03em; max-width: 820px; margin: 0 auto 18px; }
+    .sub { color: var(--muted); font-size: 1.08rem; max-width: 680px; margin: 0 auto 30px; }
+    .cta-row { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; margin-bottom: 48px; }
+    .btn {
+      padding: 12px 22px; border-radius: 10px; font-weight: 600; font-size: 0.95rem;
+      border: 1px solid var(--border); transition: transform 0.12s ease, border-color 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary { background: var(--accent); color: #04101c; border-color: var(--accent); }
+    .btn-ghost { background: var(--panel); color: var(--text); }
+    .chart-shell {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
+      overflow: hidden; box-shadow: 0 24px 70px rgba(0,0,0,0.55);
+    }
+    .chart-bar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 16px; border-bottom: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82rem; color: var(--muted);
+    }
+    .chart-bar strong { color: var(--text); }
+    canvas { display: block; width: 100%; height: 340px; }
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 18px; margin: 56px 0;
+    }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 22px;
+    }
+    .card h3 { font-size: 1.02rem; margin-bottom: 8px; }
+    .card p { color: var(--muted); font-size: 0.92rem; }
+    footer {
+      border-top: 1px solid rgba(148,163,184,0.12); padding: 28px 0 42px;
+      display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+      color: var(--muted); font-size: 0.86rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand"><span class="dot"></span> CANDEL</div>
+      <nav>
+        <a href="#features">Architecture</a>
+        <a href="https://github.com/MahanYTT/candel/blob/main/ROADMAP.md">Roadmap</a>
+        <a href="https://github.com/MahanYTT/candel">GitHub</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <span class="badge">v0.1 Open Source • Rust + wgpu + AI Tool Parity</span>
+      <h1>240 FPS Rust Charting.<br/>AI That Draws Like a Trader.</h1>
+      <p class="sub">
+        Candel is an open-source, commercial-grade trading terminal built in Rust where every single drawing tool, indicator, and layout command available to a human is natively callable by AI agents via API &amp; MCP.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/MahanYTT/candel">View on GitHub</a>
+        <a class="btn btn-ghost" href="https://github.com/MahanYTT/candel/blob/main/ROADMAP.md">Explore Full Roadmap</a>
+      </div>
+
+      <div class="chart-shell">
+        <div class="chart-bar">
+          <span><strong>BINANCE:BTCUSDT</strong> • 15m • Unified ChartCommand Bus</span>
+          <span style="color:#38bdf8;">AI Layer: Structure &amp; Liquidity Active</span>
+        </div>
+        <canvas id="preview"></canvas>
+      </div>
+    </section>
+
+    <section id="features" class="grid">
+      <div class="card">
+        <h3>wgpu Instanced Engine</h3>
+        <p>Camera-relative WGSL shaders render 1,000,000+ candles, orderflow heatmaps, and volume profiles natively on Metal, Vulkan, DX12, and WebGPU.</p>
+      </div>
+      <div class="card">
+        <h3>100% Human–AI Tool Parity</h3>
+        <p>Trendlines, Fibs, Pitchforks, Harmonics, Elliott Waves, and Long/Short R:R boxes share one event-sourced Rust command bus with toggleable AI layers.</p>
+      </div>
+      <div class="card">
+        <h3>Multi-Agent Market Council</h3>
+        <p>Bring your own API key (OpenAI, Anthropic, Gemini, Ollama) for parallel Technical, Orderflow, Macro, and Devil's Advocate analysis plus automated backtesting.</p>
+      </div>
+      <div class="card">
+        <h3>Ultra-Lean ARM64 Daemon</h3>
+        <p>Self-host alerts, shared WebSocket fan-out, and MCP on a Raspberry Pi 5 under 80 MB RAM with zero heavy database bloat.</p>
+      </div>
+    </section>
+
+    <footer>
+      <span>Candel (candel.app) — Copyright &copy; 2026 <strong>MahanYTT</strong></span>
+      <span>Licensed under GNU AGPL-3.0-or-later • Open Source</span>
+    </footer>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("preview");
+    const ctx = canvas.getContext("2d");
+    function render() {
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.clientWidth, h = canvas.clientHeight;
+      canvas.width = w * dpr; canvas.height = h * dpr;
+      ctx.scale(dpr, dpr);
+      ctx.fillStyle = "#0b0f17"; ctx.fillRect(0, 0, w, h);
+
+      // Subtle grid
+      ctx.strokeStyle = "rgba(148,163,184,0.07)";
+      for (let i = 1; i < 6; i++) {
+        const y = (h / 6) * i;
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+      }
+
+      // Deterministic sample candles
+      const n = 72;
+      let p = 94200, s = 1337;
+      const bars = [];
+      for (let i = 0; i < n; i++) {
+        s = (s * 1664525 + 1013904223) >>> 0;
+        const r = (s % 1000) / 1000;
+        const o = p;
+        const c = o + (r - 0.46) * 420;
+        const hi = Math.max(o, c) + r * 160;
+        const lo = Math.min(o, c) - (1 - r) * 160;
+        bars.push({ o, hi, lo, c });
+        p = c;
+      }
+      const minP = Math.min(...bars.map(b => b.lo)) - 200;
+      const maxP = Math.max(...bars.map(b => b.hi)) + 200;
+      const toY = v => h - ((v - minP) / (maxP - minP)) * (h - 24) - 12;
+      const bw = (w - 40) / n;
+
+      // AI Demand Zone overlay
+      const zoneTop = toY(minP + (maxP - minP) * 0.34);
+      const zoneBot = toY(minP + (maxP - minP) * 0.22);
+      ctx.fillStyle = "rgba(56,189,248,0.12)";
+      ctx.fillRect(20, zoneTop, w - 40, zoneBot - zoneTop);
+      ctx.strokeStyle = "rgba(56,189,248,0.65)";
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(20, zoneTop); ctx.lineTo(w - 20, zoneTop); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#38bdf8";
+      ctx.font = "11px ui-monospace, monospace";
+      ctx.fillText("AI: 4H Demand & Liquidity Zone", 28, zoneTop - 6);
+
+      // Candles
+      bars.forEach((b, i) => {
+        const x = 20 + i * bw + bw * 0.5;
+        const bull = b.c >= b.o;
+        ctx.strokeStyle = bull ? "#22c55e" : "#ef4444";
+        ctx.fillStyle = ctx.strokeStyle;
+        ctx.beginPath(); ctx.moveTo(x, toY(b.hi)); ctx.lineTo(x, toY(b.lo)); ctx.stroke();
+        const y1 = toY(Math.max(b.o, b.c)), y2 = toY(Math.min(b.o, b.c));
+        ctx.fillRect(x - bw * 0.32, y1, bw * 0.64, Math.max(y2 - y1, 1.5));
+      });
+    }
+    render();
+    window.addEventListener("resize", render);
+  </script>
+</body>
+</html>

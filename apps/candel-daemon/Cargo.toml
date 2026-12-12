@@ -1,0 +1,18 @@
+[package]
+name = "candel-daemon"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Ultra-lean ARM64/x86_64 backend daemon for Candel (optimized for Raspberry Pi 5)."
+
+[dependencies]
+candel-core = { path = "../../crates/candel-core" }
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
