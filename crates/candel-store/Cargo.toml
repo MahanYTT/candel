@@ -1,0 +1,13 @@
+[package]
+name = "candel-store"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Ultra-lean pure-Rust local time-series store, tick-to-bar aggregator, and gap detector for Candel."
+
+[dependencies]
+candel-core = { path = "../candel-core" }
+thiserror.workspace = true

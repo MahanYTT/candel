@@ -10,6 +10,8 @@ description = "Ultra-lean ARM64/x86_64 backend daemon for Candel (optimized for 
 
 [dependencies]
 candel-core = { path = "../../crates/candel-core" }
+candel-feed = { path = "../../crates/candel-feed" }
+candel-store = { path = "../../crates/candel-store" }
 axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true
