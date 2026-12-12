@@ -114,7 +114,7 @@
     // Horizontal grid + price scale
     ctx.strokeStyle = "rgba(255,255,255,0.045)";
     ctx.lineWidth = 1;
-    ctx.font = '11px "Geist Mono", monospace';
+    ctx.font = '11px "JetBrains Mono", monospace';
     ctx.fillStyle = "#647085";
     for (let g = 0; g <= 5; g++) {
       const y = padT + (ch / 5) * g;
@@ -156,7 +156,7 @@
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = "#93c5fd";
-      ctx.font = '10px "Geist Mono", monospace';
+      ctx.font = '10px "JetBrains Mono", monospace';
       ctx.fillText("AI: Liquidity", 16, y1 - 5);
     }
 
@@ -164,7 +164,7 @@
     if (state.layers.fib) {
       const lo = minP + (maxP - minP) * 0.25;
       const hi = minP + (maxP - minP) * 0.82;
-      ctx.font = '10px "Geist Mono", monospace';
+      ctx.font = '10px "JetBrains Mono", monospace';
       for (const lv of [0.382, 0.5, 0.618]) {
         const y = toY(hi - (hi - lo) * lv);
         ctx.strokeStyle = lv === 0.618 ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.12)";
@@ -200,7 +200,7 @@
       ctx.strokeStyle = "rgba(239,68,68,0.5)";
       ctx.strokeRect(x0, yEn, bw, ySl - yEn);
 
-      ctx.font = '10px "Geist Mono", monospace';
+      ctx.font = '10px "JetBrains Mono", monospace';
       ctx.fillStyle = "#4ade80";
       ctx.fillText("TP 2.5R", x0 + 6, yTp + 12);
       ctx.fillStyle = "#f87171";
@@ -252,7 +252,7 @@
     ctx.fillStyle = "#22c55e";
     ctx.fillRect(cw + 2, ly - 9, padR - 4, 18);
     ctx.fillStyle = "#04120a";
-    ctx.font = '600 10px "Geist Mono", monospace';
+    ctx.font = '600 10px "JetBrains Mono", monospace';
     ctx.fillText(fmt(last.c), cw + 7, ly + 3.5);
 
     // Crosshair + hover price pill
