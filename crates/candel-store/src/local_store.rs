@@ -37,7 +37,8 @@ impl LocalCandleStore {
         let safe_ex = sanitize_segment(&symbol.exchange);
         let safe_tk = sanitize_segment(&symbol.ticker);
         let safe_tf = sanitize_segment(&timeframe.label());
-        self.root.join(format!("{safe_ex}_{safe_tk}_{safe_tf}.cndl"))
+        self.root
+            .join(format!("{safe_ex}_{safe_tk}_{safe_tf}.cndl"))
     }
 
     /// Merges, deduplicates by timestamp, sorts, and atomically writes candles to disk.
