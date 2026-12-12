@@ -4,13 +4,14 @@ members = [
     "crates/candel-core",
     "crates/candel-store",
     "crates/candel-feed",
+    "crates/candel-compute",
     "crates/candel-render",
     "apps/candel-desktop",
     "apps/candel-daemon",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["MahanYTT <https://github.com/MahanYTT>"]
 license = "AGPL-3.0-or-later"

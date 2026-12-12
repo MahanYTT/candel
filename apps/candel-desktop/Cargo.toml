@@ -10,6 +10,7 @@ description = "Native macOS/Windows/Linux desktop trading terminal for Candel (c
 
 [dependencies]
 candel-core = { path = "../../crates/candel-core" }
+candel-compute = { path = "../../crates/candel-compute" }
 candel-render = { path = "../../crates/candel-render" }
 eframe.workspace = true
 egui.workspace = true
