@@ -63,7 +63,10 @@ pub struct TimeframeVisibility {
 #[serde(tag = "tool", rename_all = "snake_case")]
 pub enum DrawingTool {
     // 1. Trend Lines & Channels
-    TrendLine { extend_left: bool, extend_right: bool },
+    TrendLine {
+        extend_left: bool,
+        extend_right: bool,
+    },
     Ray,
     InfoLine,
     ExtendedLine,
@@ -72,8 +75,13 @@ pub enum DrawingTool {
     HorizontalRay,
     VerticalLine,
     CrossLine,
-    ParallelChannel { extend_right: bool },
-    RegressionTrend { upper_std: f32, lower_std: f32 },
+    ParallelChannel {
+        extend_right: bool,
+    },
+    RegressionTrend {
+        upper_std: f32,
+        lower_std: f32,
+    },
     FlatTopBottomChannel,
     DisjointChannel,
 
@@ -82,8 +90,13 @@ pub enum DrawingTool {
     SchiffPitchfork,
     ModifiedSchiffPitchfork,
     InsidePitchfork,
-    FibRetracement { levels: Vec<f32>, extend_right: bool },
-    TrendBasedFibExtension { levels: Vec<f32> },
+    FibRetracement {
+        levels: Vec<f32>,
+        extend_right: bool,
+    },
+    TrendBasedFibExtension {
+        levels: Vec<f32>,
+    },
     FibChannel,
     FibTimeZone,
     FibSpeedResistanceFan,
@@ -106,17 +119,33 @@ pub enum DrawingTool {
     Curve,
     Brush,
     Highlighter,
-    ArrowMarker { direction: String },
+    ArrowMarker {
+        direction: String,
+    },
 
     // 4. Annotations, Labels & On-Chart Tables
-    Text { content: String },
-    AnchoredText { content: String },
-    Note { title: String, body: String },
-    PriceNote { content: String },
-    Callout { content: String },
+    Text {
+        content: String,
+    },
+    AnchoredText {
+        content: String,
+    },
+    Note {
+        title: String,
+        body: String,
+    },
+    PriceNote {
+        content: String,
+    },
+    Callout {
+        content: String,
+    },
     PriceLabel,
     FlagMark,
-    StatsTable { title: String, rows: Vec<(String, String)> },
+    StatsTable {
+        title: String,
+        rows: Vec<(String, String)>,
+    },
 
     // 5. Patterns, Harmonics, Elliott Waves & Cycles
     HarmonicXabcd,
@@ -146,7 +175,9 @@ pub enum DrawingTool {
         take_profit: Price,
         risk_percent: Option<f32>,
     },
-    Forecast { target_price: Price },
+    Forecast {
+        target_price: Price,
+    },
     BarsPattern,
     GhostFeed,
     PriceRange,
@@ -154,9 +185,15 @@ pub enum DrawingTool {
     DateAndPriceRange,
 
     // 7. Anchored Volume & Profile Tools
-    AnchoredVwap { std_bands: Vec<f32> },
-    FixedRangeVolumeProfile { row_size: u16 },
-    AnchoredVolumeProfile { row_size: u16 },
+    AnchoredVwap {
+        std_bands: Vec<f32>,
+    },
+    FixedRangeVolumeProfile {
+        row_size: u16,
+    },
+    AnchoredVolumeProfile {
+        row_size: u16,
+    },
 }
 
 /// A persisted, versioned drawing object on a Candel chart.

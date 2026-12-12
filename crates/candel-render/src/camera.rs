@@ -68,7 +68,8 @@ impl ChartCamera {
 
     pub fn zoom(&mut self, factor: f64, anchor_ratio: f64, total_candles: usize) {
         let anchor_bar = self.left_bar + self.visible_bars * anchor_ratio;
-        let new_visible = (self.visible_bars * factor).clamp(15.0, (total_candles as f64).max(500.0));
+        let new_visible =
+            (self.visible_bars * factor).clamp(15.0, (total_candles as f64).max(500.0));
         self.visible_bars = new_visible;
         self.left_bar = anchor_bar - self.visible_bars * anchor_ratio;
     }

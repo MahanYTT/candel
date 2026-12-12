@@ -171,14 +171,20 @@ impl eframe::App for CandelApp {
                 };
 
                 painter.line_segment(
-                    [egui::pos2(x, price_to_y(c.high)), egui::pos2(x, price_to_y(c.low))],
-                    egui::Stroke::new(1.0, color),
+                    [
+                        egui::pos2(x, price_to_y(c.high)),
+                        egui::pos2(x, price_to_y(c.low)),
+                    ],
+                    egui::Stroke::new(1.0_f32, color),
                 );
                 let y_open = price_to_y(c.open);
                 let y_close = price_to_y(c.close);
                 let body = egui::Rect::from_min_max(
                     egui::pos2(x - bar_w * 0.35, y_open.min(y_close)),
-                    egui::pos2(x + bar_w * 0.35, y_open.max(y_close).max(y_open.min(y_close) + 1.0)),
+                    egui::pos2(
+                        x + bar_w * 0.35,
+                        y_open.max(y_close).max(y_open.min(y_close) + 1.0),
+                    ),
                 );
                 painter.rect_filled(body, 0.0, color);
             }
@@ -195,7 +201,7 @@ impl eframe::App for CandelApp {
                     let y = price_to_y(anchor.price);
                     painter.line_segment(
                         [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                        egui::Stroke::new(1.5, egui::Color32::from_rgb(56, 189, 248)),
+                        egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(56, 189, 248)),
                     );
                     if let Some(label) = &obj.style.label {
                         painter.text(

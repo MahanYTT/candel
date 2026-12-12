@@ -29,11 +29,26 @@ pub fn load_ohlcv_csv<R: BufRead>(reader: R) -> Result<Vec<Candle>, String> {
         } else {
             ts_raw
         };
-        let open: f64 = cols[1].trim().parse().map_err(|e| format!("bad open: {e}"))?;
-        let high: f64 = cols[2].trim().parse().map_err(|e| format!("bad high: {e}"))?;
-        let low: f64 = cols[3].trim().parse().map_err(|e| format!("bad low: {e}"))?;
-        let close: f64 = cols[4].trim().parse().map_err(|e| format!("bad close: {e}"))?;
-        let volume: f64 = cols[5].trim().parse().map_err(|e| format!("bad volume: {e}"))?;
+        let open: f64 = cols[1]
+            .trim()
+            .parse()
+            .map_err(|e| format!("bad open: {e}"))?;
+        let high: f64 = cols[2]
+            .trim()
+            .parse()
+            .map_err(|e| format!("bad high: {e}"))?;
+        let low: f64 = cols[3]
+            .trim()
+            .parse()
+            .map_err(|e| format!("bad low: {e}"))?;
+        let close: f64 = cols[4]
+            .trim()
+            .parse()
+            .map_err(|e| format!("bad close: {e}"))?;
+        let volume: f64 = cols[5]
+            .trim()
+            .parse()
+            .map_err(|e| format!("bad volume: {e}"))?;
 
         candles.push(Candle {
             timestamp_ns,
@@ -59,8 +74,8 @@ pub fn generate_synthetic_candles(count: usize, start_price: f64, step_secs: i64
         state ^= state >> 12;
         state ^= state << 25;
         state ^= state >> 27;
-        let rand = ((state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64)
-            / ((1u64 << 53) as f64);
+        let rand =
+            ((state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64) / ((1u64 << 53) as f64);
         let delta_pct = (rand - 0.498) * 0.008;
         let open = price;
         let close = (open * (1.0 + delta_pct)).max(1.0);
@@ -87,7 +102,8 @@ mod tests {
 
     #[test]
     fn loads_csv_and_generates_synthetic_bars() {
-        let csv = "timestamp,open,high,low,close,volume\n1700000000,100.5,102.0,99.5,101.25,250.5\n";
+        let csv =
+            "timestamp,open,high,low,close,volume\n1700000000,100.5,102.0,99.5,101.25,250.5\n";
         let loaded = load_ohlcv_csv(csv.as_bytes()).unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].open, Price::from_f64(100.5));

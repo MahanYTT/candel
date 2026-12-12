@@ -28,17 +28,36 @@ pub enum CommandError {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ChartCommand {
     // Drawings & Layers
-    DrawObject { object: DrawingObject },
-    UpdateObject { object: DrawingObject },
-    DeleteObject { id: Uuid },
-    DeleteLayer { layer_id: String },
-    SetLayerVisibility { layer_id: String, visible: bool },
-    PromoteAiObjectToHuman { id: Uuid },
+    DrawObject {
+        object: DrawingObject,
+    },
+    UpdateObject {
+        object: DrawingObject,
+    },
+    DeleteObject {
+        id: Uuid,
+    },
+    DeleteLayer {
+        layer_id: String,
+    },
+    SetLayerVisibility {
+        layer_id: String,
+        visible: bool,
+    },
+    PromoteAiObjectToHuman {
+        id: Uuid,
+    },
 
     // Chart View & Mode
-    SetSymbol { symbol: Symbol },
-    SetTimeframe { timeframe: Timeframe },
-    SetChartType { chart_type: ChartType },
+    SetSymbol {
+        symbol: Symbol,
+    },
+    SetTimeframe {
+        timeframe: Timeframe,
+    },
+    SetChartType {
+        chart_type: ChartType,
+    },
     SetViewport {
         start_timestamp_ns: i64,
         end_timestamp_ns: i64,
@@ -47,8 +66,12 @@ pub enum ChartCommand {
     },
 
     // Indicators
-    AddIndicator { spec: IndicatorSpec },
-    RemoveIndicator { id: String },
+    AddIndicator {
+        spec: IndicatorSpec,
+    },
+    RemoveIndicator {
+        id: String,
+    },
 
     // Alerts & Bar Replay
     CreateAlert {
@@ -56,8 +79,12 @@ pub enum ChartCommand {
         name: String,
         condition_expr: String,
     },
-    StartBarReplay { from_timestamp_ns: i64 },
-    StepBarReplay { bars: u32 },
+    StartBarReplay {
+        from_timestamp_ns: i64,
+    },
+    StepBarReplay {
+        bars: u32,
+    },
     StopBarReplay,
 }
 

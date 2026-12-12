@@ -8,7 +8,18 @@ use std::fmt;
 /// Fixed-point price scaled by 1e8 (100_000_000) to eliminate floating-point rounding bugs
 /// across order execution, backtesting, and drawing anchor persistence.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize, JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
 )]
 pub struct Price(pub i64);
 
@@ -40,7 +51,18 @@ impl fmt::Display for Price {
 
 /// Fixed-point quantity scaled by 1e8.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize, JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
 )]
 pub struct Quantity(pub i64);
 

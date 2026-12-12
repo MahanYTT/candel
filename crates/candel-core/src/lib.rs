@@ -8,5 +8,9 @@ pub mod types;
 
 pub use command::{ChartCommand, ChartState, CommandBus, CommandEnvelope, CommandError};
 pub use data::{generate_synthetic_candles, load_ohlcv_csv};
-pub use drawing::{Actor, AnchorPoint, DrawingObject, DrawingStyle, DrawingTool, TimeframeVisibility};
-pub use types::{Candle, ChartType, IndicatorSpec, L2Level, Price, Quantity, Symbol, Tick, Timeframe};
+pub use drawing::{
+    Actor, AnchorPoint, DrawingObject, DrawingStyle, DrawingTool, TimeframeVisibility,
+};
+pub use types::{
+    Candle, ChartType, IndicatorSpec, L2Level, Price, Quantity, Symbol, Tick, Timeframe,
+};
