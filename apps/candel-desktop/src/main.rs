@@ -476,7 +476,7 @@ impl eframe::App for CandelApp {
                     if objects.is_empty() {
                         ui.label("No drawings yet. Pick a tool or click AI: Auto-Structure.");
                     }
-                    egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ctx, |ui| {
                         for obj in objects {
                             ui.group(|ui| {
                                 let badge = match &obj.author {
@@ -805,68 +805,51 @@ impl eframe::App for CandelApp {
                             }
                         }
                     }
-                    DrawingTool::TrendLine { .. } => {
-                        if obj.anchors.len() >= 2 {
-                            let p1 = egui::pos2(
-                                bar_to_x(self.timestamp_to_bar_index(obj.anchors[0].timestamp_ns)),
-                                price_to_y(obj.anchors[0].price.to_f64()),
-                            );
-                            let p2 = egui::pos2(
-                                bar_to_x(self.timestamp_to_bar_index(obj.anchors[1].timestamp_ns)),
-                                price_to_y(obj.anchors[1].price.to_f64()),
-                            );
-                            painter.line_segment([p1, p2], egui::Stroke::new(2.0_f32, accent));
-                        }
+                    DrawingTool::TrendLine { .. } if obj.anchors.len() >= 2 => {
+                        let p1 = egui::pos2(
+                            bar_to_x(self.timestamp_to_bar_index(obj.anchors[0].timestamp_ns)),
+                            price_to_y(obj.anchors[0].price.to_f64()),
+                        );
+                        let p2 = egui::pos2(
+                            bar_to_x(self.timestamp_to_bar_index(obj.anchors[1].timestamp_ns)),
+                            price_to_y(obj.anchors[1].price.to_f64()),
+                        );
+                        painter.line_segment([p1, p2], egui::Stroke::new(2.0_f32, accent));
                     }
-                    DrawingTool::Rectangle => {
-                        if obj.anchors.len() >= 2 {
-                            let x1 =
-                                bar_to_x(self.timestamp_to_bar_index(obj.anchors[0].timestamp_ns));
-                            let y1 = price_to_y(obj.anchors[0].price.to_f64());
-                            let x2 =
-                                bar_to_x(self.timestamp_to_bar_index(obj.anchors[1].timestamp_ns));
-                            let y2 = price_to_y(obj.anchors[1].price.to_f64());
-                            let box_rect =
-                                egui::Rect::from_two_pos(egui::pos2(x1, y1), egui::pos2(x2, y2));
-                            painter.rect_filled(
-                                box_rect,
-                                0.0_f32,
-                                egui::Color32::from_rgba_unmultiplied(56, 189, 248, 32),
-                            );
-                            painter.rect_stroke(
-                                box_rect,
-                                0.0_f32,
-                                egui::Stroke::new(1.2_f32, accent),
-                            );
-                        }
+                    DrawingTool::Rectangle if obj.anchors.len() >= 2 => {
+                        let x1 = bar_to_x(self.timestamp_to_bar_index(obj.anchors[0].timestamp_ns));
+                        let y1 = price_to_y(obj.anchors[0].price.to_f64());
+                        let x2 = bar_to_x(self.timestamp_to_bar_index(obj.anchors[1].timestamp_ns));
+                        let y2 = price_to_y(obj.anchors[1].price.to_f64());
+                        let box_rect =
+                            egui::Rect::from_two_pos(egui::pos2(x1, y1), egui::pos2(x2, y2));
+                        painter.rect_filled(
+                            box_rect,
+                            0.0_f32,
+                            egui::Color32::from_rgba_unmultiplied(56, 189, 248, 32),
+                        );
+                        painter.rect_stroke(box_rect, 0.0_f32, egui::Stroke::new(1.2_f32, accent));
                     }
-                    DrawingTool::FibRetracement { levels, .. } => {
-                        if obj.anchors.len() >= 2 {
-                            let x1 =
-                                bar_to_x(self.timestamp_to_bar_index(obj.anchors[0].timestamp_ns));
-                            let x2 =
-                                bar_to_x(self.timestamp_to_bar_index(obj.anchors[1].timestamp_ns));
-                            let xl = x1.min(x2);
-                            let xr = x1.max(x2).max(xl + 80.0_f32);
-                            let fibs = compute_fib_levels(
-                                obj.anchors[0].price,
-                                obj.anchors[1].price,
-                                levels,
+                    DrawingTool::FibRetracement { levels, .. } if obj.anchors.len() >= 2 => {
+                        let x1 = bar_to_x(self.timestamp_to_bar_index(obj.anchors[0].timestamp_ns));
+                        let x2 = bar_to_x(self.timestamp_to_bar_index(obj.anchors[1].timestamp_ns));
+                        let xl = x1.min(x2);
+                        let xr = x1.max(x2).max(xl + 80.0_f32);
+                        let fibs =
+                            compute_fib_levels(obj.anchors[0].price, obj.anchors[1].price, levels);
+                        for lvl in fibs {
+                            let y = price_to_y(lvl.price.to_f64());
+                            painter.line_segment(
+                                [egui::pos2(xl, y), egui::pos2(xr, y)],
+                                egui::Stroke::new(1.0_f32, accent),
                             );
-                            for lvl in fibs {
-                                let y = price_to_y(lvl.price.to_f64());
-                                painter.line_segment(
-                                    [egui::pos2(xl, y), egui::pos2(xr, y)],
-                                    egui::Stroke::new(1.0_f32, accent),
-                                );
-                                painter.text(
-                                    egui::pos2(xl + 4.0_f32, y - 2.0_f32),
-                                    egui::Align2::LEFT_BOTTOM,
-                                    format!("{:.3} ({:.2})", lvl.ratio, lvl.price.to_f64()),
-                                    egui::FontId::monospace(10.0_f32),
-                                    accent,
-                                );
-                            }
+                            painter.text(
+                                egui::pos2(xl + 4.0_f32, y - 2.0_f32),
+                                egui::Align2::LEFT_BOTTOM,
+                                format!("{:.3} ({:.2})", lvl.ratio, lvl.price.to_f64()),
+                                egui::FontId::monospace(10.0_f32),
+                                accent,
+                            );
                         }
                     }
                     DrawingTool::LongPosition {
@@ -880,51 +863,47 @@ impl eframe::App for CandelApp {
                         stop_loss,
                         take_profit,
                         ..
-                    } => {
-                        if obj.anchors.len() >= 2 {
-                            let is_long = matches!(obj.tool, DrawingTool::LongPosition { .. });
-                            let x1 =
-                                bar_to_x(self.timestamp_to_bar_index(obj.anchors[0].timestamp_ns));
-                            let x2 =
-                                bar_to_x(self.timestamp_to_bar_index(obj.anchors[1].timestamp_ns))
-                                    .max(x1 + 90.0_f32);
-                            let y_e = price_to_y(entry.to_f64());
-                            let y_sl = price_to_y(stop_loss.to_f64());
-                            let y_tp = price_to_y(take_profit.to_f64());
+                    } if obj.anchors.len() >= 2 => {
+                        let is_long = matches!(obj.tool, DrawingTool::LongPosition { .. });
+                        let x1 = bar_to_x(self.timestamp_to_bar_index(obj.anchors[0].timestamp_ns));
+                        let x2 = bar_to_x(self.timestamp_to_bar_index(obj.anchors[1].timestamp_ns))
+                            .max(x1 + 90.0_f32);
+                        let y_e = price_to_y(entry.to_f64());
+                        let y_sl = price_to_y(stop_loss.to_f64());
+                        let y_tp = price_to_y(take_profit.to_f64());
 
-                            let tp_rect =
-                                egui::Rect::from_two_pos(egui::pos2(x1, y_e), egui::pos2(x2, y_tp));
-                            let sl_rect =
-                                egui::Rect::from_two_pos(egui::pos2(x1, y_e), egui::pos2(x2, y_sl));
-                            painter.rect_filled(
-                                tp_rect,
-                                0.0_f32,
-                                egui::Color32::from_rgba_unmultiplied(34, 197, 94, 48),
-                            );
-                            painter.rect_filled(
-                                sl_rect,
-                                0.0_f32,
-                                egui::Color32::from_rgba_unmultiplied(239, 68, 68, 48),
-                            );
-                            painter.line_segment(
-                                [egui::pos2(x1, y_e), egui::pos2(x2, y_e)],
-                                egui::Stroke::new(1.5_f32, egui::Color32::WHITE),
-                            );
-                            let rr = compute_risk_reward(*entry, *stop_loss, *take_profit, is_long);
-                            painter.text(
-                                egui::pos2(x1 + 6.0_f32, y_e - 4.0_f32),
-                                egui::Align2::LEFT_BOTTOM,
-                                format!(
-                                    "{} R:R {:.2} (SL {:.2}% | TP {:.2}%)",
-                                    if is_long { "LONG" } else { "SHORT" },
-                                    rr.rr_ratio,
-                                    rr.risk_pct,
-                                    rr.reward_pct
-                                ),
-                                egui::FontId::monospace(10.5_f32),
-                                egui::Color32::WHITE,
-                            );
-                        }
+                        let tp_rect =
+                            egui::Rect::from_two_pos(egui::pos2(x1, y_e), egui::pos2(x2, y_tp));
+                        let sl_rect =
+                            egui::Rect::from_two_pos(egui::pos2(x1, y_e), egui::pos2(x2, y_sl));
+                        painter.rect_filled(
+                            tp_rect,
+                            0.0_f32,
+                            egui::Color32::from_rgba_unmultiplied(34, 197, 94, 48),
+                        );
+                        painter.rect_filled(
+                            sl_rect,
+                            0.0_f32,
+                            egui::Color32::from_rgba_unmultiplied(239, 68, 68, 48),
+                        );
+                        painter.line_segment(
+                            [egui::pos2(x1, y_e), egui::pos2(x2, y_e)],
+                            egui::Stroke::new(1.5_f32, egui::Color32::WHITE),
+                        );
+                        let rr = compute_risk_reward(*entry, *stop_loss, *take_profit, is_long);
+                        painter.text(
+                            egui::pos2(x1 + 6.0_f32, y_e - 4.0_f32),
+                            egui::Align2::LEFT_BOTTOM,
+                            format!(
+                                "{} R:R {:.2} (SL {:.2}% | TP {:.2}%)",
+                                if is_long { "LONG" } else { "SHORT" },
+                                rr.rr_ratio,
+                                rr.risk_pct,
+                                rr.reward_pct
+                            ),
+                            egui::FontId::monospace(10.5_f32),
+                            egui::Color32::WHITE,
+                        );
                     }
                     _ => {}
                 }
