@@ -485,6 +485,18 @@
     if (saved === "dark" || saved === "light") setTheme(saved);
   } catch (_) {}
 
+
+  // Cursor-origin radial fill on buttons
+  document.querySelectorAll(".btn, .hb-cta").forEach((b) => {
+    const setXY = (e) => {
+      const r = b.getBoundingClientRect();
+      b.style.setProperty("--x", `${e.clientX - r.left}px`);
+      b.style.setProperty("--y", `${e.clientY - r.top}px`);
+    };
+    b.addEventListener("mouseenter", setXY);
+    b.addEventListener("mousemove", setXY);
+  });
+
   window.addEventListener("resize", draw);
   loadSym("BTC/USDT");
 })();

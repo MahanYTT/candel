@@ -42,9 +42,7 @@
   color: #090d16;
 }
 
-[data-theme="dark"] .btn-dark:hover {
-  background: #e5e7eb;
-}
+
 
 [data-theme="dark"] .btn-light,
 [data-theme="dark"] .prov-pill,
@@ -342,9 +340,7 @@ button {
   transition: background 0.15s ease;
 }
 
-.hb-cta:hover {
-  background: #4338ca;
-}
+
 
 @media (max-width: 860px) {
   .hb-links, .hb-sep {
@@ -355,18 +351,43 @@ button {
   }
 }
 
-/* Buttons */
+/* Buttons — Cursor-Origin Radial Fill */
+.btn, .hb-cta {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.btn::before, .hb-cta::before {
+  content: "";
+  position: absolute;
+  left: var(--x, 50%);
+  top: var(--y, 50%);
+  width: 260%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--btn-fill, #4f46e5);
+  transform: translate(-50%, -50%) scale(0);
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: -1;
+  pointer-events: none;
+}
+
+.btn:hover::before, .hb-cta:hover::before {
+  transform: translate(-50%, -50%) scale(1);
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 11px 20px;
+  padding: 11px 22px;
   border-radius: 999px;
   font-size: 0.9rem;
   font-weight: 600;
   letter-spacing: -0.015em;
-  transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  transition: transform 0.14s ease, color 0.24s ease, border-color 0.24s ease;
   white-space: nowrap;
 }
 
@@ -377,22 +398,58 @@ button {
 .btn-dark {
   background: var(--ink);
   color: #ffffff;
+  --btn-fill: #4f46e5;
   box-shadow: 0 1px 2px rgba(9, 13, 22, 0.18);
 }
 
 .btn-dark:hover {
-  background: #1b2232;
+  color: #ffffff;
 }
 
 .btn-light {
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--border-strong);
+  --btn-fill: #090d16;
 }
 
 .btn-light:hover {
-  border-color: rgba(9, 13, 22, 0.3);
+  color: #ffffff;
+  border-color: #090d16;
+}
+
+[data-theme="dark"] .btn-dark {
   background: #ffffff;
+  color: #090d16;
+  --btn-fill: #4f46e5;
+}
+
+[data-theme="dark"] .btn-dark:hover {
+  color: #ffffff;
+}
+
+[data-theme="dark"] .btn-light {
+  background: #13161d;
+  color: #f4f5f7;
+  border-color: rgba(255, 255, 255, 0.15);
+  --btn-fill: #ffffff;
+}
+
+[data-theme="dark"] .btn-light:hover {
+  color: #090d16;
+  border-color: #ffffff;
+}
+
+.hb-cta {
+  --btn-fill: #090d16;
+}
+
+[data-theme="dark"] .hb-cta {
+  --btn-fill: #ffffff;
+}
+
+[data-theme="dark"] .hb-cta:hover {
+  color: #090d16;
 }
 
 .btn-sm {
