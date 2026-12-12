@@ -1,3 +1,5 @@
+mod mcp;
+
 // Candel (https://candel.app) — Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
@@ -13,7 +15,8 @@ use axum::{
 };
 use candel_ai::{
     build_market_context, deterministic_structure_plan, AiProvider, ChartCopilot, CopilotPlan,
-    CopilotRequest, EnvKeyStore, KeyStore, ProviderConfig,
+    CopilotRequest, CouncilVerdict, EnvKeyStore, KeyStore, MarketCouncil, ProviderConfig,
+    StrategyLab, StrategyLabConfig, StrategyLabReport,
 };
 use candel_backtest::{BacktestConfig, BacktestEngine, BacktestReport};
 use candel_core::{Candle, ChartState, CommandBus, Symbol, Timeframe};
@@ -34,6 +37,7 @@ struct AppState {
     binance: BinanceFeed,
     coinbase: CoinbaseFeed,
     copilot: ChartCopilot,
+    council: MarketCouncil,
 }
 
 #[derive(Serialize)]
@@ -121,6 +125,20 @@ struct BacktestRunRequest {
     config: BacktestConfig,
 }
 
+#[derive(Deserialize)]
+struct StrategyLabRequest {
+    #[serde(default = "default_exchange")]
+    exchange: String,
+    #[serde(default = "default_ticker")]
+    ticker: String,
+    #[serde(default = "default_tf")]
+    tf: String,
+    #[serde(default = "default_limit")]
+    limit: usize,
+    #[serde(default)]
+    config: StrategyLabConfig,
+}
+
 fn default_exchange() -> String {
     "BINANCE".into()
 }
@@ -173,6 +191,7 @@ async fn main() {
         binance: BinanceFeed::new(),
         coinbase: CoinbaseFeed::new(),
         copilot: ChartCopilot::new(),
+        council: MarketCouncil::new(),
     };
 
     let app = Router::new()
@@ -183,6 +202,9 @@ async fn main() {
         .route("/api/v1/ai/analyze", post(ai_analyze))
         .route("/api/v1/script/run", post(run_script))
         .route("/api/v1/backtest/run", post(run_backtest))
+        .route("/api/v1/ai/council", post(ai_council))
+        .route("/api/v1/ai/strategy-lab", post(ai_strategy_lab))
+        .route("/mcp", post(mcp_handler))
         .route("/api/v1/ws", get(ws_handler))
         .with_state(state);
 
@@ -391,6 +413,209 @@ async fn run_backtest(
     let report = BacktestEngine::run_script(&candles, &req.source, req.limits, &req.config)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     Ok(Json(report))
+}
+
+async fn ai_council(
+    State(state): State<AppState>,
+    Json(req): Json<AiAnalyzeRequest>,
+) -> Result<Json<CouncilVerdict>, (StatusCode, String)> {
+    let tf = parse_timeframe(&req.tf).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("unsupported tf: {}", req.tf),
+        )
+    })?;
+    let symbol = Symbol::new(req.exchange.to_uppercase(), req.ticker.to_uppercase());
+    let limit = req.limit.clamp(40, 1000);
+    let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
+    let chart_state = ChartState {
+        symbol,
+        timeframe: tf,
+        ..Default::default()
+    };
+    let ctx = build_market_context(&chart_state, &candles, 80, req.chart_image_png_base64);
+
+    let cfg_opt = req.provider.map(|provider| {
+        let api_key = req.api_key.or_else(|| EnvKeyStore.get_key(provider));
+        let mut cfg = ProviderConfig::new(provider, api_key);
+        if let Some(m) = req.model.filter(|s| !s.trim().is_empty()) {
+            cfg.model = m;
+        }
+        cfg.base_url = req.base_url;
+        cfg
+    });
+
+    let verdict = state
+        .council
+        .convene(&ctx, &req.prompt, cfg_opt.as_ref())
+        .await;
+
+    if req.broadcast_commands {
+        for env in &verdict.envelopes {
+            if let Ok(serialized) = serde_json::to_string(env) {
+                let _ = state.cmd_tx.send(serialized);
+            }
+        }
+    }
+    Ok(Json(verdict))
+}
+
+async fn ai_strategy_lab(
+    State(state): State<AppState>,
+    Json(req): Json<StrategyLabRequest>,
+) -> Result<Json<StrategyLabReport>, (StatusCode, String)> {
+    let tf = parse_timeframe(&req.tf).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("unsupported tf: {}", req.tf),
+        )
+    })?;
+    let symbol = Symbol::new(req.exchange.to_uppercase(), req.ticker.to_uppercase());
+    let limit = req.limit.clamp(60, 2000);
+    let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
+    Ok(Json(StrategyLab::evolve(&candles, &req.config)))
+}
+
+async fn mcp_handler(
+    State(state): State<AppState>,
+    Json(req): Json<mcp::McpRequest>,
+) -> Json<mcp::McpResponse> {
+    let id = req.id.unwrap_or(serde_json::Value::Null);
+    match req.method.as_str() {
+        "initialize" => Json(mcp::McpResponse::ok(id, mcp::server_capabilities())),
+        "tools/list" => Json(mcp::McpResponse::ok(id, mcp::tool_definitions())),
+        "tools/call" => {
+            let name = req
+                .params
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let args = req
+                .params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            match name {
+                "candel_get_command_schema" => Json(mcp::McpResponse::ok(
+                    id,
+                    serde_json::json!({
+                        "content": [{ "type": "text", "text": state.command_schema.to_string() }]
+                    }),
+                )),
+                "candel_council_convene" => {
+                    let exchange = args
+                        .get("exchange")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("BINANCE");
+                    let ticker = args
+                        .get("ticker")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("BTCUSDT");
+                    let tf_str = args.get("tf").and_then(|v| v.as_str()).unwrap_or("15m");
+                    let prompt = args
+                        .get("prompt")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Evaluate structure and risk");
+                    let Some(tf) = parse_timeframe(tf_str) else {
+                        return Json(mcp::McpResponse::err(id, -32602, "invalid timeframe"));
+                    };
+                    let symbol = Symbol::new(exchange.to_uppercase(), ticker.to_uppercase());
+                    match fetch_or_load_candles(&state, &symbol, tf, 150).await {
+                        Ok(candles) => {
+                            let ctx = build_market_context(
+                                &ChartState {
+                                    symbol,
+                                    timeframe: tf,
+                                    ..Default::default()
+                                },
+                                &candles,
+                                80,
+                                None,
+                            );
+                            let verdict = state.council.convene(&ctx, prompt, None).await;
+                            let text = serde_json::to_string_pretty(&verdict).unwrap_or_default();
+                            Json(mcp::McpResponse::ok(
+                                id,
+                                serde_json::json!({ "content": [{ "type": "text", "text": text }] }),
+                            ))
+                        }
+                        Err((_, e)) => Json(mcp::McpResponse::err(id, -32000, e)),
+                    }
+                }
+                "candel_strategy_lab" => {
+                    let exchange = args
+                        .get("exchange")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("BINANCE");
+                    let ticker = args
+                        .get("ticker")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("BTCUSDT");
+                    let tf_str = args.get("tf").and_then(|v| v.as_str()).unwrap_or("15m");
+                    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(300) as usize;
+                    let Some(tf) = parse_timeframe(tf_str) else {
+                        return Json(mcp::McpResponse::err(id, -32602, "invalid timeframe"));
+                    };
+                    let symbol = Symbol::new(exchange.to_uppercase(), ticker.to_uppercase());
+                    match fetch_or_load_candles(&state, &symbol, tf, limit.clamp(60, 1500)).await {
+                        Ok(candles) => {
+                            let rep = StrategyLab::evolve(&candles, &StrategyLabConfig::default());
+                            let text = serde_json::to_string_pretty(&rep).unwrap_or_default();
+                            Json(mcp::McpResponse::ok(
+                                id,
+                                serde_json::json!({ "content": [{ "type": "text", "text": text }] }),
+                            ))
+                        }
+                        Err((_, e)) => Json(mcp::McpResponse::err(id, -32000, e)),
+                    }
+                }
+                "candel_run_backtest" => {
+                    let exchange = args
+                        .get("exchange")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("BINANCE");
+                    let ticker = args
+                        .get("ticker")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("BTCUSDT");
+                    let tf_str = args.get("tf").and_then(|v| v.as_str()).unwrap_or("15m");
+                    let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
+                    let Some(tf) = parse_timeframe(tf_str) else {
+                        return Json(mcp::McpResponse::err(id, -32602, "invalid timeframe"));
+                    };
+                    let symbol = Symbol::new(exchange.to_uppercase(), ticker.to_uppercase());
+                    match fetch_or_load_candles(&state, &symbol, tf, 300).await {
+                        Ok(candles) => match BacktestEngine::run_script(
+                            &candles,
+                            source,
+                            SandboxLimits::default(),
+                            &BacktestConfig::default(),
+                        ) {
+                            Ok(rep) => {
+                                let text = serde_json::to_string_pretty(&rep).unwrap_or_default();
+                                Json(mcp::McpResponse::ok(
+                                    id,
+                                    serde_json::json!({ "content": [{ "type": "text", "text": text }] }),
+                                ))
+                            }
+                            Err(e) => Json(mcp::McpResponse::err(id, -32000, e.to_string())),
+                        },
+                        Err((_, e)) => Json(mcp::McpResponse::err(id, -32000, e)),
+                    }
+                }
+                other => Json(mcp::McpResponse::err(
+                    id,
+                    -32601,
+                    format!("unknown MCP tool: {other}"),
+                )),
+            }
+        }
+        other => Json(mcp::McpResponse::err(
+            id,
+            -32601,
+            format!("unsupported MCP method: {other}"),
+        )),
+    }
 }
 
 async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {

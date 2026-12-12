@@ -3,7 +3,8 @@
 
 use candel_ai::{
     build_market_context, deterministic_structure_plan, AiProvider, ChartCopilot, CopilotPlan,
-    CopilotRequest, EnvKeyStore, KeyStore, MarketBias, ProviderConfig,
+    CopilotRequest, CouncilVerdict, EnvKeyStore, KeyStore, MarketBias, MarketCouncil,
+    ProviderConfig, StrategyLab, StrategyLabConfig, StrategyLabReport,
 };
 use candel_backtest::{
     BacktestConfig, BacktestEngine, BacktestReport, BarReplaySession, PositionSide,
@@ -24,7 +25,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Candel — candel.app (v0.5 Scripting & Backtest)")
+            .with_title("Candel — candel.app (v0.6 AI Council & Strategy Lab)")
             .with_inner_size([1520.0_f32, 940.0_f32]),
         ..Default::default()
     };
@@ -127,6 +128,8 @@ struct CandelApp {
     script_error: Option<String>,
     replay_active: bool,
     replay_session: BarReplaySession,
+    last_council: Option<CouncilVerdict>,
+    last_lab: Option<StrategyLabReport>,
 }
 
 impl CandelApp {
@@ -185,6 +188,8 @@ impl CandelApp {
                 10_000.0,
                 4.0,
             ),
+            last_council: None,
+            last_lab: None,
         }
     }
 
@@ -634,7 +639,40 @@ impl eframe::App for CandelApp {
                                         }
                                         self.status_msg = "Cleared AI layers".into();
                                     }
+                                    if ui.button("Council").clicked() {
+                                        let vis = self.displayed_candles();
+                                        let slice = &vis[vis.len().saturating_sub(240)..];
+                                        let mctx = build_market_context(
+                                            self.bus.state(),
+                                            slice,
+                                            80,
+                                            None,
+                                        );
+                                        let verdict = MarketCouncil::deterministic_council(
+                                            &mctx,
+                                            &self.ai_prompt,
+                                        );
+                                        for env in &verdict.envelopes {
+                                            let _ = self.bus.dispatch(env.clone());
+                                        }
+                                        self.status_msg = verdict.executive_summary.clone();
+                                        self.last_council = Some(verdict);
+                                    }
                                 });
+                                if let Some(verdict) = &self.last_council {
+                                    ui.separator();
+                                    ui.strong("Market Council (4 Specialists)");
+                                    ui.small(&verdict.executive_summary);
+                                    for sp in &verdict.specialists {
+                                        ui.small(format!(
+                                            "• {} [{:?} {:.0}%]: {}",
+                                            sp.title,
+                                            sp.bias,
+                                            sp.confidence * 100.0_f32,
+                                            sp.thesis
+                                        ));
+                                    }
+                                }
 
                                 if let Some(plan) = &self.ai_last_plan {
                                     ui.separator();
@@ -693,6 +731,30 @@ impl eframe::App for CandelApp {
                                         Err(e) => {
                                             self.script_error = Some(e.to_string());
                                         }
+                                    }
+                                }
+                                if ui.button("Auto-Evolve Strategy (70/30 Walk-Forward)").clicked() {
+                                    let len = self.raw_candles.len();
+                                    let slice = &self.raw_candles[len.saturating_sub(600)..];
+                                    let lab = StrategyLab::evolve(slice, &StrategyLabConfig::default());
+                                    if let Some(w) = &lab.winner {
+                                        self.script_source = w.source.clone();
+                                        self.status_msg = format!(
+                                            "Strategy Lab winner: {} (OOS Sharpe {:.2}, Return {:+.2}%)",
+                                            w.name, w.out_of_sample.sharpe_ratio, w.out_of_sample.total_return_pct
+                                        );
+                                    }
+                                    self.last_lab = Some(lab);
+                                }
+                                if let Some(lab) = &self.last_lab {
+                                    if let Some(w) = &lab.winner {
+                                        ui.small(format!(
+                                            "Winner: {} | OOS {:+.2}% | WF Ratio {:.2} ({})",
+                                            w.name,
+                                            w.out_of_sample.total_return_pct,
+                                            w.walk_forward_ratio,
+                                            if w.passed_walk_forward { "PASS" } else { "WARN" }
+                                        ));
                                     }
                                 }
                                 if let Some(err) = &self.script_error {
