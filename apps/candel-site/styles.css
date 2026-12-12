@@ -108,31 +108,33 @@ button {
   padding: 0 24px;
 }
 
-/* Liner-Inspired Floating Split-Island Navbar */
+/* Candel Flat Architectural Top Bar (Matte Squircle + Subtle Indigo Wash) */
 .hb {
   position: sticky;
   top: 0;
   z-index: 60;
   width: 100%;
-  --island-bg: linear-gradient(to bottom, rgba(255, 255, 255, 0.72), rgba(220, 240, 224, 0.72));
-  --island-bg-hover: linear-gradient(to bottom, rgba(255, 255, 255, 0.88), rgba(220, 240, 224, 0.88));
-  --island-ink: #12151c;
-  --island-dim: rgba(18, 21, 28, 0.62);
-  --pill-bg: rgba(255, 255, 255, 0.72);
-  --glow-0: rgba(190, 232, 200, 0.22);
-  --glow-1: rgba(190, 232, 200, 0.36);
-  --glow-2: rgba(190, 232, 200, 0.14);
+  --nav-surface: rgba(255, 255, 255, 0.9);
+  --nav-hover: rgba(9, 13, 22, 0.055);
+  --nav-active: rgba(79, 70, 229, 0.1);
+  --nav-active-ink: #4f46e5;
+  --nav-ink: #0f131a;
+  --nav-dim: #5b6374;
+  --nav-border: rgba(9, 13, 22, 0.09);
+  --wash-top: rgba(79, 70, 229, 0.055);
+  --wash-mid: rgba(79, 70, 229, 0.02);
 }
 
 [data-theme="dark"] .hb {
-  --island-bg: linear-gradient(to bottom, rgba(255, 255, 255, 0.06), rgba(185, 225, 195, 0.12));
-  --island-bg-hover: linear-gradient(to bottom, rgba(255, 255, 255, 0.1), rgba(185, 225, 195, 0.18));
-  --island-ink: #ffffff;
-  --island-dim: rgba(255, 255, 255, 0.68);
-  --pill-bg: rgba(255, 255, 255, 0.11);
-  --glow-0: rgba(160, 215, 175, 0.1);
-  --glow-1: rgba(160, 215, 175, 0.15);
-  --glow-2: rgba(160, 215, 175, 0.05);
+  --nav-surface: rgba(19, 22, 29, 0.9);
+  --nav-hover: rgba(255, 255, 255, 0.07);
+  --nav-active: rgba(99, 102, 241, 0.18);
+  --nav-active-ink: #a5b4fc;
+  --nav-ink: #f4f5f7;
+  --nav-dim: #9aa3b4;
+  --nav-border: rgba(255, 255, 255, 0.09);
+  --wash-top: rgba(99, 102, 241, 0.08);
+  --wash-mid: rgba(99, 102, 241, 0.025);
 }
 
 .hb-fade {
@@ -140,9 +142,9 @@ button {
   top: 0;
   left: 0;
   right: 0;
-  height: 92px;
+  height: 76px;
   pointer-events: none;
-  background: linear-gradient(to bottom, var(--bg) 32%, transparent);
+  background: linear-gradient(to bottom, var(--bg) 55%, transparent);
 }
 
 .hb-glow {
@@ -150,9 +152,9 @@ button {
   top: 0;
   left: 0;
   right: 0;
-  height: 260px;
+  height: 180px;
   pointer-events: none;
-  background: linear-gradient(to bottom, var(--glow-0) 0, var(--glow-1) 60px, var(--glow-2) 140px, transparent 260px);
+  background: linear-gradient(to bottom, var(--wash-top) 0%, var(--wash-mid) 55%, transparent 100%);
 }
 
 .hb-row {
@@ -161,7 +163,7 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  max-width: 1240px;
+  max-width: 1200px;
   margin: 0 auto;
   padding: 14px 24px;
 }
@@ -172,7 +174,7 @@ button {
   gap: 10px;
   flex: none;
   color: var(--ink);
-  transition: opacity 0.2s ease;
+  transition: opacity 0.18s ease;
 }
 
 .hb-logo:hover {
@@ -187,7 +189,7 @@ button {
 }
 
 .hb-wordmark {
-  font-size: 21px;
+  font-size: 20px;
   font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1;
@@ -197,7 +199,6 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
   flex: 1;
   min-width: 0;
 }
@@ -205,43 +206,45 @@ button {
 .hb-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex: none;
 }
 
-.hb-island {
+/* Flat matte squircle dock */
+.hb-dock {
   display: inline-flex;
   align-items: center;
-  height: 44px;
-  border-radius: 999px;
-  background: var(--island-bg);
-  -webkit-backdrop-filter: blur(22px);
-  backdrop-filter: blur(22px);
-  color: var(--island-ink);
-  border: 1px solid var(--border);
-  transition: background 0.22s ease;
+  height: 40px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--nav-surface);
+  border: 1px solid var(--nav-border);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--nav-ink);
 }
 
 .hb-links {
   position: relative;
-  padding: 5px;
+  display: inline-flex;
+  align-items: center;
   gap: 0;
 }
 
 .hb-pill {
   position: absolute;
-  top: 5px;
-  bottom: 5px;
+  top: 0;
+  bottom: 0;
   left: 0;
   width: 0;
-  border-radius: 999px;
-  background: var(--pill-bg);
+  border-radius: 8px;
+  background: var(--nav-hover);
   opacity: 0;
   pointer-events: none;
   transition:
-    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
-    width 0.32s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.18s ease;
+    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.16s ease;
 }
 
 .hb-links:hover .hb-pill,
@@ -254,70 +257,97 @@ button {
   z-index: 1;
   display: inline-flex;
   align-items: center;
-  height: 34px;
-  padding: 0 14px;
-  border-radius: 999px;
-  font-size: 14.5px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13.5px;
   font-weight: 500;
-  color: var(--island-dim);
+  color: var(--nav-dim);
   white-space: nowrap;
-  transition: color 0.2s ease;
+  transition: color 0.16s ease;
 }
 
 .hb-link:hover {
-  color: var(--island-ink);
+  color: var(--nav-ink);
+}
+
+.hb-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--nav-border);
+  margin: 0 4px;
 }
 
 .hb-github {
-  gap: 8px;
-  padding: 0 18px;
-  font-size: 14.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 13.5px;
   font-weight: 500;
+  color: var(--nav-ink);
+  transition: background 0.16s ease;
 }
 
 .hb-github:hover {
-  background: var(--island-bg-hover);
+  background: var(--nav-hover);
 }
 
 .theme-toggle {
-  padding: 4px;
+  display: inline-flex;
+  align-items: center;
+  height: 40px;
+  padding: 3px;
   gap: 2px;
+  border-radius: 11px;
+  background: var(--nav-surface);
+  border: 1px solid var(--nav-border);
 }
 
 .theme-opt {
-  width: 34px;
-  height: 34px;
-  border-radius: 999px;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
-  color: var(--island-dim);
-  transition: background 0.18s ease, color 0.18s ease;
+  color: var(--nav-dim);
+  border: none;
+  outline: none;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .theme-opt:hover {
-  color: var(--island-ink);
+  color: var(--nav-ink);
 }
 
 .theme-opt[aria-pressed="true"] {
-  background: var(--pill-bg);
-  color: var(--island-ink);
+  background: var(--nav-active);
+  color: var(--nav-active-ink);
 }
 
 .hb-cta {
-  padding: 0 18px;
-  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 11px;
+  font-size: 13.5px;
   font-weight: 600;
-  background: var(--ink);
-  color: var(--bg);
-  border-color: transparent;
+  letter-spacing: -0.01em;
+  background: #4f46e5;
+  color: #ffffff;
+  transition: background 0.15s ease;
 }
 
 .hb-cta:hover {
-  opacity: 0.88;
+  background: #4338ca;
 }
 
 @media (max-width: 860px) {
-  .hb-links {
+  .hb-links, .hb-sep {
     display: none;
   }
   .hb-row {
