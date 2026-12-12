@@ -476,7 +476,7 @@ impl eframe::App for CandelApp {
                     if objects.is_empty() {
                         ui.label("No drawings yet. Pick a tool or click AI: Auto-Structure.");
                     }
-                    egui::ScrollArea::vertical().show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
                         for obj in objects {
                             ui.group(|ui| {
                                 let badge = match &obj.author {
