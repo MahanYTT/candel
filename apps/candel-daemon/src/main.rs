@@ -82,13 +82,14 @@ async fn main() {
     let (feed_tx, _feed_rx) = broadcast::channel::<FeedEvent>(1024);
 
     // Optional shared upstream symbol stream on startup (e.g. CANDEL_UPSTREAM_SYMBOL=BTCUSDT)
-    if let Ok(symbol) = std::env::var("CANDEL_UPSTREAM_SYMBOL") {
-        if !symbol.trim().is_empty() {
-            let tx_clone = feed_tx.clone();
-            tokio::spawn(async move {
-                BinanceFeed::stream_trades(symbol, tx_clone).await;
-            });
-        }
+    if let Some(symbol) = std::env::var("CANDEL_UPSTREAM_SYMBOL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let tx_clone = feed_tx.clone();
+        tokio::spawn(async move {
+            BinanceFeed::stream_trades(symbol, tx_clone).await;
+        });
     }
 
     let state = AppState {
@@ -151,10 +152,13 @@ async fn get_candles(
     let limit = q.limit.clamp(1, 2000);
 
     // 1. Check local RPi 5 binary cache first
-    if let Ok(cached) = state.store.load_recent(&symbol, tf, limit) {
-        if cached.len() >= limit {
-            return Ok(Json(cached));
-        }
+    if let Some(cached) = state
+        .store
+        .load_recent(&symbol, tf, limit)
+        .ok()
+        .filter(|c| c.len() >= limit)
+    {
+        return Ok(Json(cached));
     }
 
     // 2. Fetch live historical candles from exchange REST API and cache locally
@@ -218,10 +222,11 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                 }
             }
             Ok(ev) = feed_rx.recv() => {
-                if let Ok(json) = serde_json::to_string(&ev) {
-                    if socket.send(Message::Text(json)).await.is_err() {
-                        break;
-                    }
+                let Ok(json) = serde_json::to_string(&ev) else {
+                    continue;
+                };
+                if socket.send(Message::Text(json)).await.is_err() {
+                    break;
                 }
             }
             incoming = socket.recv() => {

@@ -130,7 +130,7 @@ fn decode_candle(buf: &[u8; RECORD_BYTES]) -> Candle {
 fn read_file(path: &Path) -> Result<Vec<Candle>, StoreError> {
     let file = File::open(path)?;
     let len = file.metadata()?.len() as usize;
-    if len % RECORD_BYTES != 0 {
+    if len.rem_euclid(RECORD_BYTES) != 0 {
         return Err(StoreError::CorruptedFile);
     }
     let count = len / RECORD_BYTES;
