@@ -10,9 +10,11 @@ description = "Native GPU-accelerated desktop charting terminal for Candel (cand
 
 [dependencies]
 candel-ai = { path = "../../crates/candel-ai" }
+candel-backtest = { path = "../../crates/candel-backtest" }
 candel-core = { path = "../../crates/candel-core" }
 candel-compute = { path = "../../crates/candel-compute" }
 candel-render = { path = "../../crates/candel-render" }
+candel-script = { path = "../../crates/candel-script" }
 eframe.workspace = true
 egui.workspace = true
 tokio.workspace = true

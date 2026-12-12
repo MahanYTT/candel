@@ -15,8 +15,10 @@ use candel_ai::{
     build_market_context, deterministic_structure_plan, AiProvider, ChartCopilot, CopilotPlan,
     CopilotRequest, EnvKeyStore, KeyStore, ProviderConfig,
 };
+use candel_backtest::{BacktestConfig, BacktestEngine, BacktestReport};
 use candel_core::{Candle, ChartState, CommandBus, Symbol, Timeframe};
 use candel_feed::{BinanceFeed, CoinbaseFeed, FeedEvent};
+use candel_script::{SandboxLimits, ScriptEngine, ScriptOutput};
 use candel_store::LocalCandleStore;
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -87,6 +89,38 @@ struct AiAnalyzeRequest {
     broadcast_commands: bool,
 }
 
+#[derive(Deserialize)]
+struct ScriptRunRequest {
+    #[serde(default = "default_exchange")]
+    exchange: String,
+    #[serde(default = "default_ticker")]
+    ticker: String,
+    #[serde(default = "default_tf")]
+    tf: String,
+    #[serde(default = "default_limit")]
+    limit: usize,
+    source: String,
+    #[serde(default)]
+    limits: SandboxLimits,
+}
+
+#[derive(Deserialize)]
+struct BacktestRunRequest {
+    #[serde(default = "default_exchange")]
+    exchange: String,
+    #[serde(default = "default_ticker")]
+    ticker: String,
+    #[serde(default = "default_tf")]
+    tf: String,
+    #[serde(default = "default_limit")]
+    limit: usize,
+    source: String,
+    #[serde(default)]
+    limits: SandboxLimits,
+    #[serde(default)]
+    config: BacktestConfig,
+}
+
 fn default_exchange() -> String {
     "BINANCE".into()
 }
@@ -147,6 +181,8 @@ async fn main() {
         .route("/api/v1/candles", get(get_candles))
         .route("/api/v1/ai/providers", get(list_ai_providers))
         .route("/api/v1/ai/analyze", post(ai_analyze))
+        .route("/api/v1/script/run", post(run_script))
+        .route("/api/v1/backtest/run", post(run_backtest))
         .route("/api/v1/ws", get(ws_handler))
         .with_state(state);
 
@@ -317,6 +353,44 @@ fn parse_timeframe(raw: &str) -> Option<Timeframe> {
         "1W" | "1w" => Some(Timeframe::Weeks(1)),
         _ => None,
     }
+}
+
+async fn run_script(
+    State(state): State<AppState>,
+    Json(req): Json<ScriptRunRequest>,
+) -> Result<Json<ScriptOutput>, (StatusCode, String)> {
+    let tf = parse_timeframe(&req.tf).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("unsupported tf: {}", req.tf),
+        )
+    })?;
+    let symbol = Symbol::new(req.exchange.to_uppercase(), req.ticker.to_uppercase());
+    let limit = req.limit.clamp(20, 2000);
+    let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
+    let engine = ScriptEngine::new(req.limits);
+    let output = engine
+        .run(&req.source, &candles)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(output))
+}
+
+async fn run_backtest(
+    State(state): State<AppState>,
+    Json(req): Json<BacktestRunRequest>,
+) -> Result<Json<BacktestReport>, (StatusCode, String)> {
+    let tf = parse_timeframe(&req.tf).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("unsupported tf: {}", req.tf),
+        )
+    })?;
+    let symbol = Symbol::new(req.exchange.to_uppercase(), req.ticker.to_uppercase());
+    let limit = req.limit.clamp(30, 2000);
+    let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
+    let report = BacktestEngine::run_script(&candles, &req.source, req.limits, &req.config)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(report))
 }
 
 async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {

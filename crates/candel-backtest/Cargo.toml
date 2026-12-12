@@ -1,0 +1,14 @@
+[package]
+name = "candel-backtest"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+candel-core = { path = "../candel-core" }
+candel-script = { path = "../candel-script" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

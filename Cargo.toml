@@ -6,13 +6,15 @@ members = [
     "crates/candel-feed",
     "crates/candel-compute",
     "crates/candel-ai",
+    "crates/candel-script",
+    "crates/candel-backtest",
     "crates/candel-render",
     "apps/candel-desktop",
     "apps/candel-daemon",
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 authors = ["MahanYTT <https://github.com/MahanYTT>"]
 license = "AGPL-3.0-or-later"
@@ -42,7 +44,7 @@ lto = "thin"
 codegen-units = 1
 opt-level = 3
 
-# Ultra-lean profile for Raspberry Pi 5 (ARM64) deployment
+# Ultra-lean profile for ARM64 / low-memory server deployments
 [profile.rpi5]
 inherits = "release"
 lto = "fat"

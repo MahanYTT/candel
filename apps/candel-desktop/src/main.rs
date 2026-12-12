@@ -5,6 +5,9 @@ use candel_ai::{
     build_market_context, deterministic_structure_plan, AiProvider, ChartCopilot, CopilotPlan,
     CopilotRequest, EnvKeyStore, KeyStore, MarketBias, ProviderConfig,
 };
+use candel_backtest::{
+    BacktestConfig, BacktestEngine, BacktestReport, BarReplaySession, PositionSide,
+};
 use candel_compute::{
     compute_fib_levels, compute_risk_reward, to_heikin_ashi, BollingerBands, BollingerPoint, Ema,
     Rsi, Supertrend, SupertrendPoint, Vwap, VwapPoint,
@@ -14,13 +17,14 @@ use candel_core::{
     CommandBus, CommandEnvelope, DrawingObject, DrawingStyle, DrawingTool, Price,
 };
 use candel_render::ChartCamera;
+use candel_script::{SandboxLimits, DEFAULT_EMA_CROSS_SCRIPT};
 use eframe::egui;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Candel — candel.app (v0.4 AI Core)")
+            .with_title("Candel — candel.app (v0.5 Scripting & Backtest)")
             .with_inner_size([1520.0_f32, 940.0_f32]),
         ..Default::default()
     };
@@ -45,6 +49,7 @@ enum ActiveTool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RightPanelTab {
     AiCopilot,
+    Strategy,
     ObjectTree,
 }
 
@@ -115,6 +120,13 @@ struct CandelApp {
     ai_last_plan: Option<CopilotPlan>,
     ai_tx: Sender<Result<CopilotPlan, String>>,
     ai_rx: Receiver<Result<CopilotPlan, String>>,
+
+    // v0.5 Scripting, Backtesting & Bar Replay state
+    script_source: String,
+    last_backtest: Option<BacktestReport>,
+    script_error: Option<String>,
+    replay_active: bool,
+    replay_session: BarReplaySession,
 }
 
 impl CandelApp {
@@ -163,10 +175,23 @@ impl CandelApp {
             ai_last_plan: None,
             ai_tx,
             ai_rx,
+            script_source: DEFAULT_EMA_CROSS_SCRIPT.into(),
+            last_backtest: None,
+            script_error: None,
+            replay_active: false,
+            replay_session: BarReplaySession::new(
+                generate_synthetic_candles(400, 95_000.0, 60),
+                120,
+                10_000.0,
+                4.0,
+            ),
         }
     }
 
     fn displayed_candles(&self) -> &[Candle] {
+        if self.replay_active {
+            return self.replay_session.visible_candles();
+        }
         match self.bus.state().chart_type {
             ChartType::HeikinAshi => &self.ha_candles,
             _ => &self.raw_candles,
@@ -517,6 +542,11 @@ impl eframe::App for CandelApp {
                         );
                         ui.selectable_value(
                             &mut self.right_tab,
+                            RightPanelTab::Strategy,
+                            "Strategy",
+                        );
+                        ui.selectable_value(
+                            &mut self.right_tab,
                             RightPanelTab::ObjectTree,
                             format!("Objects ({})", self.bus.state().drawings.len()),
                         );
@@ -629,6 +659,130 @@ impl eframe::App for CandelApp {
                                     });
                                     ui.label(&plan.summary);
                                 }
+                            });
+                        }
+                        RightPanelTab::Strategy => {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                ui.strong("Candel Script & Backtester");
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut self.script_source)
+                                        .code_editor()
+                                        .desired_rows(9)
+                                        .desired_width(f32::INFINITY),
+                                );
+                                ui.add_space(6.0_f32);
+                                if ui.button("Run Deterministic Backtest (500 MC)").clicked() {
+                                    let len = self.raw_candles.len();
+                                    let slice = &self.raw_candles[len.saturating_sub(500)..];
+                                    match BacktestEngine::run_script(
+                                        slice,
+                                        &self.script_source,
+                                        SandboxLimits::default(),
+                                        &BacktestConfig::default(),
+                                    ) {
+                                        Ok(report) => {
+                                            self.status_msg = format!(
+                                                "Backtest complete: {:.2}% return ({} trades, Sharpe {:.2})",
+                                                report.metrics.total_return_pct,
+                                                report.metrics.total_trades,
+                                                report.metrics.sharpe_ratio
+                                            );
+                                            self.script_error = None;
+                                            self.last_backtest = Some(report);
+                                        }
+                                        Err(e) => {
+                                            self.script_error = Some(e.to_string());
+                                        }
+                                    }
+                                }
+                                if let Some(err) = &self.script_error {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(244, 63, 94),
+                                        err,
+                                    );
+                                }
+                                if let Some(report) = &self.last_backtest {
+                                    let m = &report.metrics;
+                                    let mc = &report.monte_carlo;
+                                    ui.separator();
+                                    ui.strong("Tear Sheet");
+                                    ui.monospace(format!(
+                                        "Return:   {:+.2}% (${:+.2})",
+                                        m.total_return_pct, m.net_profit
+                                    ));
+                                    ui.monospace(format!(
+                                        "Sharpe:   {:.2} | Sortino: {:.2}",
+                                        m.sharpe_ratio, m.sortino_ratio
+                                    ));
+                                    ui.monospace(format!(
+                                        "Max DD:   {:.2}% | PF: {:.2}",
+                                        m.max_drawdown_pct, m.profit_factor
+                                    ));
+                                    ui.monospace(format!(
+                                        "Trades:   {} | Win Rate: {:.1}%",
+                                        m.total_trades, m.win_rate_pct
+                                    ));
+                                    ui.monospace(format!(
+                                        "MC P5/50/95: ${:.0} / ${:.0} / ${:.0}",
+                                        mc.p5_final_equity,
+                                        mc.p50_final_equity,
+                                        mc.p95_final_equity
+                                    ));
+                                }
+
+                                ui.separator();
+                                ui.strong("Bar Replay (Zero-Lookahead)");
+                                if ui.checkbox(&mut self.replay_active, "Enable Bar Replay").changed()
+                                    && self.replay_active
+                                {
+                                    let visible = self.replay_session.visible_candles();
+                                    self.camera.left_bar =
+                                        visible.len().saturating_sub(80) as f64;
+                                    self.camera.visible_bars = 80.0;
+                                    self.camera.auto_fit_y(visible);
+                                }
+                                let snap = self.replay_session.snapshot();
+                                ui.monospace(format!(
+                                    "Bar {}/{} | Eq ${:.2} (uPnL {:+.2})",
+                                    snap.cursor + 1,
+                                    snap.total_bars,
+                                    snap.equity,
+                                    snap.unrealized_pnl
+                                ));
+                                ui.horizontal(|ui| {
+                                    if ui.button("Step +1").clicked() {
+                                        self.replay_session.step_forward(1);
+                                        if self.replay_active {
+                                            let vis = self.replay_session.visible_candles();
+                                            self.camera.left_bar =
+                                                vis.len().saturating_sub(80) as f64;
+                                            self.camera.auto_fit_y(vis);
+                                        }
+                                    }
+                                    if ui.button("Step +5").clicked() {
+                                        self.replay_session.step_forward(5);
+                                        if self.replay_active {
+                                            let vis = self.replay_session.visible_candles();
+                                            self.camera.left_bar =
+                                                vis.len().saturating_sub(80) as f64;
+                                            self.camera.auto_fit_y(vis);
+                                        }
+                                    }
+                                    if ui.button("Reset").clicked() {
+                                        self.replay_session.reset(120);
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    if ui.button("Long").clicked() {
+                                        self.replay_session.open_market(PositionSide::Long, 0.5);
+                                    }
+                                    if ui.button("Short").clicked() {
+                                        self.replay_session.open_market(PositionSide::Short, 0.5);
+                                    }
+                                    if ui.button("Close").clicked() {
+                                        self.replay_session.close_position();
+                                    }
+                                });
                             });
                         }
                         RightPanelTab::ObjectTree => {
