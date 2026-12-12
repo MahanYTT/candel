@@ -12,8 +12,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=9" />
-  <link rel="stylesheet" href="styles.css?v=9" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=10" />
+  <link rel="stylesheet" href="styles.css?v=10" />
 </head>
 <body>
   <header class="hb">
@@ -305,22 +305,50 @@ cargo run --release -p candel-desktop</code></pre>
         <div class="slug">/faq</div>
         <h2 class="section-title" style="margin-bottom: 24px;">Common questions</h2>
         <div class="faq-list">
-          <details class="faq-item" open>
-            <summary>Is Candel completely free and open source?</summary>
-            <p>Yes. Candel is licensed under GNU AGPL-3.0-or-later. All charting, indicators, scripting, backtesting, and AI tools are free with no paywalled indicator limits.</p>
-          </details>
-          <details class="faq-item">
-            <summary>Which AI providers are supported?</summary>
-            <p>OpenAI, Anthropic, Google Gemini, OpenRouter, and local Ollama models, plus a built-in zero-cost offline structure analyzer.</p>
-          </details>
-          <details class="faq-item">
-            <summary>What platforms are supported?</summary>
-            <p>Windows, macOS, and Linux natively via Rust and wgpu (DX12, Metal, Vulkan), plus a single-binary Linux x86_64/ARM64 daemon.</p>
-          </details>
-          <details class="faq-item">
-            <summary>Does Candel collect my data or API keys?</summary>
-            <p>No. Keys are stored locally via environment variables or a 0600 local keystore and sent only to the provider you select.</p>
-          </details>
+          <div class="faq-item is-open">
+            <button type="button" class="faq-trigger" aria-expanded="true">
+              <span>Is Candel completely free and open source?</span>
+              <span class="faq-icon" aria-hidden="true"></span>
+            </button>
+            <div class="faq-body">
+              <div class="faq-inner">
+                <p>Yes. Candel is licensed under GNU AGPL-3.0-or-later. All charting, indicators, scripting, backtesting, and AI tools are free with no paywalled indicator limits.</p>
+              </div>
+            </div>
+          </div>
+          <div class="faq-item">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>Which AI providers are supported?</span>
+              <span class="faq-icon" aria-hidden="true"></span>
+            </button>
+            <div class="faq-body">
+              <div class="faq-inner">
+                <p>OpenAI, Anthropic, Google Gemini, OpenRouter, and local Ollama models, plus a built-in zero-cost offline structure analyzer.</p>
+              </div>
+            </div>
+          </div>
+          <div class="faq-item">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>What platforms are supported?</span>
+              <span class="faq-icon" aria-hidden="true"></span>
+            </button>
+            <div class="faq-body">
+              <div class="faq-inner">
+                <p>Windows, macOS, and Linux natively via Rust and wgpu (DX12, Metal, Vulkan), plus a single-binary Linux x86_64/ARM64 daemon.</p>
+              </div>
+            </div>
+          </div>
+          <div class="faq-item">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>Does Candel collect my data or API keys?</span>
+              <span class="faq-icon" aria-hidden="true"></span>
+            </button>
+            <div class="faq-body">
+              <div class="faq-inner">
+                <p>No. Keys are stored locally via environment variables or a 0600 local keystore and sent only to the provider you select.</p>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -348,6 +376,6 @@ cargo run --release -p candel-desktop</code></pre>
     </div>
   </footer>
 
-  <script src="app.js?v=9"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>

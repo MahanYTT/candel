@@ -497,6 +497,16 @@
     b.addEventListener("mousemove", setXY);
   });
 
+
+  // Smooth FAQ accordion toggle
+  document.querySelectorAll(".faq-trigger").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const item = btn.closest(".faq-item");
+      const open = item.classList.toggle("is-open");
+      btn.setAttribute("aria-expanded", String(open));
+    });
+  });
+
   window.addEventListener("resize", draw);
   loadSym("BTC/USDT");
 })();
