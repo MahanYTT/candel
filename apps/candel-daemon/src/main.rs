@@ -20,7 +20,7 @@ use candel_ai::{
 };
 use candel_backtest::{BacktestConfig, BacktestEngine, BacktestReport};
 use candel_core::{Candle, ChartState, CommandBus, Symbol, Timeframe};
-use candel_feed::{BinanceFeed, CoinbaseFeed, FeedEvent};
+use candel_feed::{BinanceFeed, FeedEvent, MarketRouter};
 use candel_script::{SandboxLimits, ScriptEngine, ScriptOutput};
 use candel_store::LocalCandleStore;
 use serde::{Deserialize, Serialize};
@@ -34,8 +34,7 @@ struct AppState {
     feed_tx: broadcast::Sender<FeedEvent>,
     command_schema: Arc<serde_json::Value>,
     store: Arc<LocalCandleStore>,
-    binance: BinanceFeed,
-    coinbase: CoinbaseFeed,
+    router: MarketRouter,
     copilot: ChartCopilot,
     council: MarketCouncil,
 }
@@ -146,7 +145,7 @@ fn default_ticker() -> String {
     "BTCUSDT".into()
 }
 fn default_tf() -> String {
-    "1m".into()
+    "15m".into()
 }
 fn default_limit() -> usize {
     250
@@ -188,8 +187,7 @@ async fn main() {
         feed_tx,
         command_schema: Arc::new(CommandBus::export_ai_tool_schema()),
         store,
-        binance: BinanceFeed::new(),
-        coinbase: CoinbaseFeed::new(),
+        router: MarketRouter::new(),
         copilot: ChartCopilot::new(),
         council: MarketCouncil::new(),
     };
@@ -273,27 +271,14 @@ async fn fetch_or_load_candles(
         return Ok(cached);
     }
 
-    let fetched = match symbol.exchange.as_str() {
-        "BINANCE" => state
-            .binance
-            .fetch_historical_klines(&symbol.ticker, tf, limit)
-            .await
-            .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?,
-        "COINBASE" => state
-            .coinbase
-            .fetch_historical_candles(&symbol.ticker, tf)
-            .await
-            .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?,
-        other => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                format!("unsupported exchange: {other}"),
-            ))
-        }
-    };
+    let loaded = state
+        .router
+        .fetch_candles(symbol, tf, limit)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
 
-    let _ = state.store.upsert(symbol, tf, &fetched);
-    Ok(fetched)
+    let _ = state.store.upsert(symbol, tf, &loaded.candles);
+    Ok(loaded.candles)
 }
 
 async fn get_candles(
@@ -369,8 +354,8 @@ fn parse_timeframe(raw: &str) -> Option<Timeframe> {
         "5m" => Some(Timeframe::Minutes(5)),
         "15m" => Some(Timeframe::Minutes(15)),
         "30m" => Some(Timeframe::Minutes(30)),
-        "1h" => Some(Timeframe::Hours(1)),
-        "4h" => Some(Timeframe::Hours(4)),
+        "1h" | "1H" => Some(Timeframe::Hours(1)),
+        "4h" | "4H" => Some(Timeframe::Hours(4)),
         "1D" | "1d" => Some(Timeframe::Days(1)),
         "1W" | "1w" => Some(Timeframe::Weeks(1)),
         _ => None,

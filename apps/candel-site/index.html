@@ -12,8 +12,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=10" />
-  <link rel="stylesheet" href="styles.css?v=10" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=11" />
+  <link rel="stylesheet" href="styles.css?v=11" />
 </head>
 <body>
   <header class="hb">
@@ -55,7 +55,7 @@
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
           </button>
         </div>
-        <a class="hb-cta" href="https://github.com/MahanYTT/candel/releases/latest">Download</a>
+        <a class="hb-cta" data-smart-dl href="https://github.com/MahanYTT/candel/releases/latest/download/Candel-Setup-windows-x86_64.exe">Download</a>
       </div>
     </div>
   </header>
@@ -65,13 +65,19 @@
       <div class="wrap">
         <h1>Your charts, AI and backtests in one terminal.</h1>
         <p class="hero-sub">
-          Native Rust charting, an AI copilot that draws directly on your chart, and deterministic bar replay. Free and open source.
+          Live Stocks, ETFs &amp; Crypto charting in native Rust, a 4-agent AI council that draws directly on your chart, and deterministic backtesting.
         </p>
         <div class="hero-actions">
-          <a class="btn btn-dark" href="https://github.com/MahanYTT/candel/releases/latest">Download for desktop</a>
+          <a class="btn btn-dark" id="hero-dl-btn" data-smart-dl href="https://github.com/MahanYTT/candel/releases/latest/download/Candel-Setup-windows-x86_64.exe">Download for Windows</a>
           <a class="btn btn-light" href="https://github.com/MahanYTT/candel">View on GitHub</a>
         </div>
-        <div class="hero-meta">Available for Windows, macOS and Linux.</div>
+        <div class="hero-meta">
+          Native installers with built-in auto-updater:
+          <a href="https://github.com/MahanYTT/candel/releases/latest/download/Candel-Setup-windows-x86_64.exe" style="text-decoration:underline;">Windows (.exe)</a> ·
+          <a href="https://github.com/MahanYTT/candel/releases/latest/download/Candel-macos-aarch64.dmg" style="text-decoration:underline;">macOS (.dmg)</a> ·
+          <a href="https://github.com/MahanYTT/candel/releases/latest/download/Candel-linux-x86_64.AppImage" style="text-decoration:underline;">Linux (.AppImage)</a> ·
+          <a href="https://github.com/MahanYTT/candel/releases/latest/download/Candel-linux-amd64.deb" style="text-decoration:underline;">Debian (.deb)</a>
+        </div>
 
         <div class="app-stage" aria-label="Candel interactive terminal preview">
           <div class="app-topbar">
@@ -334,7 +340,7 @@ cargo run --release -p candel-desktop</code></pre>
             </button>
             <div class="faq-body">
               <div class="faq-inner">
-                <p>Windows, macOS, and Linux natively via Rust and wgpu (DX12, Metal, Vulkan), plus a single-binary Linux x86_64/ARM64 daemon.</p>
+                <p>Windows (.exe Setup), macOS (.dmg app bundle), and Linux (.AppImage &amp; .deb) with a built-in SHA-256 verified auto-updater, live US/global Stocks, ETFs &amp; Crypto feeds, plus a headless x86_64/ARM64 daemon.</p>
               </div>
             </div>
           </div>
@@ -358,7 +364,7 @@ cargo run --release -p candel-desktop</code></pre>
         <h2>Start charting the right way.</h2>
         <p>Free forever. Native for Windows, macOS and Linux.</p>
         <div class="hero-actions">
-          <a class="btn btn-dark" href="https://github.com/MahanYTT/candel/releases/latest">Download for desktop</a>
+          <a class="btn btn-dark" id="closing-dl-btn" data-smart-dl href="https://github.com/MahanYTT/candel/releases/latest/download/Candel-Setup-windows-x86_64.exe">Download for Windows</a>
           <a class="btn btn-light" href="https://github.com/MahanYTT/candel">GitHub</a>
         </div>
       </section>
@@ -376,6 +382,6 @@ cargo run --release -p candel-desktop</code></pre>
     </div>
   </footer>
 
-  <script src="app.js?v=10"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>

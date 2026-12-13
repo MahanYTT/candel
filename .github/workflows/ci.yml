@@ -30,8 +30,8 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
-  build-rpi5-daemon:
-    name: Build candel-daemon (aarch64 RPi 5)
+  build-arm64-daemon:
+    name: Build candel-daemon (linux-aarch64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +43,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu
-      - name: Cross-compile candel-daemon for Raspberry Pi 5
+      - name: Cross-compile candel-daemon (ARM64)
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
         run: cargo build --profile rpi5 --target aarch64-unknown-linux-gnu -p candel-daemon

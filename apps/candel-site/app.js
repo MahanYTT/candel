@@ -507,6 +507,29 @@
     });
   });
 
+
+  // Smart OS detection for native installer downloads (.exe / .dmg / .AppImage)
+  (() => {
+    const ua = (navigator.userAgent || "").toLowerCase();
+    const plat = (navigator.platform || "").toLowerCase();
+    const base = "https://github.com/MahanYTT/candel/releases/latest/download";
+    let url = `${base}/Candel-Setup-windows-x86_64.exe`;
+    let label = "Download for Windows";
+    if (ua.includes("mac") || plat.includes("mac")) {
+      url = `${base}/Candel-macos-aarch64.dmg`;
+      label = "Download for macOS";
+    } else if (ua.includes("linux") && !ua.includes("android")) {
+      url = `${base}/Candel-linux-x86_64.AppImage`;
+      label = "Download for Linux";
+    }
+    document.querySelectorAll("[data-smart-dl]").forEach((el) => {
+      el.setAttribute("href", url);
+      if (el.id === "hero-dl-btn" || el.id === "closing-dl-btn") {
+        el.textContent = label;
+      }
+    });
+  })();
+
   window.addEventListener("resize", draw);
   loadSym("BTC/USDT");
 })();

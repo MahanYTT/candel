@@ -7,81 +7,237 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.6.0)"
+        description: "Release tag (e.g. v0.7.0)"
         required: true
-        default: "v0.6.0"
+        default: "v0.7.0"
 
 permissions:
   contents: write
 
 jobs:
-  build-desktop:
-    name: Build candel-desktop (${{ matrix.label }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: windows-x86_64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bin: candel-desktop.exe
-            archive: zip
-          - label: macos-aarch64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            bin: candel-desktop
-            archive: tar.gz
-          - label: linux-x86_64
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            bin: candel-desktop
-            archive: tar.gz
-    runs-on: ${{ matrix.os }}
+  build-windows-installer:
+    name: Windows Setup (.exe)
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux graphics dev dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev pkg-config
-
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-pc-windows-msvc
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }} -p candel-desktop
+      - name: Build candel-desktop.exe
+        run: cargo build --release --target x86_64-pc-windows-msvc -p candel-desktop
 
-      - name: Package Windows archive
-        if: matrix.archive == 'zip'
+      - name: Build Inno Setup Installer (Candel-Setup-windows-x86_64.exe)
         shell: pwsh
         run: |
-          $tag = if ("${{ github.event.inputs.tag }}" -ne "") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/"
-          Copy-Item "LICENSE", "NOTICE", "README.md" "dist/"
-          Compress-Archive -Path "dist/*" -DestinationPath "candel-desktop-$tag-${{ matrix.label }}.zip"
-
-      - name: Package Unix archive
-        if: matrix.archive == 'tar.gz'
-        shell: bash
-        run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          mkdir -p dist
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" dist/
-          cp LICENSE NOTICE README.md dist/
-          tar -czf "candel-desktop-${TAG}-${{ matrix.label }}.tar.gz" -C dist .
+          $rawTag = if ("${{ github.event.inputs.tag }}" -ne "") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $rawTag.TrimStart("v", "V")
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DMyAppVersion=$ver" "packaging\windows\candel.iss"
+          Get-ChildItem dist-installer
 
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.label }}
-          path: candel-desktop-*
+          name: installer-windows-x86_64
+          path: dist-installer/Candel-Setup-windows-x86_64.exe
+
+  build-macos-dmg:
+    name: macOS Disk Image (.dmg)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build candel-desktop (Apple Silicon)
+        run: cargo build --release --target aarch64-apple-darwin -p candel-desktop
+
+      - name: Package Candel.app & Candel-macos-aarch64.dmg
+        shell: bash
+        run: |
+          set -euo pipefail
+          RAW_TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${RAW_TAG#v}"
+
+          mkdir -p AppIcon.iconset
+          SRC="apps/candel-desktop/assets/icon.png"
+          sips -z 16 16     "$SRC" --out AppIcon.iconset/icon_16x16.png >/dev/null
+          sips -z 32 32     "$SRC" --out AppIcon.iconset/icon_16x16@2x.png >/dev/null
+          sips -z 32 32     "$SRC" --out AppIcon.iconset/icon_32x32.png >/dev/null
+          sips -z 64 64     "$SRC" --out AppIcon.iconset/icon_32x32@2x.png >/dev/null
+          sips -z 128 128   "$SRC" --out AppIcon.iconset/icon_128x128.png >/dev/null
+          sips -z 256 256   "$SRC" --out AppIcon.iconset/icon_128x128@2x.png >/dev/null
+          sips -z 256 256   "$SRC" --out AppIcon.iconset/icon_256x256.png >/dev/null
+          sips -z 512 512   "$SRC" --out AppIcon.iconset/icon_256x256@2x.png >/dev/null
+          cp "$SRC" AppIcon.iconset/icon_512x512.png
+          iconutil -c icns AppIcon.iconset -o AppIcon.icns
+
+          APP_DIR="dmg-staging/Candel.app/Contents"
+          mkdir -p "$APP_DIR/MacOS" "$APP_DIR/Resources"
+          cp "target/aarch64-apple-darwin/release/candel-desktop" "$APP_DIR/MacOS/candel-desktop"
+          chmod +x "$APP_DIR/MacOS/candel-desktop"
+          cp AppIcon.icns "$APP_DIR/Resources/AppIcon.icns"
+          cp LICENSE NOTICE README.md "$APP_DIR/Resources/"
+
+          VER="$VER" APP_DIR="$APP_DIR" python3 -c '
+          import os, pathlib
+          ver = os.environ["VER"]
+          plist = f"""<?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Candel</string>
+            <key>CFBundleDisplayName</key><string>Candel</string>
+            <key>CFBundleIdentifier</key><string>app.candel.desktop</string>
+            <key>CFBundleVersion</key><string>{ver}</string>
+            <key>CFBundleShortVersionString</key><string>{ver}</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleExecutable</key><string>candel-desktop</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>LSMinimumSystemVersion</key><string>12.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          """
+          pathlib.Path(os.environ["APP_DIR"], "Info.plist").write_text("\n".join(l.strip() for l in plist.strip().splitlines()) + "\n")
+          '
+
+          codesign --force --deep --sign - "dmg-staging/Candel.app"
+          ln -s /Applications dmg-staging/Applications
+          hdiutil create -volname "Candel" -srcfolder dmg-staging -ov -format UDZO "Candel-macos-aarch64.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-macos-aarch64
+          path: Candel-macos-aarch64.dmg
+
+  build-linux-packages:
+    name: Linux Packages (.deb & .AppImage)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux graphics dev & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev pkg-config file libfuse2
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build candel-desktop (Linux x86_64)
+        run: cargo build --release --target x86_64-unknown-linux-gnu -p candel-desktop
+
+      - name: Build Debian/Ubuntu (.deb) & Portable AppImage (.AppImage)
+        run: |
+          set -euo pipefail
+          RAW_TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${RAW_TAG#v}"
+
+          mkdir -p deb-root/DEBIAN \
+                   deb-root/usr/bin \
+                   deb-root/usr/share/applications \
+                   deb-root/usr/share/icons/hicolor/512x512/apps \
+                   deb-root/usr/share/doc/candel-desktop
+
+          cp target/x86_64-unknown-linux-gnu/release/candel-desktop deb-root/usr/bin/candel-desktop
+          chmod 0755 deb-root/usr/bin/candel-desktop
+          cp apps/candel-desktop/assets/icon.png deb-root/usr/share/icons/hicolor/512x512/apps/candel.png
+          cp LICENSE NOTICE README.md deb-root/usr/share/doc/candel-desktop/
+
+          mkdir -p Candel.AppDir/usr/bin Candel.AppDir/usr/share/doc/candel
+          cp target/x86_64-unknown-linux-gnu/release/candel-desktop Candel.AppDir/usr/bin/candel-desktop
+          chmod 0755 Candel.AppDir/usr/bin/candel-desktop
+          cp apps/candel-desktop/assets/icon.png Candel.AppDir/candel.png
+          ln -sf candel.png Candel.AppDir/.DirIcon
+          cp LICENSE NOTICE README.md Candel.AppDir/usr/share/doc/candel/
+
+          VER="$VER" python3 -c '
+          import os, pathlib
+          ver = os.environ["VER"]
+          desktop_deb = "\n".join([
+              "[Desktop Entry]",
+              "Type=Application",
+              "Name=Candel",
+              "Comment=Native Rust charting & AI trading terminal",
+              "Exec=/usr/bin/candel-desktop",
+              "Icon=candel",
+              "Terminal=false",
+              "Categories=Finance;Office;Development;",
+              "StartupWMClass=Candel",
+              "",
+          ])
+          pathlib.Path("deb-root/usr/share/applications/candel.desktop").write_text(desktop_deb)
+
+          control = "\n".join([
+              "Package: candel-desktop",
+              f"Version: {ver}",
+              "Section: utils",
+              "Priority: optional",
+              "Architecture: amd64",
+              "Depends: libc6, libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libgl1",
+              "Maintainer: MahanYTT <https://candel.app>",
+              "Homepage: https://candel.app",
+              "Description: Candel - Native Rust charting and AI trading terminal",
+              " GPU-accelerated Stocks and Crypto charting, BYOK AI Copilot, 4-Agent Market",
+              " Council, walk-forward Strategy Lab, and zero-lookahead Bar Replay.",
+              "",
+          ])
+          pathlib.Path("deb-root/DEBIAN/control").write_text(control)
+
+          apprun = "\n".join([
+              "#!/bin/sh",
+              "HERE=\"$(dirname \"$(readlink -f \"${0}\")\")\"",
+              "exec \"${HERE}/usr/bin/candel-desktop\" \"$@\"",
+              "",
+          ])
+          p_run = pathlib.Path("Candel.AppDir/AppRun")
+          p_run.write_text(apprun)
+          p_run.chmod(0o755)
+
+          desktop_ai = "\n".join([
+              "[Desktop Entry]",
+              "Type=Application",
+              "Name=Candel",
+              "Comment=Native Rust charting & AI trading terminal",
+              "Exec=candel-desktop",
+              "Icon=candel",
+              "Terminal=false",
+              "Categories=Finance;Office;",
+              "",
+          ])
+          pathlib.Path("Candel.AppDir/candel.desktop").write_text(desktop_ai)
+          '
+
+          dpkg-deb --root-owner-group --build deb-root "Candel-linux-amd64.deb"
+
+          curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run Candel.AppDir "Candel-linux-x86_64.AppImage"
+          chmod +x "Candel-linux-x86_64.AppImage"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-linux-x86_64
+          path: |
+            Candel-linux-amd64.deb
+            Candel-linux-x86_64.AppImage
 
   build-daemon:
-    name: Build candel-daemon (${{ matrix.label }})
+    name: Headless Daemon (${{ matrix.label }})
     strategy:
       fail-fast: false
       matrix:
@@ -132,7 +288,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [build-desktop, build-daemon]
+    needs: [build-windows-installer, build-macos-dmg, build-linux-packages, build-daemon]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
