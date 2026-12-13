@@ -20,8 +20,17 @@ use candel_ai::{
     MarketBias, MarketContext, MarketCouncil, MarketScanner, ProviderConfig, ScanRule, ScannerHit,
     StrategyLab, StrategyLabConfig, StrategyLabReport,
 };
+use candel_auth::{
+    send_mailcow_verification_email, verify_mailcow_connection, AccountManager, ApiKeyVault,
+    AuthError, MailcowConfig, MailcowConfigUiDto, MailcowHealthReport, PublicUserProfile,
+    SmtpTlsMode, VaultEntryUiDto,
+};
 use candel_backtest::{
     BacktestConfig, BacktestEngine, BacktestReport, BarReplaySession, PositionSide, ReplaySnapshot,
+};
+use candel_broker::{
+    verify_broker_credentials, PreTradeCheckInput, RiskEngine, RiskGuardrailsConfig,
+    RiskStatusSummary,
 };
 use candel_compute::{
     classify_harmonic_xabcd, compute_volume_profile, interpolate_drawing_price_at, to_heikin_ashi,
@@ -37,6 +46,7 @@ use candel_feed::{
     builtin_watchlist, classify_symbol, parse_user_symbol, AssetClass, BinanceFeed, FeedEvent,
     MarketRouter,
 };
+use candel_intel::{compute_intel_overlay, OptionsGexOverlay};
 use candel_orderflow::{
     compute_footprints, compute_liquidity_heatmap, compute_tpo_profiles, fetch_or_synthesize_l2,
     DomLadderSnapshot, FootprintSeries, LiquidityHeatmapDto, TpoSessionProfile,
@@ -128,6 +138,8 @@ pub struct PersistedWorkspaceFile {
     pub custom_watchlist: Vec<WatchlistItemDto>,
     pub alerts: Vec<PriceAlertDto>,
     pub paper: Option<PaperAccount>,
+    #[serde(default)]
+    pub risk_config: Option<RiskGuardrailsConfig>,
     pub ui_prefs: Option<serde_json::Value>,
 }
 
@@ -138,6 +150,7 @@ pub struct WorkspaceInner {
     pub watchlist: Vec<WatchlistItemDto>,
     pub alerts: Vec<PriceAlertDto>,
     pub paper: PaperAccount,
+    pub risk_config: RiskGuardrailsConfig,
     pub ui_prefs: serde_json::Value,
     pub replay: Option<(String, BarReplaySession)>,
     pub update_state: UpdateState,
@@ -183,6 +196,7 @@ impl WorkspaceInner {
             custom_watchlist,
             alerts: self.alerts.clone(),
             paper: Some(self.paper.clone()),
+            risk_config: Some(self.risk_config.clone()),
             ui_prefs: Some(self.ui_prefs.clone()),
         }
     }
@@ -203,6 +217,8 @@ pub struct DesktopServerState {
     pub inner: Arc<Mutex<WorkspaceInner>>,
     pub store: Arc<LocalCandleStore>,
     pub keystore: Arc<LocalFileKeyStore>,
+    pub accounts: AccountManager,
+    pub vault: ApiKeyVault,
     pub router: MarketRouter,
     pub gateway: AiGateway,
     pub copilot: ChartCopilot,
@@ -349,6 +365,7 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
             watchlist: initial_watchlist,
             alerts: persisted.alerts,
             paper: persisted.paper.unwrap_or_default(),
+            risk_config: persisted.risk_config.unwrap_or_default(),
             ui_prefs: persisted.ui_prefs.unwrap_or_else(|| serde_json::json!({})),
             replay: None,
             update_state: UpdateState::Idle,
@@ -359,6 +376,8 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         })),
         store,
         keystore,
+        accounts: AccountManager::new(data_dir.join("accounts_v1.json")),
+        vault: ApiKeyVault::new(data_dir.join("vault_v1.json")),
         router: MarketRouter::new(),
         gateway: AiGateway::new(),
         copilot: ChartCopilot::new(),
@@ -503,6 +522,24 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         )
         .route("/api/wasm/plugins", get(api_wasm_list_plugins))
         .route("/api/wasm/install", post(api_wasm_install_plugin))
+        .route("/api/auth/status", get(api_auth_status))
+        .route("/api/auth/register", post(api_auth_register))
+        .route("/api/auth/verify", post(api_auth_verify))
+        .route("/api/auth/resend", post(api_auth_resend))
+        .route("/api/auth/login", post(api_auth_login))
+        .route("/api/auth/profile", post(api_auth_profile))
+        .route("/api/auth/logout", post(api_auth_logout))
+        .route(
+            "/api/mailcow/config",
+            get(api_mailcow_get).post(api_mailcow_save),
+        )
+        .route("/api/mailcow/test", post(api_mailcow_test))
+        .route("/api/vault", get(api_vault_list))
+        .route("/api/vault/save", post(api_vault_save))
+        .route("/api/vault/test", post(api_vault_test))
+        .route("/api/vault/delete", post(api_vault_delete))
+        .route("/api/risk", get(api_risk_get).post(api_risk_save))
+        .route("/api/ai/mtf-prep", post(api_ai_mtf_prep))
         .route("/api/replay/start", post(api_replay_start))
         .route("/api/replay/step", post(api_replay_step))
         .route("/api/replay/order", post(api_replay_order))
@@ -599,6 +636,11 @@ struct BootstrapResponse {
     sample_pine_v5: &'static str,
     wasm_plugins: Vec<WasmPluginInfo>,
     providers: Vec<ProviderDto>,
+    account: Option<PublicUserProfile>,
+    mailcow: MailcowConfigUiDto,
+    vault_entries: Vec<VaultEntryUiDto>,
+    risk_config: RiskGuardrailsConfig,
+    risk_status: RiskStatusSummary,
     ai_settings: SavedAiSettings,
     updater: UpdaterStatusDto,
 }
@@ -637,6 +679,16 @@ async fn api_bootstrap(State(state): State<DesktopServerState>) -> Json<Bootstra
         sample_pine_v5: SAMPLE_PINE_V5_SCRIPT,
         wasm_plugins: state.wasm_registry.list_plugins(),
         providers,
+        account: state.accounts.active_profile().map(|(p, _)| p),
+        mailcow: state.accounts.mailcow_config().masked_for_ui(),
+        vault_entries: state.vault.list_ui_entries(),
+        risk_config: guard.risk_config.clone(),
+        risk_status: RiskEngine::status(
+            &guard.risk_config,
+            guard.paper.summary().equity,
+            guard.paper.initial_balance,
+            guard.paper.positions.len(),
+        ),
         ai_settings: SavedAiSettings {
             provider: guard.ai_provider.clone(),
             model: guard.ai_model.clone(),
@@ -760,6 +812,8 @@ pub struct ChartDataRequest {
     #[serde(default)]
     pub include_heatmap: bool,
     #[serde(default)]
+    pub include_gex: bool,
+    #[serde(default)]
     pub wasm_plugins: Vec<String>,
     #[serde(default)]
     pub is_primary_pane: bool,
@@ -870,6 +924,7 @@ pub struct ChartDataResponse {
     pub footprints: Option<FootprintSeries>,
     pub tpo_profiles: Vec<TpoSessionProfile>,
     pub liquidity_heatmap: Option<LiquidityHeatmapDto>,
+    pub gex_overlay: Option<OptionsGexOverlay>,
     pub wasm_outputs: Vec<WasmPluginRunOutput>,
     pub drawing_annotations: HashMap<String, String>,
     pub key_stats: KeyStatsDto,
@@ -1045,6 +1100,11 @@ async fn api_chart_data(
     } else {
         None
     };
+    let gex_overlay = if req.include_gex {
+        compute_intel_overlay(&sym.ticker, &visible_candles, timeframe_seconds(tf))
+    } else {
+        None
+    };
 
     let mut wasm_outputs = Vec::new();
     for pid in &req.wasm_plugins {
@@ -1119,6 +1179,7 @@ async fn api_chart_data(
         footprints,
         tpo_profiles,
         liquidity_heatmap,
+        gex_overlay,
         wasm_outputs,
         drawing_annotations,
         key_stats,
@@ -1556,6 +1617,45 @@ async fn api_paper_order(
 ) -> Result<Json<PaperActionResp>, (StatusCode, String)> {
     let resp = {
         let mut guard = state.inner.lock().expect("workspace mutex");
+        let summary_before = guard.paper.summary();
+        let ref_entry = match req.order_type {
+            crate::paper::PaperOrderType::Market => req.current_market_price,
+            crate::paper::PaperOrderType::Limit => {
+                req.limit_price.unwrap_or(req.current_market_price)
+            }
+        }
+        .max(1e-8);
+        let est_qty = if let Some(q) = req.quantity.filter(|q| *q > 0.0) {
+            q
+        } else if let (Some(rp), Some(sl)) = (req.risk_pct, req.stop_loss) {
+            let risk_usd = summary_before.equity.max(100.0) * (rp.clamp(0.05, 25.0) / 100.0);
+            let dist = (ref_entry - sl).abs().max(ref_entry * 0.0005);
+            risk_usd / dist
+        } else {
+            (summary_before.equity.max(100.0) * 0.10) / ref_entry
+        };
+        let cur_notional: f64 = guard
+            .paper
+            .positions
+            .iter()
+            .map(|p| p.last_price * p.quantity)
+            .sum();
+
+        RiskEngine::evaluate(
+            &guard.risk_config,
+            &PreTradeCheckInput {
+                account_equity: summary_before.equity,
+                session_start_equity: guard.paper.initial_balance,
+                current_open_positions: guard.paper.positions.len(),
+                current_total_notional: cur_notional,
+                entry_price: ref_entry,
+                quantity: est_qty,
+                stop_loss: req.stop_loss,
+                is_long: matches!(req.side, crate::paper::PaperSide::Long),
+            },
+        )
+        .map_err(|rej| (StatusCode::BAD_REQUEST, rej.to_string()))?;
+
         let msg = guard
             .paper
             .place_order(req)
@@ -3057,6 +3157,651 @@ async fn api_updater_install(State(state): State<DesktopServerState>) -> Json<Up
     Json(updater_state_to_dto(&guard.update_state))
 }
 
+// ============================================================================
+// ACCOUNTS, MAILCOW VERIFICATION, API KEY VAULT, RISK ENGINE & MTF DESK PREP
+// ============================================================================
+#[derive(Serialize)]
+struct AuthActionResp {
+    profile: Option<PublicUserProfile>,
+    verification_required: bool,
+    mailcow_configured: bool,
+    mailcow_sent: bool,
+    message: String,
+    /// Populated ONLY when Mailcow SMTP has not been configured yet on localhost so local setup testing never dead-ends
+    local_dev_code: Option<String>,
+}
+
+async fn api_auth_status(State(state): State<DesktopServerState>) -> Json<serde_json::Value> {
+    let mc = state.accounts.mailcow_config();
+    Json(serde_json::json!({
+        "account": state.accounts.active_profile().map(|(p, _)| p),
+        "mailcow": mc.masked_for_ui(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct AuthRegisterReq {
+    email: String,
+    #[serde(default)]
+    display_name: String,
+    password: String,
+}
+
+async fn api_auth_register(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<AuthRegisterReq>,
+) -> Result<Json<AuthActionResp>, (StatusCode, String)> {
+    let (prof, otp) = state
+        .accounts
+        .register_pending(&req.email, &req.display_name, &req.password)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    let mc = state.accounts.mailcow_config();
+    let mc_ready = mc.is_ready();
+    let (sent, msg, dev_code) = if mc_ready {
+        match send_mailcow_verification_email(&mc, &prof.email, &prof.display_name, &otp).await {
+            Ok(_) => (
+                true,
+                format!(
+                    "6-digit verification code sent to {} via Mailcow ({}).",
+                    prof.email, mc.smtp_host
+                ),
+                None,
+            ),
+            Err(err) => (false, format!("Mailcow delivery failed: {err}"), None),
+        }
+    } else {
+        (
+            false,
+            format!(
+                "Account created for {}. Configure your Mailcow SMTP host in the 'Mailcow & SMTP' tab to send live emails, or verify locally with sandbox code {}.",
+                prof.email, otp
+            ),
+            Some(otp),
+        )
+    };
+
+    Ok(Json(AuthActionResp {
+        profile: Some(prof),
+        verification_required: true,
+        mailcow_configured: mc_ready,
+        mailcow_sent: sent,
+        message: msg,
+        local_dev_code: dev_code,
+    }))
+}
+
+#[derive(Deserialize)]
+struct AuthVerifyReq {
+    email: String,
+    code: String,
+}
+
+async fn api_auth_verify(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<AuthVerifyReq>,
+) -> Result<Json<AuthActionResp>, (StatusCode, String)> {
+    let (prof, _) = state
+        .accounts
+        .verify_email_otp(&req.email, &req.code)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let mc_ready = state.accounts.mailcow_config().is_ready();
+    Ok(Json(AuthActionResp {
+        profile: Some(prof),
+        verification_required: false,
+        mailcow_configured: mc_ready,
+        mailcow_sent: true,
+        message: "Email verified — Candel account is active.".into(),
+        local_dev_code: None,
+    }))
+}
+
+#[derive(Deserialize)]
+struct AuthResendReq {
+    email: String,
+}
+
+async fn api_auth_resend(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<AuthResendReq>,
+) -> Result<Json<AuthActionResp>, (StatusCode, String)> {
+    let (prof, otp) = state
+        .accounts
+        .regenerate_otp(&req.email)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let mc = state.accounts.mailcow_config();
+    let mc_ready = mc.is_ready();
+    let (sent, msg, dev_code) = if mc_ready {
+        match send_mailcow_verification_email(&mc, &prof.email, &prof.display_name, &otp).await {
+            Ok(_) => (
+                true,
+                format!(
+                    "Fresh 6-digit code dispatched to {} via Mailcow.",
+                    prof.email
+                ),
+                None,
+            ),
+            Err(e) => (false, format!("Mailcow error: {e}"), None),
+        }
+    } else {
+        (
+            false,
+            format!("Mailcow SMTP not configured yet — local sandbox code: {otp}"),
+            Some(otp),
+        )
+    };
+    Ok(Json(AuthActionResp {
+        profile: Some(prof),
+        verification_required: true,
+        mailcow_configured: mc_ready,
+        mailcow_sent: sent,
+        message: msg,
+        local_dev_code: dev_code,
+    }))
+}
+
+#[derive(Deserialize)]
+struct AuthLoginReq {
+    email: String,
+    password: String,
+}
+
+async fn api_auth_login(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<AuthLoginReq>,
+) -> Result<Json<AuthActionResp>, (StatusCode, String)> {
+    let mc_ready = state.accounts.mailcow_config().is_ready();
+    match state.accounts.login(&req.email, &req.password) {
+        Ok((prof, _)) => Ok(Json(AuthActionResp {
+            profile: Some(prof),
+            verification_required: false,
+            mailcow_configured: mc_ready,
+            mailcow_sent: true,
+            message: "Signed in to Candel account.".into(),
+            local_dev_code: None,
+        })),
+        Err(AuthError::EmailNotVerified) => Ok(Json(AuthActionResp {
+            profile: None,
+            verification_required: true,
+            mailcow_configured: mc_ready,
+            mailcow_sent: false,
+            message: "Email not verified yet — enter your 6-digit Mailcow code or click Resend."
+                .into(),
+            local_dev_code: None,
+        })),
+        Err(e) => Err((StatusCode::UNAUTHORIZED, e.to_string())),
+    }
+}
+
+#[derive(Deserialize)]
+struct AuthProfileUpdateReq {
+    display_name: Option<String>,
+    timezone: Option<String>,
+    sync_server_url: Option<String>,
+    avatar_color: Option<String>,
+}
+
+async fn api_auth_profile(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<AuthProfileUpdateReq>,
+) -> Result<Json<PublicUserProfile>, (StatusCode, String)> {
+    let prof = state
+        .accounts
+        .update_active_profile(
+            req.display_name,
+            req.timezone,
+            req.sync_server_url,
+            req.avatar_color,
+        )
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(prof))
+}
+
+async fn api_auth_logout(
+    State(state): State<DesktopServerState>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state
+        .accounts
+        .logout()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "logged_out": true })))
+}
+
+async fn api_mailcow_get(State(state): State<DesktopServerState>) -> Json<MailcowConfigUiDto> {
+    Json(state.accounts.mailcow_config().masked_for_ui())
+}
+
+#[derive(Deserialize)]
+struct MailcowSaveReq {
+    pub enabled: bool,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub tls_mode: SmtpTlsMode,
+    pub smtp_username: String,
+    #[serde(default)]
+    pub smtp_password: String,
+    pub from_name: String,
+    pub from_email: String,
+    #[serde(default)]
+    pub api_base_url: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+async fn api_mailcow_save(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<MailcowSaveReq>,
+) -> Result<Json<MailcowConfigUiDto>, (StatusCode, String)> {
+    let updated = state
+        .accounts
+        .update_mailcow_config(
+            MailcowConfig {
+                enabled: req.enabled,
+                smtp_host: req.smtp_host.trim().to_string(),
+                smtp_port: req.smtp_port,
+                tls_mode: req.tls_mode,
+                smtp_username: req.smtp_username.trim().to_string(),
+                smtp_password: req.smtp_password,
+                from_name: if req.from_name.trim().is_empty() {
+                    "Candel Security".into()
+                } else {
+                    req.from_name.trim().to_string()
+                },
+                from_email: req.from_email.trim().to_string(),
+                api_base_url: req.api_base_url.filter(|s| !s.trim().is_empty()),
+                api_key: req.api_key.filter(|s| !s.trim().is_empty()),
+            },
+            true,
+        )
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(updated.masked_for_ui()))
+}
+
+#[derive(Deserialize)]
+struct MailcowTestReq {
+    #[serde(default)]
+    pub test_recipient: Option<String>,
+}
+
+async fn api_mailcow_test(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<MailcowTestReq>,
+) -> Result<Json<MailcowHealthReport>, (StatusCode, String)> {
+    let cfg = state.accounts.mailcow_config();
+    let rep = verify_mailcow_connection(
+        &state.http_client,
+        &cfg,
+        req.test_recipient
+            .as_deref()
+            .filter(|s| !s.trim().is_empty()),
+    )
+    .await
+    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(rep))
+}
+
+async fn api_vault_list(State(state): State<DesktopServerState>) -> Json<Vec<VaultEntryUiDto>> {
+    Json(state.vault.list_ui_entries())
+}
+
+#[derive(Deserialize)]
+struct VaultSaveReq {
+    pub service_id: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub api_secret: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub model_or_account: Option<String>,
+    #[serde(default)]
+    pub environment: Option<String>,
+    #[serde(default)]
+    pub set_active_ai: bool,
+}
+
+async fn api_vault_save(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<VaultSaveReq>,
+) -> Result<Json<Vec<VaultEntryUiDto>>, (StatusCode, String)> {
+    let saved = state
+        .vault
+        .upsert_credential(
+            &req.service_id,
+            req.api_key.as_deref(),
+            req.api_secret.as_deref(),
+            req.base_url.as_deref(),
+            req.model_or_account.as_deref(),
+            req.environment.as_deref(),
+            None,
+        )
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    if let Some(prov) = parse_provider_id(&req.service_id) {
+        if !saved.api_key.is_empty() {
+            let _ = state.keystore.set_key(prov, &saved.api_key);
+        }
+        if req.set_active_ai {
+            let mut guard = state.inner.lock().expect("workspace mutex");
+            guard.ai_provider = Some(prov.id().to_string());
+            if !saved.model_or_account.is_empty() {
+                guard.ai_model = Some(saved.model_or_account.clone());
+            }
+            if !saved.base_url.is_empty() {
+                guard.ai_base_url = Some(saved.base_url.clone());
+            }
+            let cfg_file = SavedAiSettings {
+                provider: guard.ai_provider.clone(),
+                model: guard.ai_model.clone(),
+                base_url: guard.ai_base_url.clone(),
+                has_saved_key: !saved.api_key.is_empty() || !prov.requires_api_key(),
+                vision_enabled: guard.ai_vision_enabled,
+            };
+            if let Ok(raw) = serde_json::to_string_pretty(&cfg_file) {
+                let _ = std::fs::write(state.data_dir.join("ai_config.json"), raw);
+            }
+        }
+    }
+
+    Ok(Json(state.vault.list_ui_entries()))
+}
+
+#[derive(Serialize)]
+struct VaultTestResp {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub summary: String,
+    pub discovered_models: Vec<String>,
+    pub entries: Vec<VaultEntryUiDto>,
+}
+
+async fn api_vault_test(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<VaultSaveReq>,
+) -> Result<Json<VaultTestResp>, (StatusCode, String)> {
+    // Save/merge any typed fields first (validates prefix format immediately!)
+    let cred = state
+        .vault
+        .upsert_credential(
+            &req.service_id,
+            req.api_key.as_deref(),
+            req.api_secret.as_deref(),
+            req.base_url.as_deref(),
+            req.model_or_account.as_deref(),
+            req.environment.as_deref(),
+            None,
+        )
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    let t0 = std::time::Instant::now();
+    if let Some(prov) = parse_provider_id(&req.service_id) {
+        if !cred.api_key.is_empty() {
+            let _ = state.keystore.set_key(prov, &cred.api_key);
+        }
+        let key_opt = if cred.api_key.is_empty() {
+            None
+        } else {
+            Some(cred.api_key.as_str())
+        };
+        let url_opt = if cred.base_url.is_empty() {
+            None
+        } else {
+            Some(cred.base_url.as_str())
+        };
+        match state.gateway.discover_models(prov, url_opt, key_opt).await {
+            Ok(models) => {
+                let lat = t0.elapsed().as_millis() as u64;
+                let note = format!(
+                    "Verified {} ({lat} ms) · {} model(s) ready",
+                    prov.display_name(),
+                    models.len()
+                );
+                let _ = state.vault.upsert_credential(
+                    &req.service_id,
+                    None,
+                    None,
+                    None,
+                    models
+                        .first()
+                        .filter(|_| cred.model_or_account.is_empty())
+                        .map(|s| s.as_str()),
+                    None,
+                    Some((true, lat, note.clone())),
+                );
+                Ok(Json(VaultTestResp {
+                    ok: true,
+                    latency_ms: lat,
+                    summary: note,
+                    discovered_models: models,
+                    entries: state.vault.list_ui_entries(),
+                }))
+            }
+            Err(err) => {
+                let lat = t0.elapsed().as_millis() as u64;
+                let note = format!("Verification failed: {err}");
+                let _ = state.vault.upsert_credential(
+                    &req.service_id,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some((false, lat, note.clone())),
+                );
+                Ok(Json(VaultTestResp {
+                    ok: false,
+                    latency_ms: lat,
+                    summary: note,
+                    discovered_models: Vec::new(),
+                    entries: state.vault.list_ui_entries(),
+                }))
+            }
+        }
+    } else {
+        let probe = verify_broker_credentials(
+            &state.http_client,
+            &req.service_id,
+            &cred.api_key,
+            &cred.api_secret,
+            &cred.environment,
+        )
+        .await;
+        let _ = state.vault.upsert_credential(
+            &req.service_id,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some((probe.ok, probe.latency_ms, probe.summary.clone())),
+        );
+        Ok(Json(VaultTestResp {
+            ok: probe.ok,
+            latency_ms: probe.latency_ms,
+            summary: probe.summary,
+            discovered_models: Vec::new(),
+            entries: state.vault.list_ui_entries(),
+        }))
+    }
+}
+
+#[derive(Deserialize)]
+struct VaultDeleteReq {
+    pub service_id: String,
+}
+
+async fn api_vault_delete(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<VaultDeleteReq>,
+) -> Result<Json<Vec<VaultEntryUiDto>>, (StatusCode, String)> {
+    state
+        .vault
+        .delete_credential(&req.service_id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if let Some(prov) = parse_provider_id(&req.service_id) {
+        let _ = state.keystore.delete_key(prov);
+    }
+    Ok(Json(state.vault.list_ui_entries()))
+}
+
+#[derive(Serialize)]
+struct RiskApiResp {
+    pub config: RiskGuardrailsConfig,
+    pub status: RiskStatusSummary,
+}
+
+async fn api_risk_get(State(state): State<DesktopServerState>) -> Json<RiskApiResp> {
+    let guard = state.inner.lock().expect("workspace mutex");
+    let sum = guard.paper.summary();
+    Json(RiskApiResp {
+        config: guard.risk_config.clone(),
+        status: RiskEngine::status(
+            &guard.risk_config,
+            sum.equity,
+            guard.paper.initial_balance,
+            guard.paper.positions.len(),
+        ),
+    })
+}
+
+async fn api_risk_save(
+    State(state): State<DesktopServerState>,
+    Json(cfg): Json<RiskGuardrailsConfig>,
+) -> Json<RiskApiResp> {
+    let resp = {
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        guard.risk_config = cfg;
+        let sum = guard.paper.summary();
+        RiskApiResp {
+            config: guard.risk_config.clone(),
+            status: RiskEngine::status(
+                &guard.risk_config,
+                sum.equity,
+                guard.paper.initial_balance,
+                guard.paper.positions.len(),
+            ),
+        }
+    };
+    state.persist_workspace();
+    Json(resp)
+}
+
+#[derive(Deserialize)]
+struct MtfPrepReq {
+    pub symbol: String,
+}
+
+#[derive(Serialize)]
+struct MtfPrepResp {
+    pub briefing: String,
+    pub chart_state: ChartState,
+}
+
+async fn api_ai_mtf_prep(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<MtfPrepReq>,
+) -> Result<Json<MtfPrepResp>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let sym_key = format!("{}:{}", sym.exchange, sym.ticker);
+
+    let (d1_bars, _, _) = load_series(&state, &sym, Timeframe::Days(1), 90, false).await;
+    let (h4_bars, _, _) = load_series(&state, &sym, Timeframe::Hours(4), 120, false).await;
+    let (m15_bars, _, _) = load_series(&state, &sym, Timeframe::Minutes(15), 240, false).await;
+
+    let d1_vp = compute_volume_profile(&d1_bars, 28, 0.70);
+    let gex = compute_intel_overlay(&sym.ticker, &m15_bars, 900);
+
+    let mut h4_ema20 = Ema::new(20);
+    let mut h4_ema50 = Ema::new(50);
+    let mut e20 = 0.0;
+    let mut e50 = 0.0;
+    for b in &h4_bars {
+        if let Some(v) = h4_ema20.update(b.close.to_f64()) {
+            e20 = v;
+        }
+        if let Some(v) = h4_ema50.update(b.close.to_f64()) {
+            e50 = v;
+        }
+    }
+    let h4_trend = if e20 >= e50 {
+        "BULLISH (4H EMA20 > EMA50)"
+    } else {
+        "BEARISH (4H EMA20 < EMA50)"
+    };
+    let spot = m15_bars.last().map(|c| c.close.to_f64()).unwrap_or(100.0);
+    let d1_poc = d1_vp.as_ref().map(|v| v.poc_price).unwrap_or(spot);
+    let call_wall = gex.as_ref().map(|g| g.call_wall).unwrap_or(spot * 1.03);
+    let put_wall = gex.as_ref().map(|g| g.put_wall).unwrap_or(spot * 0.97);
+    let zg = gex.as_ref().map(|g| g.zero_gamma_flip).unwrap_or(spot);
+
+    let author = Actor::Ai {
+        agent_id: "candel-mtf-agent".into(),
+        rationale: Some("Autonomous 1D -> 4H -> 15m Top-Down Institutional Desk Prep".into()),
+    };
+    let anchor_ts = m15_bars
+        .get(m15_bars.len().saturating_sub(40))
+        .map(|c| c.timestamp_ns)
+        .unwrap_or(0);
+    let batch = Uuid::new_v4();
+
+    let levels = [
+        (d1_poc, "#f59e0b", "1D Macro POC"),
+        (call_wall, "#14b897", "Options Call Wall (GEX)"),
+        (put_wall, "#f43f5e", "Options Put Wall (GEX)"),
+    ];
+    let updated_state = {
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        let bus = guard.bus_mut(&sym_key);
+        for (lv_price, col, lbl) in levels {
+            let obj = DrawingObject::new(
+                "AI: Liquidity",
+                author.clone(),
+                DrawingTool::HorizontalRay,
+                vec![AnchorPoint {
+                    timestamp_ns: anchor_ts,
+                    price: Price::from_f64(lv_price),
+                }],
+                DrawingStyle {
+                    stroke_color: col.into(),
+                    fill_color: None,
+                    line_width: 1.6,
+                    dashed: true,
+                    opacity: 1.0,
+                    label: Some(lbl.into()),
+                },
+            );
+            let mut env =
+                CommandEnvelope::new(author.clone(), ChartCommand::DrawObject { object: obj });
+            env.batch_id = Some(batch);
+            let _ = bus.dispatch(env);
+        }
+        bus.state().clone()
+    };
+    state.persist_workspace();
+
+    let briefing = format!(
+        "Top-Down MTF Desk Gameplan ({sym_key}):
+        • 1D Macro Profile: POC {:.2} (spot {:.2} is {} macro value).
+        • 4H Structure: {h4_trend} (EMA20 {:.2} vs EMA50 {:.2}).
+        • Options GEX & 15m Execution: Zero-Gamma Flip {:.2} · Put Wall Support {:.2} · Call Wall Target {:.2}. Plotted HTF rays on chart.",
+        d1_poc,
+        spot,
+        if spot >= d1_poc { "above" } else { "below" },
+        e20,
+        e50,
+        zg,
+        put_wall,
+        call_wall
+    );
+
+    Ok(Json(MtfPrepResp {
+        briefing,
+        chart_state: updated_state,
+    }))
+}
+
 #[derive(Deserialize)]
 struct OpenUrlReq {
     url: String,
@@ -3426,6 +4171,11 @@ fn build_provider_dtos(state: &DesktopServerState) -> Vec<ProviderDto> {
             default_base_url: p.default_base_url(),
             requires_api_key: p.requires_api_key(),
             configured: state.keystore.get_key(p).is_some()
+                || state
+                    .vault
+                    .get_credential(p.id())
+                    .map(|c| !c.api_key.is_empty())
+                    .unwrap_or(false)
                 || EnvKeyStore.get_key(p).is_some()
                 || !p.requires_api_key(),
         })
@@ -3445,9 +4195,12 @@ fn resolve_provider_config(
 ) -> Option<ProviderConfig> {
     let p_id = guard.ai_provider.as_deref()?;
     let provider = parse_provider_id(p_id)?;
-    let api_key = state
-        .keystore
-        .get_key(provider)
+    let vault_cred = state.vault.get_credential(provider.id());
+    let api_key = vault_cred
+        .as_ref()
+        .map(|c| c.api_key.clone())
+        .filter(|s| !s.is_empty())
+        .or_else(|| state.keystore.get_key(provider))
         .or_else(|| EnvKeyStore.get_key(provider));
     if provider.requires_api_key() && api_key.is_none() {
         return None;

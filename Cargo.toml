@@ -6,6 +6,9 @@ members = [
     "crates/candel-feed",
     "crates/candel-compute",
     "crates/candel-orderflow",
+    "crates/candel-auth",
+    "crates/candel-broker",
+    "crates/candel-intel",
     "crates/candel-ai",
     "crates/candel-script",
     "crates/candel-wasm",
@@ -16,7 +19,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.4.0"
+version = "1.8.0"
 edition = "2021"
 authors = ["MahanYTT <https://github.com/MahanYTT>"]
 license = "AGPL-3.0-or-later"
@@ -34,9 +37,12 @@ bytemuck = { version = "1.19", features = ["derive"] }
 wgpu = "23.0"
 tao = "0.38"
 wry = "0.58"
-tokio = { version = "1.41", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio = { version = "1.41", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 axum = { version = "0.7", features = ["ws"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+webpki-roots = "0.26"
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 tracing = "0.1"

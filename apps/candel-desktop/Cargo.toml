@@ -6,16 +6,19 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Native desktop charting, L2 orderflow & AI trading terminal for Candel (candel.app)."
+description = "Native desktop charting, L2 orderflow, accounts & AI trading terminal for Candel (candel.app)."
 
 [dependencies]
 axum.workspace = true
 base64.workspace = true
 candel-ai = { path = "../../crates/candel-ai" }
+candel-auth = { path = "../../crates/candel-auth" }
 candel-backtest = { path = "../../crates/candel-backtest" }
+candel-broker = { path = "../../crates/candel-broker" }
 candel-compute = { path = "../../crates/candel-compute" }
 candel-core = { path = "../../crates/candel-core" }
 candel-feed = { path = "../../crates/candel-feed" }
+candel-intel = { path = "../../crates/candel-intel" }
 candel-orderflow = { path = "../../crates/candel-orderflow" }
 candel-script = { path = "../../crates/candel-script" }
 candel-store = { path = "../../crates/candel-store" }

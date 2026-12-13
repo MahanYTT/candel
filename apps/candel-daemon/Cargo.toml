@@ -6,10 +6,11 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Ultra-lean ARM64/x86_64 backend daemon for Candel (candel.app)."
+description = "Ultra-lean ARM64/x86_64 backend daemon, Mailcow account server & MCP host for Candel (candel.app)."
 
 [dependencies]
 candel-ai = { path = "../../crates/candel-ai" }
+candel-auth = { path = "../../crates/candel-auth" }
 candel-backtest = { path = "../../crates/candel-backtest" }
 candel-core = { path = "../../crates/candel-core" }
 candel-feed = { path = "../../crates/candel-feed" }

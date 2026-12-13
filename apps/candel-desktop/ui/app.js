@@ -1,4 +1,4 @@
-/* Candel v1.0.0 Desktop Frontend Engine — TradingView Pro Canvas + Multi-Chart + VPVR + Paper Broker + Multimodal AI */
+/* Candel v1.8.0 Desktop Frontend Engine — TradingView Pro Canvas + Orderflow + Options GEX + Accounts/Mailcow + 0600 API Vault */
 (() => {
   "use strict";
 
@@ -151,6 +151,8 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     chartType: "candles",
     vpvrEnabled: true,
     heatmapEnabled: false,
+    gexEnabled: false,
+    gexOverlay: null,
     compareSymbol: null,
     compareData: null,
     sourceLabel: "LOADING...",
@@ -246,6 +248,23 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     replaySpeedIdx: 1,
 
     aiSettings: { provider: null, model: null, base_url: null, has_saved_key: false, vision_enabled: true },
+    account: null,
+    authFormMode: "register",
+    pendingVerifyEmail: "",
+    pendingDevCode: null,
+    mailcow: null,
+    vaultEntries: [],
+    vaultCategoryFilter: "ALL",
+    riskConfig: {
+      enabled: true,
+      require_stop_loss: false,
+      max_risk_per_trade_pct: 2.5,
+      max_daily_drawdown_pct: 4.0,
+      max_open_positions: 8,
+      max_notional_leverage: 3.0,
+    },
+    riskStatus: null,
+    activeSettingsTab: "api-keys",
     updaterStatus: null,
     rafPending: false,
     prefsTimer: null,
@@ -282,6 +301,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         chartType: state.chartType,
         vpvrEnabled: state.vpvrEnabled,
         heatmapEnabled: state.heatmapEnabled,
+        gexEnabled: state.gexEnabled,
         activeWasmPlugins: state.activeWasmPlugins,
         activeSideTab: state.activeSideTab,
         layoutMode: state.layoutMode,
@@ -309,6 +329,17 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       state.heatmapEnabled = prefs.heatmapEnabled;
       const hmBtn = document.getElementById("heatmapToggleBtn");
       if (hmBtn) hmBtn.classList.toggle("is-active", state.heatmapEnabled);
+    }
+    if (typeof prefs.gexEnabled === "boolean") {
+      state.gexEnabled = prefs.gexEnabled;
+      const gexBtn = document.getElementById("gexToggleBtn");
+      if (gexBtn) gexBtn.classList.toggle("is-active", state.gexEnabled);
+      if (state.gexEnabled && state.rightOffsetBars < 16) {
+        state.rightOffsetBars = 18;
+      }
+    }
+    if (typeof prefs.settingsOpenTab === "string" && prefs.settingsOpenTab) {
+      setTimeout(() => openSettingsModal(prefs.settingsOpenTab), 140);
     }
     if (Array.isArray(prefs.activeWasmPlugins)) {
       state.activeWasmPlugins = prefs.activeWasmPlugins;
@@ -437,14 +468,25 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       state.alerts = boot.alerts || [];
       state.chartState = boot.chart_state || { drawings: {}, hidden_layers: [] };
       state.aiSettings = boot.ai_settings || state.aiSettings;
+      state.account = boot.account || null;
+      if (state.account && !state.account.email_verified) {
+        state.pendingVerifyEmail = state.account.email;
+      }
+      state.mailcow = boot.mailcow || null;
+      state.vaultEntries = boot.vault_entries || [];
+      if (boot.risk_config) state.riskConfig = boot.risk_config;
+      state.riskStatus = boot.risk_status || null;
       state.updaterStatus = boot.updater;
       state.wasmCatalog = boot.wasm_plugins || [];
       state.samplePineV5 = boot.sample_pine_v5 || PRESET_SCRIPTS.pine_v5_demo;
+      const aboutVer = document.getElementById("aboutVersionText");
+      if (aboutVer) aboutVer.textContent = `v${boot.version}`;
       if (boot.paper) state.paper = boot.paper;
       if (boot.active_symbol) state.symbol = boot.active_symbol;
 
       applyRestoredPrefs(boot.ui_prefs);
       updateAiBadge();
+      syncAccountAndSettingsBadges();
       renderWatchlist();
       renderAlertsTable();
       renderPaperDesk();
@@ -492,6 +534,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         indicators: reqIndicators,
         include_vpvr: state.vpvrEnabled,
         include_heatmap: state.heatmapEnabled,
+        include_gex: state.gexEnabled,
         wasm_plugins: state.activeWasmPlugins,
         is_primary_pane: true,
         force_refresh: forceRefresh,
@@ -515,6 +558,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       state.footprints = data.footprints || null;
       state.tpoProfiles = data.tpo_profiles || [];
       state.liquidityHeatmap = data.liquidity_heatmap || null;
+      state.gexOverlay = data.gex_overlay || null;
       state.wasmOutputs = data.wasm_outputs || [];
       state.drawingAnnotations = data.drawing_annotations || {};
       if (state.activeSideTab === "dom") {
@@ -977,6 +1021,11 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     // 5b. Sandboxed WebAssembly (.wasm) Indicator Overlays
     drawWasmOverlays(bars, visStart, visEnd, bounds, layout);
 
+    // 5c. Phase 4 Institutional Options GEX Walls, ±1σ Cone & Macro/Earnings Catalysts
+    if (state.gexEnabled && state.gexOverlay) {
+      drawGexAndCatalystsOverlay(bars, visStart, visEnd, bounds, layout, colors);
+    }
+
     // 6. Candel Script Plots & Backtest Signals
     drawScriptOverlays(bars, visStart, visEnd, bounds, layout, colors);
 
@@ -1158,6 +1207,174 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       state.syncedTimestampMs = null;
       if (plusBtn) plusBtn.style.display = "none";
       updateLegendValues(bars.length - 1);
+    }
+
+    ctx.restore();
+  }
+
+
+  // Phase 4: Options Gamma Exposure (Call Wall, Put Wall, Zero-Gamma Flip), 14-Bar ±1σ Expected Move Cone & X-Axis Catalysts
+  function drawGexAndCatalystsOverlay(bars, visStart, visEnd, bounds, layout, colors) {
+    const gex = state.gexOverlay;
+    if (!gex || !bars.length) return;
+
+    const lastIdx = bars.length - 1;
+    const lastBar = bars[lastIdx];
+    const startX = barIndexToX(lastIdx, bars.length, layout.plotW);
+    const startY = priceToY(lastBar.c, bounds, layout.mainTop, layout.mainH);
+
+    ctx.save();
+
+    // 1. Forward 14-Bar ±1σ Expected Move Volatility Cone
+    if (Array.isArray(gex.cone) && gex.cone.length > 0 && startX < layout.plotW - 14) {
+      const upperPts = [{ x: startX, y: startY }];
+      const lowerPts = [{ x: startX, y: startY }];
+      for (const pt of gex.cone) {
+        const px = startX + pt.step_bars_ahead * state.barSpacing;
+        if (px > layout.plotW + state.barSpacing) break;
+        const clampedX = Math.min(layout.plotW - 2, px);
+        upperPts.push({
+          x: clampedX,
+          y: priceToY(pt.upper_1sigma, bounds, layout.mainTop, layout.mainH),
+        });
+        lowerPts.push({
+          x: clampedX,
+          y: priceToY(pt.lower_1sigma, bounds, layout.mainTop, layout.mainH),
+        });
+      }
+
+      if (upperPts.length > 1) {
+        const grad = ctx.createLinearGradient(startX, 0, upperPts[upperPts.length - 1].x, 0);
+        grad.addColorStop(0, "rgba(34, 211, 238, 0.16)");
+        grad.addColorStop(1, "rgba(99, 102, 241, 0.05)");
+
+        ctx.beginPath();
+        ctx.moveTo(upperPts[0].x, upperPts[0].y);
+        for (let i = 1; i < upperPts.length; i++) ctx.lineTo(upperPts[i].x, upperPts[i].y);
+        for (let i = lowerPts.length - 1; i >= 0; i--) ctx.lineTo(lowerPts[i].x, lowerPts[i].y);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        ctx.strokeStyle = "rgba(34, 211, 238, 0.72)";
+        ctx.lineWidth = 1.35;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(upperPts[0].x, upperPts[0].y);
+        for (let i = 1; i < upperPts.length; i++) ctx.lineTo(upperPts[i].x, upperPts[i].y);
+        ctx.moveTo(lowerPts[0].x, lowerPts[0].y);
+        for (let i = 1; i < lowerPts.length; i++) ctx.lineTo(lowerPts[i].x, lowerPts[i].y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const tip = upperPts[upperPts.length - 1];
+        drawBadgePill(
+          ctx,
+          Math.max(12, tip.x - 168),
+          Math.max(36, Math.min(layout.mainBottom - 26, tip.y - 21)),
+          `±1σ CONE ±${Number(gex.expected_move_1sigma_pct || 0).toFixed(2)}% · IV ${Number(gex.annualized_vol_pct || 0).toFixed(1)}%`,
+          "rgba(14, 116, 144, 0.92)",
+          "#ecfeff"
+        );
+      }
+    }
+
+    // 2. Call Wall, Put Wall & Zero-Gamma Flip Strike Rays
+    const gexLevels = [
+      {
+        price: gex.call_wall,
+        color: "#14b897",
+        bg: "rgba(13, 148, 136, 0.9)",
+        fg: "#ffffff",
+        label: `GEX CALL WALL · ${formatPrice(gex.call_wall)}`,
+      },
+      {
+        price: gex.zero_gamma_flip,
+        color: "#22d3ee",
+        bg: "rgba(30, 58, 138, 0.92)",
+        fg: "#bae6fd",
+        label: `ZERO-Γ FLIP · ${formatPrice(gex.zero_gamma_flip)} (${String(gex.dealer_gamma_regime || "").includes("Positive") ? "+Γ Pin" : "-Γ Vol"})`,
+      },
+      {
+        price: gex.put_wall,
+        color: "#f43f5e",
+        bg: "rgba(190, 18, 60, 0.9)",
+        fg: "#ffffff",
+        label: `GEX PUT WALL · ${formatPrice(gex.put_wall)}`,
+      },
+    ];
+
+    const rayLeft = Math.max(8, barIndexToX(Math.max(0, bars.length - 65), bars.length, layout.plotW));
+    for (const lv of gexLevels) {
+      if (!lv.price || lv.price <= 0) continue;
+      const y = Math.round(priceToY(lv.price, bounds, layout.mainTop, layout.mainH)) + 0.5;
+      if (y < 10 || y > layout.mainBottom - 10) continue;
+      ctx.save();
+      ctx.strokeStyle = lv.color;
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(rayLeft, y);
+      ctx.lineTo(layout.plotW, y);
+      ctx.stroke();
+      ctx.restore();
+      drawBadgePill(ctx, rayLeft + 4, y - 10, lv.label, lv.bg, lv.fg);
+    }
+
+    // 3. X-Axis Macro, Earnings & SEC Filing Catalyst Markers
+    if (Array.isArray(gex.catalysts) && gex.catalysts.length > 0) {
+      const catPalette = {
+        EARNINGS: { bg: "rgba(168, 85, 247, 0.24)", border: "#c084fc", fg: "#f3e8ff" },
+        MACRO: { bg: "rgba(245, 158, 11, 0.22)", border: "#fbbf24", fg: "#fef3c7" },
+        FILING: { bg: "rgba(56, 189, 248, 0.22)", border: "#38bdf8", fg: "#e0f2fe" },
+        OPTIONS: { bg: "rgba(20, 184, 151, 0.22)", border: "#2dd4bf", fg: "#ccfbf1" },
+      };
+
+      let lastDrawnX = -999;
+      for (const cat of gex.catalysts) {
+        const targetMs = Number(cat.timestamp_ns || 0) / 1_000_000;
+        if (!targetMs) continue;
+        let bestIdx = -1;
+        let bestDiff = Infinity;
+        for (let i = Math.max(0, visStart - 2); i <= Math.min(bars.length - 1, visEnd + 2); i++) {
+          const d = Math.abs(bars[i].t_ms - targetMs);
+          if (d < bestDiff) {
+            bestDiff = d;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx < visStart || bestIdx > visEnd) continue;
+        const cx = Math.round(barIndexToX(bestIdx, bars.length, layout.plotW)) + 0.5;
+        if (cx < 26 || cx > layout.plotW - 34 || Math.abs(cx - lastDrawnX) < 34) continue;
+        lastDrawnX = cx;
+
+        const pal = catPalette[cat.category] || catPalette.MACRO;
+        const badgeY = layout.mainBottom - 23;
+        ctx.save();
+        ctx.strokeStyle = pal.border;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.moveTo(cx, badgeY + 17);
+        ctx.lineTo(cx, layout.mainBottom);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.font = '700 9.5px "JetBrains Mono", monospace';
+        const txt = String(cat.badge || "EVT");
+        const bw = Math.max(20, ctx.measureText(txt).width + 10);
+        roundRect(ctx, cx - bw * 0.5, badgeY, bw, 17, 5);
+        ctx.fillStyle = pal.bg;
+        ctx.fill();
+        ctx.strokeStyle = pal.border;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        ctx.fillStyle = pal.fg;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(txt, cx, badgeY + 8.5);
+        ctx.restore();
+      }
     }
 
     ctx.restore();
@@ -3576,6 +3793,13 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         take_profit: tpRaw !== "" && tpRaw != null ? Number(tpRaw) : null,
       });
       state.paper = { account: res.account, summary: res.summary };
+      apiGet("/api/risk").then((rk) => {
+        if (rk && rk.status) {
+          state.riskConfig = rk.config || state.riskConfig;
+          state.riskStatus = rk.status;
+          syncAccountAndSettingsBadges();
+        }
+      }).catch(() => {});
       renderPaperDesk();
       requestRender();
       showToast(res.message, "info");
@@ -4583,6 +4807,23 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       await loadChartData(false);
     };
 
+    // Options Gamma Exposure (GEX Walls + ±1σ Cone + Catalysts) Toggle
+    document.getElementById("gexToggleBtn").onclick = async (e) => {
+      state.gexEnabled = !state.gexEnabled;
+      e.currentTarget.classList.toggle("is-active", state.gexEnabled);
+      if (state.gexEnabled && state.rightOffsetBars < 16) {
+        state.rightOffsetBars = 18;
+      }
+      scheduleSavePrefs();
+      await loadChartData(false);
+      showToast(
+        state.gexEnabled
+          ? `Options GEX Walls, ±1σ Cone & Catalysts active on ${state.ticker}`
+          : "Hidden Options GEX & Catalyst layer",
+        "info"
+      );
+    };
+
     // DOM Manual Sync
     document.getElementById("domRefreshBtn").onclick = () => refreshDomLadder();
 
@@ -4825,6 +5066,13 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         conveneCouncil();
       };
     });
+    const mtfChip = document.getElementById("inlineMtfPrepChip");
+    if (mtfChip) {
+      mtfChip.onclick = () => {
+        toggleInlineAiBar(false);
+        runMtfDeskPrep();
+      };
+    }
 
     // Undo / Redo / Theme / Sidebar
     document.getElementById("undoBtn").onclick = () => triggerUndo();
@@ -5098,62 +5346,129 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     };
     document.getElementById("conveneCouncilBtn").onclick = () => conveneCouncil();
 
-    // AI Settings, /v1/models Auto-Discovery & Vision Toggle
-    document.getElementById("aiSettingsBtn").onclick = () => openAiSettingsModal();
-    document.getElementById("aiEngineBadge").onclick = () => openAiSettingsModal();
+    // Unified 6-Tab Settings Center: API Key Vault, Accounts, Mailcow, Risk Guardrails & Appearance
+    document.getElementById("aiSettingsBtn").onclick = () => openSettingsModal("api-keys");
+    document.getElementById("aiEngineBadge").onclick = () => openSettingsModal("api-keys");
+    document.getElementById("accountTopBtn").onclick = () => openSettingsModal("account");
+    document.getElementById("settingsNavAccountCard").onclick = () => switchSettingsTab("account");
+
+    document.querySelectorAll(".settings-nav-btn[data-stab]").forEach((btn) => {
+      btn.onclick = () => switchSettingsTab(btn.dataset.stab);
+    });
+
+    document.querySelectorAll("#vaultCategoryTabs [data-vcat]").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll("#vaultCategoryTabs [data-vcat]").forEach((x) => x.classList.remove("is-active", "expressive"));
+        btn.classList.add("is-active", "expressive");
+        state.vaultCategoryFilter = btn.dataset.vcat;
+        renderVaultCards();
+      };
+    });
+
     document.getElementById("aiVisionSwitch").onclick = (e) => e.currentTarget.classList.toggle("is-on");
-    document.getElementById("aiProviderSelect").onchange = (e) => {
-      const baseInp = document.getElementById("aiBaseUrlInput");
-      if (e.target.value === "openai_compat" && !baseInp.value) {
-        baseInp.value = "http://127.0.0.1:8000/v1";
-      } else if (e.target.value === "ollama" && !baseInp.value) {
-        baseInp.value = "http://127.0.0.1:11434";
-      }
-    };
-    document.getElementById("discoverModelsBtn").onclick = async () => {
-      const prov = document.getElementById("aiProviderSelect").value;
-      const stEl = document.getElementById("discoverModelsStatus");
-      stEl.style.display = "block";
-      if (prov === "offline") {
-        stEl.textContent = "Select OpenAI-Compatible, Ollama, or a cloud provider to query /v1/models.";
-        return;
-      }
-      stEl.textContent = "Querying /v1/models endpoint...";
-      try {
-        const res = await apiPost("/api/ai/discover-models", {
-          provider: prov,
-          base_url: document.getElementById("aiBaseUrlInput").value.trim() || null,
-          api_key: document.getElementById("aiKeyInput").value.trim() || null,
-        });
-        const models = res.models || [];
-        const dl = document.getElementById("discoveredModelsList");
-        dl.innerHTML = models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join("");
-        if (models.length > 0 && !document.getElementById("aiModelInput").value) {
-          document.getElementById("aiModelInput").value = models[0];
-        }
-        stEl.textContent = `Discovered ${models.length} model(s): ${models.slice(0, 4).join(", ")}${models.length > 4 ? "..." : ""}`;
-      } catch (err) {
-        stEl.textContent = `Discovery failed: ${err.message}`;
-      }
-    };
-    document.getElementById("saveAiSettingsBtn").onclick = async () => {
+    document.getElementById("saveActiveEngineBtn").onclick = async () => {
       const prov = document.getElementById("aiProviderSelect").value;
       const visionOn = document.getElementById("aiVisionSwitch").classList.contains("is-on");
-      const res = await apiPost("/api/ai/settings", {
-        provider: prov === "offline" ? null : prov,
-        model: document.getElementById("aiModelInput").value.trim(),
-        api_key: document.getElementById("aiKeyInput").value.trim(),
-        base_url: document.getElementById("aiBaseUrlInput").value.trim(),
-        vision_enabled: visionOn,
-      });
-      state.aiSettings.provider = res.provider;
-      state.aiSettings.model = res.model;
-      state.aiSettings.base_url = res.base_url;
-      state.aiSettings.vision_enabled = res.vision_enabled;
-      document.getElementById("aiKeyInput").value = "";
-      updateAiBadge();
-      closeModal("aiSettingsModal");
-      showToast("Saved AI & Vision settings locally", "info");
+      const matchingEntry = state.vaultEntries.find((v) => v.service_id === prov);
+      try {
+        const res = await apiPost("/api/ai/settings", {
+          provider: prov === "offline" ? null : prov,
+          model: (matchingEntry && matchingEntry.model_or_account) || state.aiSettings.model || "",
+          api_key: "",
+          base_url: (matchingEntry && matchingEntry.base_url) || state.aiSettings.base_url || "",
+          vision_enabled: visionOn,
+        });
+        state.aiSettings = { ...state.aiSettings, ...res };
+        updateAiBadge();
+        syncAccountAndSettingsBadges();
+        renderVaultCards();
+        showToast(
+          prov === "offline"
+            ? "Switched to Built-In Rust Quant Engine (Offline)"
+            : `Active Chart AI set to ${prov.toUpperCase()}${visionOn ? " + Canvas Vision" : ""}`,
+          "info"
+        );
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+
+    // Mailcow Tab Controls
+    document.getElementById("mcEnabledSwitch").onclick = (e) => e.currentTarget.classList.toggle("is-on");
+    document.getElementById("mcTlsSelect").onchange = (e) => {
+      const portEl = document.getElementById("mcPortInput");
+      if (e.target.value === "implicit_tls" && (portEl.value === "587" || portEl.value === "25")) {
+        portEl.value = "465";
+      } else if (e.target.value === "start_tls" && (portEl.value === "465" || portEl.value === "25")) {
+        portEl.value = "587";
+      }
+    };
+    document.getElementById("mcSaveBtn").onclick = () => saveMailcowSettings(true);
+    document.getElementById("mcTestBtn").onclick = async () => {
+      const readout = document.getElementById("mcStatusReadout");
+      readout.style.display = "block";
+      readout.style.color = "var(--text-secondary)";
+      readout.textContent = "Probing Mailcow Postfix SMTP handshake & AUTH PLAIN...";
+      try {
+        await saveMailcowSettings(false);
+        const testRecipient = document.getElementById("mcTestRecipientInput").value.trim() || null;
+        const rep = await apiPost("/api/mailcow/test", { test_recipient: testRecipient });
+        const ok = rep.smtp_reachable && rep.smtp_authenticated;
+        readout.style.color = ok ? "var(--tv-up-bright)" : "var(--tv-down-bright)";
+        readout.textContent = `${ok ? "✓" : "✕"} ${rep.message}${rep.server_banner ? ` · Banner: ${rep.server_banner}` : ""}`;
+        showToast(rep.message, ok ? "info" : "warn");
+      } catch (err) {
+        readout.style.color = "var(--tv-down-bright)";
+        readout.textContent = `✕ ${err.message}`;
+        showToast(err.message, "error");
+      }
+    };
+
+    // Risk Engine Guardrails Controls
+    document.getElementById("riskEnabledSwitch").onclick = (e) => e.currentTarget.classList.toggle("is-on");
+    document.getElementById("riskReqSlSwitch").onclick = (e) => e.currentTarget.classList.toggle("is-on");
+    document.getElementById("saveRiskConfigBtn").onclick = async () => {
+      try {
+        const res = await apiPost("/api/risk", {
+          enabled: document.getElementById("riskEnabledSwitch").classList.contains("is-on"),
+          require_stop_loss: document.getElementById("riskReqSlSwitch").classList.contains("is-on"),
+          max_risk_per_trade_pct: Number(document.getElementById("riskMaxPerTradeInput").value || 2.5),
+          max_daily_drawdown_pct: Number(document.getElementById("riskMaxDailyDdInput").value || 4.0),
+          max_open_positions: Math.max(1, Math.round(Number(document.getElementById("riskMaxPosInput").value || 8))),
+          max_notional_leverage: Number(document.getElementById("riskMaxLevInput").value || 3.0),
+        });
+        state.riskConfig = res.config;
+        state.riskStatus = res.status;
+        populateRiskForm();
+        syncAccountAndSettingsBadges();
+        showToast("Saved Rust Prop-Desk Risk Guardrails", "info");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+
+    // Appearance & System Tab Controls
+    document.getElementById("settingsThemeToggleBtn").onclick = () => {
+      document.getElementById("themeToggleBtn").click();
+    };
+    document.getElementById("settingsMagnetSwitch").onclick = (e) => {
+      document.getElementById("magnetBtn").click();
+      e.currentTarget.classList.toggle("is-on", state.magnetMode);
+    };
+    document.getElementById("settingsGexSwitch").onclick = async (e) => {
+      await document.getElementById("gexToggleBtn").onclick({ currentTarget: document.getElementById("gexToggleBtn") });
+      e.currentTarget.classList.toggle("is-on", state.gexEnabled);
+    };
+    document.getElementById("aboutCheckUpdatesBtn").onclick = async () => {
+      const box = document.getElementById("aboutUpdateStatus");
+      box.textContent = "Checking GitHub Releases & SHA256SUMS.txt...";
+      try {
+        const st = await apiPost("/api/updater/check");
+        state.updaterStatus = st;
+        box.textContent = st.message || `Candel v${st.current_version} is up to date.`;
+      } catch (err) {
+        box.textContent = `Update check error: ${err.message}`;
+      }
     };
 
     document.getElementById("updaterBtn").onclick = async () => {
@@ -5193,6 +5508,11 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j") {
         e.preventDefault();
         toggleInlineAiBar();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        openSettingsModal("api-keys");
         return;
       }
       if (inInput) return;
@@ -5381,13 +5701,839 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     }
   }
 
+  async function runMtfDeskPrep() {
+    try {
+      setStatus(`Synthesizing 1D → 4H → 15m Top-Down Institutional Desk Prep for ${state.symbol}...`);
+      const res = await apiPost("/api/ai/mtf-prep", { symbol: state.symbol });
+      if (res.chart_state) {
+        state.chartState = res.chart_state;
+        syncLayerSwitches();
+        renderObjectTree();
+        requestRender();
+      }
+      switchSidebarTab("copilot");
+      const feed = document.getElementById("copilotFeed");
+      const card = document.createElement("div");
+      card.className = "ai-card";
+      card.innerHTML = `
+        <div class="ai-card-head">
+          <span style="font-weight:600;font-size:11.5px;">✦ 1D → 4H → 15m Desk Prep · ${escapeHtml(state.ticker)}</span>
+          <span class="bias-pill bullish">MTF CONFLUENCE</span>
+        </div>
+        <div class="ai-card-body" style="white-space:pre-line;">${escapeHtml(res.briefing || "")}</div>
+      `;
+      feed.appendChild(card);
+      feed.scrollTop = feed.scrollHeight;
+      setStatus(`Mapped 1D & 4H institutional levels onto ${state.symbol}`);
+      showToast(`1D → 4H → 15m Desk Prep mapped on ${state.ticker}`, "info");
+    } catch (err) {
+      showToast(`MTF Desk Prep failed: ${err.message}`, "error");
+    }
+  }
+
   function openAiSettingsModal() {
+    openSettingsModal("api-keys");
+  }
+
+  async function openSettingsModal(tabId = "api-keys") {
+    switchSettingsTab(tabId);
     document.getElementById("aiProviderSelect").value = state.aiSettings.provider || "offline";
-    document.getElementById("aiModelInput").value = state.aiSettings.model || "";
-    document.getElementById("aiBaseUrlInput").value = state.aiSettings.base_url || "";
     document.getElementById("aiVisionSwitch").classList.toggle("is-on", state.aiSettings.vision_enabled !== false);
-    document.getElementById("discoverModelsStatus").style.display = "none";
+    document.getElementById("settingsMagnetSwitch").classList.toggle("is-on", state.magnetMode);
+    document.getElementById("settingsGexSwitch").classList.toggle("is-on", state.gexEnabled);
+
+    try {
+      const [vault, rk, mc] = await Promise.all([
+        apiGet("/api/vault"),
+        apiGet("/api/risk"),
+        apiGet("/api/mailcow/config"),
+      ]);
+      state.vaultEntries = vault || state.vaultEntries;
+      if (rk) {
+        state.riskConfig = rk.config || state.riskConfig;
+        state.riskStatus = rk.status || state.riskStatus;
+      }
+      if (mc) state.mailcow = mc;
+    } catch (_) {}
+
+    syncAccountAndSettingsBadges();
+    renderVaultCards();
+    renderAccountPane();
+    populateMailcowForm();
+    populateRiskForm();
     openModal("aiSettingsModal");
+  }
+
+  function switchSettingsTab(tabId) {
+    state.activeSettingsTab = tabId;
+    document.querySelectorAll(".settings-nav-btn[data-stab]").forEach((b) => {
+      b.classList.toggle("is-active", b.dataset.stab === tabId);
+    });
+    document.querySelectorAll(".settings-tab-pane").forEach((p) => {
+      p.classList.toggle("is-active", p.id === `stab-${tabId}`);
+    });
+  }
+
+  function syncAccountAndSettingsBadges() {
+    const topBtn = document.getElementById("accountTopBtn");
+    const topAv = document.getElementById("accountTopAvatar");
+    const topLbl = document.getElementById("accountTopLabel");
+    const navAv = document.getElementById("settingsNavAvatar");
+    const navName = document.getElementById("settingsNavName");
+    const navSt = document.getElementById("settingsNavStatus");
+    const navAcctBadge = document.getElementById("navAcctBadge");
+
+    if (state.account) {
+      const initials = (state.account.display_name || state.account.email || "C")
+        .trim()
+        .slice(0, 1)
+        .toUpperCase();
+      const col = state.account.avatar_color || "#6366f1";
+      topAv.textContent = initials;
+      topAv.style.background = col;
+      topAv.style.color = "#ffffff";
+      navAv.textContent = initials;
+      navAv.style.background = col;
+      navAv.style.color = "#ffffff";
+
+      if (state.account.email_verified) {
+        topBtn.classList.add("is-verified");
+        topLbl.textContent = state.account.display_name || state.account.handle;
+        navName.textContent = state.account.display_name || state.account.email;
+        navSt.textContent = `✓ Verified · ${state.account.email}`;
+        navAcctBadge.textContent = "✓";
+        navAcctBadge.style.color = "var(--tv-up-bright)";
+      } else {
+        topBtn.classList.remove("is-verified");
+        topLbl.textContent = "Verify OTP";
+        navName.textContent = state.account.display_name || state.account.email;
+        navSt.textContent = `Pending Mailcow 6-digit OTP`;
+        navAcctBadge.textContent = "OTP";
+        navAcctBadge.style.color = "#fbbf24";
+      }
+    } else {
+      topBtn.classList.remove("is-verified");
+      topAv.textContent = "G";
+      topAv.style.background = "";
+      topAv.style.color = "";
+      topLbl.textContent = "Account";
+      navAv.textContent = "G";
+      navAv.style.background = "";
+      navAv.style.color = "";
+      navName.textContent = "Local Guest Desk";
+      navSt.textContent = "Sign in or verify via Mailcow";
+      navAcctBadge.textContent = "SYNC";
+      navAcctBadge.style.color = "";
+    }
+
+    const configuredCount = (state.vaultEntries || []).filter((e) => e.configured).length;
+    const totalCount = (state.vaultEntries || []).length || 10;
+    const vBadge = document.getElementById("settingsVaultCountBadge");
+    if (vBadge) vBadge.textContent = `${configuredCount} / ${totalCount} Configured`;
+    const nkBadge = document.getElementById("navKeysBadge");
+    if (nkBadge) nkBadge.textContent = `${configuredCount}/${totalCount}`;
+
+    const mcBadge = document.getElementById("navMailcowBadge");
+    if (mcBadge) {
+      const ready = state.mailcow && state.mailcow.enabled && state.mailcow.smtp_host;
+      mcBadge.textContent = ready ? "LIVE" : "SMTP";
+      mcBadge.style.color = ready ? "var(--tv-up-bright)" : "";
+    }
+
+    const rkBadge = document.getElementById("navRiskBadge");
+    if (rkBadge) {
+      const locked = state.riskStatus && state.riskStatus.locked_out;
+      rkBadge.textContent = !state.riskConfig.enabled ? "OFF" : locked ? "LOCK" : "ON";
+      rkBadge.style.color = locked ? "var(--tv-down-bright)" : state.riskConfig.enabled ? "var(--tv-up-bright)" : "";
+    }
+  }
+
+  function clientValidateKeyPrefix(serviceId, rawKey) {
+    const k = String(rawKey || "").trim();
+    if (!k) return null;
+    if (/\s/.test(k)) {
+      return { ok: false, msg: "API key contains whitespace or newline — check your clipboard paste." };
+    }
+    if (serviceId === "openai") {
+      if (k.startsWith("AIza")) return { ok: false, msg: "Looks like a Google Gemini key (AIza...) — paste into the Gemini card." };
+      if (k.startsWith("sk-ant-")) return { ok: false, msg: "Looks like an Anthropic Claude key (sk-ant-...) — paste into Anthropic." };
+      if (k.startsWith("sk-or-")) return { ok: false, msg: "Looks like an OpenRouter key (sk-or-...) — paste into OpenRouter." };
+      if (!k.startsWith("sk-")) return { ok: false, msg: "OpenAI keys begin with 'sk-' or 'sk-proj-'." };
+      return { ok: true, msg: "✓ Valid OpenAI key format detected" };
+    }
+    if (serviceId === "anthropic") {
+      if (!k.startsWith("sk-ant-")) return { ok: false, msg: "Anthropic keys begin with 'sk-ant-'." };
+      return { ok: true, msg: "✓ Valid Anthropic key format detected" };
+    }
+    if (serviceId === "gemini") {
+      if (!k.startsWith("AIza") || k.length < 24) return { ok: false, msg: "Google Gemini AI Studio keys begin with 'AIza'." };
+      return { ok: true, msg: "✓ Valid Google Gemini key format detected" };
+    }
+    if (serviceId === "openrouter") {
+      if (!k.startsWith("sk-or-")) return { ok: false, msg: "OpenRouter keys begin with 'sk-or-'." };
+      return { ok: true, msg: "✓ Valid OpenRouter key format detected" };
+    }
+    if (serviceId === "hyperliquid") {
+      if (!k.startsWith("0x") || k.length < 40) return { ok: false, msg: "Hyperliquid wallet address should start with '0x' (42 chars)." };
+      return { ok: true, msg: "✓ Valid Hyperliquid EVM address format" };
+    }
+    if (k.length < 10) {
+      return { ok: false, msg: "Credential looks too short — paste the full token." };
+    }
+    return { ok: true, msg: "✓ Credential format looks clean" };
+  }
+
+  function renderVaultCards() {
+    const container = document.getElementById("vaultCardsContainer");
+    if (!container) return;
+    container.innerHTML = "";
+
+    const entries = (state.vaultEntries || []).filter((e) => {
+      if (state.vaultCategoryFilter === "ALL") return true;
+      return e.category === state.vaultCategoryFilter;
+    });
+
+    for (const entry of entries) {
+      const card = document.createElement("div");
+      const isActiveAi = entry.category === "ai_provider" && state.aiSettings.provider === entry.service_id;
+      card.className = `vault-card${entry.configured ? " is-configured" : ""}`;
+
+      const statusClass = entry.configured && entry.verified_ok ? "is-ok" : entry.configured ? "is-saved" : "is-empty";
+      const latencyTxt = entry.last_latency_ms != null ? ` · ${entry.last_latency_ms}ms` : "";
+      const statusText =
+        entry.configured && entry.verified_ok
+          ? `● Verified${latencyTxt}`
+          : entry.configured
+          ? `● Saved (${entry.masked_key || "Local"})`
+          : "Not Configured";
+
+      const catBadge =
+        entry.category === "ai_provider"
+          ? `<span class="symbol-badge" style="color:var(--accent-pill);">${isActiveAi ? "★ ACTIVE AI" : "AI ENGINE"}</span>`
+          : `<span class="symbol-badge stock">LIVE BROKER</span>`;
+
+      const defaultModels = {
+        openai: "gpt-4o",
+        anthropic: "claude-3-7-sonnet-latest",
+        gemini: "gemini-2.5-flash",
+        openrouter: "openai/gpt-4o-mini",
+        openai_compat: "Qwen/Qwen2.5-VL-7B-Instruct",
+        ollama: "llama3.2-vision",
+      };
+      const modelLabel = entry.category === "ai_provider" ? "Default Model ID" : "Sub-Account / Label (Optional)";
+      const modelPlaceholder = defaultModels[entry.service_id] || "Main Trading Account";
+
+      card.innerHTML = `
+        <div class="vault-card-head">
+          <div>
+            <div class="vault-title-row">
+              <span style="font-size:13px;font-weight:700;">${escapeHtml(entry.display_name)}</span>
+              ${catBadge}
+            </div>
+            <div style="font-size:11px;color:var(--text-tertiary);margin-top:2px;">${escapeHtml(entry.subtitle)}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            ${
+              entry.supports_env_toggle
+                ? `<select class="text-input mono" data-field="env" style="height:24px;font-size:10.5px;width:88px;padding:0 6px;">
+                    <option value="paper" ${entry.environment !== "live" ? "selected" : ""}>PAPER</option>
+                    <option value="live" ${entry.environment === "live" ? "selected" : ""}>LIVE</option>
+                  </select>`
+                : ""
+            }
+            <span class="vault-status-pill ${statusClass}">${escapeHtml(statusText)}</span>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-lbl">${
+            entry.requires_api_key ? "API Key / Access Token" : "Optional Bearer Token (leave blank for local no-auth)"
+          }${entry.configured && entry.masked_key ? ` — Saved: ${escapeHtml(entry.masked_key)}` : ""}</label>
+          <div class="key-input-wrap">
+            <input
+              type="password"
+              data-field="key"
+              class="text-input mono"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="${escapeHtml(
+                entry.configured && entry.masked_key
+                  ? `${entry.masked_key} (leave blank to keep saved key, or paste new)`
+                  : entry.key_placeholder || "Optional bearer token"
+              )}"
+            />
+            <button class="tb-btn" data-act="toggle-eye" type="button" style="height:30px;padding:0 8px;background:var(--fill);" title="Show / Hide Key">👁</button>
+            <button class="tb-btn" data-act="paste-key" type="button" style="height:30px;padding:0 9px;background:var(--fill);">Paste</button>
+          </div>
+          <div data-role="hint" style="font-size:10.5px;color:var(--text-tertiary);">${escapeHtml(entry.docs_hint)}</div>
+        </div>
+
+        ${
+          entry.needs_secret
+            ? `<div class="field-group">
+                <label class="field-lbl">API Secret / Signing Key${
+                  entry.configured && entry.masked_secret ? ` — Saved: ${escapeHtml(entry.masked_secret)}` : ""
+                }</label>
+                <div class="key-input-wrap">
+                  <input
+                    type="password"
+                    data-field="secret"
+                    class="text-input mono"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="${escapeHtml(
+                      entry.configured && entry.masked_secret
+                        ? `${entry.masked_secret} (leave blank to keep saved secret)`
+                        : entry.secret_placeholder
+                    )}"
+                  />
+                  <button class="tb-btn" data-act="toggle-secret-eye" type="button" style="height:30px;padding:0 8px;background:var(--fill);" title="Show / Hide Secret">👁</button>
+                </div>
+              </div>`
+            : ""
+        }
+
+        <div class="${entry.supports_base_url ? "settings-grid-2" : ""}">
+          <div class="field-group">
+            <label class="field-lbl">${modelLabel}</label>
+            <input
+              type="text"
+              data-field="model"
+              list="${entry.category === "ai_provider" ? "discoveredModelsList" : ""}"
+              class="text-input mono"
+              value="${escapeHtml(entry.model_or_account || "")}"
+              placeholder="${escapeHtml(modelPlaceholder)}"
+            />
+          </div>
+          ${
+            entry.supports_base_url
+              ? `<div class="field-group">
+                  <label class="field-lbl">Endpoint Base URL</label>
+                  <input
+                    type="text"
+                    data-field="base_url"
+                    class="text-input mono"
+                    value="${escapeHtml(entry.base_url || entry.default_base_url || "")}"
+                    placeholder="${escapeHtml(entry.default_base_url || "")}"
+                  />
+                </div>`
+              : ""
+          }
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;flex-wrap:wrap;">
+          <span data-role="note" class="mono" style="font-size:10.5px;color:${
+            entry.verified_ok ? "var(--tv-up-bright)" : "var(--text-secondary)"
+          };flex:1;min-width:180px;">${escapeHtml(entry.status_note || "0600 local vault · never leaves device")}</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            ${
+              entry.configured
+                ? `<button class="tb-btn" data-act="revoke" type="button" style="height:28px;color:var(--tv-down-bright);background:var(--fill);">Revoke</button>`
+                : ""
+            }
+            <button class="tb-btn" data-act="verify" type="button" style="height:28px;background:var(--fill);">Verify &amp; Test</button>
+            <button class="tb-btn is-expressive" data-act="save" type="button" style="height:28px;padding:0 12px;">${
+              entry.category === "ai_provider" ? "Save & Use" : "Save Key"
+            }</button>
+          </div>
+        </div>
+      `;
+
+      const keyInp = card.querySelector('[data-field="key"]');
+      const secInp = card.querySelector('[data-field="secret"]');
+      const modInp = card.querySelector('[data-field="model"]');
+      const urlInp = card.querySelector('[data-field="base_url"]');
+      const envSel = card.querySelector('[data-field="env"]');
+      const hintEl = card.querySelector('[data-role="hint"]');
+      const noteEl = card.querySelector('[data-role="note"]');
+
+      keyInp.oninput = () => {
+        const check = clientValidateKeyPrefix(entry.service_id, keyInp.value);
+        if (!check) {
+          hintEl.textContent = entry.docs_hint;
+          hintEl.style.color = "var(--text-tertiary)";
+        } else {
+          hintEl.textContent = check.msg;
+          hintEl.style.color = check.ok ? "var(--tv-up-bright)" : "var(--tv-down-bright)";
+        }
+      };
+
+      card.querySelector('[data-act="toggle-eye"]').onclick = () => {
+        keyInp.type = keyInp.type === "password" ? "text" : "password";
+      };
+      const secEye = card.querySelector('[data-act="toggle-secret-eye"]');
+      if (secEye && secInp) {
+        secEye.onclick = () => {
+          secInp.type = secInp.type === "password" ? "text" : "password";
+        };
+      }
+      card.querySelector('[data-act="paste-key"]').onclick = async () => {
+        try {
+          const clip = await navigator.clipboard.readText();
+          if (clip) {
+            keyInp.value = clip.trim();
+            keyInp.dispatchEvent(new Event("input"));
+          }
+        } catch (_) {
+          keyInp.focus();
+          showToast("Press Ctrl+V inside the key input to paste", "info");
+        }
+      };
+
+      const collectPayload = (setActiveAi) => ({
+        service_id: entry.service_id,
+        api_key: keyInp.value.trim(),
+        api_secret: secInp ? secInp.value.trim() : "",
+        base_url: urlInp ? urlInp.value.trim() : entry.default_base_url || "",
+        model_or_account: modInp ? modInp.value.trim() : "",
+        environment: envSel ? envSel.value : "paper",
+        set_active_ai: setActiveAi,
+      });
+
+      card.querySelector('[data-act="verify"]').onclick = async (ev) => {
+        const btn = ev.currentTarget;
+        btn.textContent = "Testing...";
+        btn.disabled = true;
+        noteEl.textContent = `Connecting to ${entry.display_name}...`;
+        noteEl.style.color = "var(--text-secondary)";
+        try {
+          const res = await apiPost("/api/vault/test", collectPayload(false));
+          state.vaultEntries = res.entries || state.vaultEntries;
+          if (Array.isArray(res.discovered_models) && res.discovered_models.length > 0) {
+            const dl = document.getElementById("discoveredModelsList");
+            dl.innerHTML = res.discovered_models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join("");
+            if (modInp && !modInp.value) {
+              modInp.value = res.discovered_models[0];
+            }
+          }
+          syncAccountAndSettingsBadges();
+          renderVaultCards();
+          showToast(
+            `${entry.display_name}: ${res.summary} (${res.latency_ms}ms)`,
+            res.ok ? "info" : "warn"
+          );
+        } catch (err) {
+          noteEl.textContent = `✕ ${err.message}`;
+          noteEl.style.color = "var(--tv-down-bright)";
+          btn.textContent = "Verify & Test";
+          btn.disabled = false;
+          showToast(err.message, "error");
+        }
+      };
+
+      card.querySelector('[data-act="save"]').onclick = async () => {
+        const setActiveAi = entry.category === "ai_provider";
+        try {
+          const entriesUpdated = await apiPost("/api/vault/save", collectPayload(setActiveAi));
+          state.vaultEntries = entriesUpdated;
+          if (setActiveAi) {
+            state.aiSettings.provider = entry.service_id;
+            state.aiSettings.model = (modInp && modInp.value.trim()) || state.aiSettings.model;
+            state.aiSettings.base_url = (urlInp && urlInp.value.trim()) || entry.default_base_url;
+            state.aiSettings.has_saved_key = true;
+            document.getElementById("aiProviderSelect").value = entry.service_id;
+            updateAiBadge();
+          }
+          syncAccountAndSettingsBadges();
+          renderVaultCards();
+          showToast(`Saved ${entry.display_name} credentials to 0600 local vault`, "info");
+        } catch (err) {
+          noteEl.textContent = `✕ ${err.message}`;
+          noteEl.style.color = "var(--tv-down-bright)";
+          showToast(err.message, "error");
+        }
+      };
+
+      const revBtn = card.querySelector('[data-act="revoke"]');
+      if (revBtn) {
+        revBtn.onclick = async () => {
+          try {
+            state.vaultEntries = await apiPost("/api/vault/delete", { service_id: entry.service_id });
+            if (state.aiSettings.provider === entry.service_id) {
+              state.aiSettings.provider = null;
+              document.getElementById("aiProviderSelect").value = "offline";
+              updateAiBadge();
+            }
+            syncAccountAndSettingsBadges();
+            renderVaultCards();
+            showToast(`Removed ${entry.display_name} key from local vault`, "info");
+          } catch (err) {
+            showToast(err.message, "error");
+          }
+        };
+      }
+
+      container.appendChild(card);
+    }
+  }
+
+  function renderAccountPane() {
+    const box = document.getElementById("accountViewContainer");
+    if (!box) return;
+
+    // 1. Verified & Signed-In Profile View
+    if (state.account && state.account.email_verified && !state.pendingVerifyEmail) {
+      const acct = state.account;
+      const swatches = ["#6366f1", "#14b897", "#0ea5e9", "#f59e0b", "#ec4899"];
+      box.innerHTML = `
+        <div class="vault-card is-configured">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:12px;">
+              <span class="settings-avatar" style="width:42px;height:42px;font-size:16px;background:${escapeHtml(acct.avatar_color || "#6366f1")};color:#fff;">
+                ${escapeHtml((acct.display_name || acct.email || "C").slice(0, 1).toUpperCase())}
+              </span>
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span style="font-size:14px;font-weight:700;">${escapeHtml(acct.display_name)}</span>
+                  <span class="vault-status-pill is-ok">✓ Mailcow Verified</span>
+                </div>
+                <div class="mono" style="font-size:11.5px;color:var(--text-secondary);">@${escapeHtml(acct.handle)} · ${escapeHtml(acct.email)}</div>
+              </div>
+            </div>
+            <button class="tb-btn" id="acctLogoutBtn" style="height:29px;color:var(--tv-down-bright);background:var(--fill);">Sign Out</button>
+          </div>
+
+          <div class="settings-grid-2" style="margin-top:6px;">
+            <div class="field-group">
+              <label class="field-lbl">Display Name</label>
+              <input type="text" id="acctNameInput" class="text-input" value="${escapeHtml(acct.display_name)}" />
+            </div>
+            <div class="field-group">
+              <label class="field-lbl">Desk Timezone</label>
+              <select id="acctTzSelect" class="text-input mono">
+                ${["UTC", "Europe/Brussels", "Europe/London", "America/New_York", "America/Chicago", "Asia/Tokyo", "Asia/Singapore"]
+                  .map((tz) => `<option value="${tz}" ${acct.timezone === tz ? "selected" : ""}>${tz}</option>`)
+                  .join("")}
+              </select>
+            </div>
+          </div>
+
+          <div class="settings-grid-2">
+            <div class="field-group">
+              <label class="field-lbl">Self-Hosted Sync Daemon URL (Optional)</label>
+              <input type="text" id="acctSyncUrlInput" class="text-input mono" value="${escapeHtml(acct.sync_server_url || "")}" placeholder="https://sync.yourdomain.com" />
+            </div>
+            <div class="field-group">
+              <label class="field-lbl">Avatar Accent</label>
+              <div style="display:flex;align-items:center;gap:7px;height:31px;" id="acctAvatarSwatches">
+                ${swatches
+                  .map(
+                    (c) =>
+                      `<button type="button" class="swatch-btn" data-avcol="${c}" style="background:${c};outline:${
+                        acct.avatar_color === c ? "2px solid #fff" : "none"
+                      };"></button>`
+                  )
+                  .join("")}
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;margin-top:4px;">
+            <button class="tb-btn is-expressive" id="acctSaveProfileBtn" style="height:30px;padding:0 16px;">Save Account Profile</button>
+          </div>
+        </div>
+      `;
+
+      let chosenColor = acct.avatar_color || "#6366f1";
+      box.querySelectorAll("[data-avcol]").forEach((sw) => {
+        sw.onclick = () => {
+          chosenColor = sw.dataset.avcol;
+          box.querySelectorAll("[data-avcol]").forEach((x) => (x.style.outline = x === sw ? "2px solid #fff" : "none"));
+        };
+      });
+      box.querySelector("#acctSaveProfileBtn").onclick = async () => {
+        try {
+          state.account = await apiPost("/api/auth/profile", {
+            display_name: box.querySelector("#acctNameInput").value.trim(),
+            timezone: box.querySelector("#acctTzSelect").value,
+            sync_server_url: box.querySelector("#acctSyncUrlInput").value.trim(),
+            avatar_color: chosenColor,
+          });
+          syncAccountAndSettingsBadges();
+          renderAccountPane();
+          showToast("Updated Candel account profile", "info");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+      box.querySelector("#acctLogoutBtn").onclick = async () => {
+        await apiPost("/api/auth/logout");
+        state.account = null;
+        state.pendingVerifyEmail = "";
+        state.pendingDevCode = null;
+        syncAccountAndSettingsBadges();
+        renderAccountPane();
+        showToast("Signed out of Candel account", "info");
+      };
+      return;
+    }
+
+    // 2. 6-Digit Mailcow Email OTP Verification View
+    const verifyEmail = state.pendingVerifyEmail || (state.account && !state.account.email_verified ? state.account.email : "");
+    if (verifyEmail) {
+      const mailcowReady = state.mailcow && state.mailcow.enabled && state.mailcow.smtp_host;
+      box.innerHTML = `
+        <div class="vault-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <div>
+              <div style="font-size:13.5px;font-weight:700;">Enter 6-Digit Mailcow Verification Code</div>
+              <div style="font-size:11.5px;color:var(--text-secondary);">Code generated for <span class="mono" style="color:var(--text-primary);">${escapeHtml(verifyEmail)}</span> (valid for 10 minutes)</div>
+            </div>
+            <span class="vault-status-pill ${mailcowReady ? "is-ok" : "is-saved"}">${
+        mailcowReady ? `● Sent via ${escapeHtml(state.mailcow.smtp_host)}` : "● Local Sandbox Mode"
+      }</span>
+          </div>
+
+          ${
+            state.pendingDevCode
+              ? `<div class="vault-banner" style="padding:8px 12px;">
+                  <div style="font-size:11.5px;color:var(--text-secondary);">
+                    Mailcow SMTP is not armed yet — local verification code: <b class="mono" style="color:var(--accent-pill);letter-spacing:0.12em;">${escapeHtml(state.pendingDevCode)}</b>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <button class="tb-btn" id="otpAutofillDevBtn" style="height:25px;background:var(--fill);font-size:11px;">Auto-Fill Code</button>
+                    <button class="tb-btn" id="otpConfigureMcBtn" style="height:25px;background:var(--fill);font-size:11px;">Configure Mailcow</button>
+                  </div>
+                </div>`
+              : ""
+          }
+
+          <div class="otp-box-row" id="otpDigitsWrap">
+            ${[0, 1, 2, 3, 4, 5]
+              .map((i) => `<input type="text" inputmode="numeric" maxlength="1" class="otp-digit" data-otp-idx="${i}" />`)
+              .join("")}
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:center;gap:8px;margin-top:4px;">
+            <button class="tb-btn" id="otpSwitchAcctBtn" style="height:30px;background:var(--fill);">Change Email</button>
+            <button class="tb-btn" id="otpResendBtn" style="height:30px;background:var(--fill);">Resend via Mailcow</button>
+            <button class="tb-btn is-expressive" id="otpVerifySubmitBtn" style="height:30px;padding:0 18px;">Verify Account</button>
+          </div>
+        </div>
+      `;
+
+      const inputs = Array.from(box.querySelectorAll(".otp-digit"));
+      const fillDigits = (str) => {
+        const digits = String(str || "").replace(/\D/g, "").slice(0, 6);
+        digits.split("").forEach((ch, idx) => {
+          if (inputs[idx]) inputs[idx].value = ch;
+        });
+        if (digits.length > 0 && inputs[Math.min(5, digits.length - 1)]) {
+          inputs[Math.min(5, digits.length - 1)].focus();
+        }
+      };
+
+      inputs.forEach((inp, idx) => {
+        inp.oninput = () => {
+          inp.value = inp.value.replace(/\D/g, "").slice(-1);
+          if (inp.value && idx < 5) inputs[idx + 1].focus();
+        };
+        inp.onkeydown = (e) => {
+          if (e.key === "Backspace" && !inp.value && idx > 0) {
+            inputs[idx - 1].focus();
+          } else if (e.key === "Enter") {
+            box.querySelector("#otpVerifySubmitBtn").click();
+          }
+        };
+        inp.onpaste = (e) => {
+          e.preventDefault();
+          const pasted = (e.clipboardData || window.clipboardData).getData("text");
+          fillDigits(pasted);
+        };
+      });
+
+      const devFillBtn = box.querySelector("#otpAutofillDevBtn");
+      if (devFillBtn) devFillBtn.onclick = () => fillDigits(state.pendingDevCode);
+      const mcJumpBtn = box.querySelector("#otpConfigureMcBtn");
+      if (mcJumpBtn) mcJumpBtn.onclick = () => switchSettingsTab("mailcow");
+
+      box.querySelector("#otpSwitchAcctBtn").onclick = () => {
+        state.pendingVerifyEmail = "";
+        state.pendingDevCode = null;
+        renderAccountPane();
+      };
+      box.querySelector("#otpResendBtn").onclick = async () => {
+        try {
+          const res = await apiPost("/api/auth/resend", { email: verifyEmail });
+          state.pendingDevCode = res.local_dev_code || null;
+          renderAccountPane();
+          showToast(res.message, res.mailcow_sent ? "info" : "warn");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+      box.querySelector("#otpVerifySubmitBtn").onclick = async () => {
+        const code = inputs.map((i) => i.value.trim()).join("");
+        if (code.length !== 6) {
+          showToast("Enter all 6 verification digits", "warn");
+          return;
+        }
+        try {
+          const res = await apiPost("/api/auth/verify", { email: verifyEmail, code });
+          state.account = res.profile;
+          state.pendingVerifyEmail = "";
+          state.pendingDevCode = null;
+          syncAccountAndSettingsBadges();
+          renderAccountPane();
+          showToast(res.message, "info");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+      setTimeout(() => inputs[0] && inputs[0].focus(), 30);
+      return;
+    }
+
+    // 3. Register / Sign In View
+    const isReg = state.authFormMode !== "login";
+    const mcReady = state.mailcow && state.mailcow.enabled && state.mailcow.smtp_host;
+    box.innerHTML = `
+      <div class="vault-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <div class="seg-control compact" style="width:250px;">
+            <button type="button" class="seg-btn ${isReg ? "is-active expressive" : ""}" data-authmode="register">Create Account</button>
+            <button type="button" class="seg-btn ${!isReg ? "is-active expressive" : ""}" data-authmode="login">Sign In</button>
+          </div>
+          <button type="button" class="tb-btn" id="acctJumpMailcowBtn" style="height:26px;background:var(--fill);font-size:11px;">
+            ${mcReady ? `✓ Mailcow Ready (${escapeHtml(state.mailcow.smtp_host)})` : "✉️ Configure Mailcow SMTP"}
+          </button>
+        </div>
+
+        ${
+          isReg
+            ? `<div class="field-group">
+                <label class="field-lbl">Trader / Desk Display Name</label>
+                <input type="text" id="authNameInput" class="text-input" placeholder="Mahan Desk" />
+              </div>`
+            : ""
+        }
+
+        <div class="settings-grid-2">
+          <div class="field-group">
+            <label class="field-lbl">Email Address (Receives 6-Digit Mailcow OTP)</label>
+            <input type="email" id="authEmailInput" class="text-input mono" placeholder="trader@yourdomain.com" />
+          </div>
+          <div class="field-group">
+            <label class="field-lbl">Password (PBKDF-SHA256 · 8+ chars)</label>
+            <input type="password" id="authPassInput" class="text-input mono" placeholder="••••••••••••" />
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;">
+          <span style="font-size:11px;color:var(--text-tertiary);">100,000-round PBKDF-HMAC-SHA256 · Zero third-party auth telemetry</span>
+          <button type="button" class="tb-btn is-expressive" id="authSubmitBtn" style="height:31px;padding:0 18px;">
+            ${isReg ? "Register & Send Mailcow OTP" : "Sign In"}
+          </button>
+        </div>
+      </div>
+    `;
+
+    box.querySelectorAll("[data-authmode]").forEach((b) => {
+      b.onclick = () => {
+        state.authFormMode = b.dataset.authmode;
+        renderAccountPane();
+      };
+    });
+    box.querySelector("#acctJumpMailcowBtn").onclick = () => switchSettingsTab("mailcow");
+    box.querySelector("#authPassInput").onkeydown = (e) => {
+      if (e.key === "Enter") box.querySelector("#authSubmitBtn").click();
+    };
+    box.querySelector("#authSubmitBtn").onclick = async () => {
+      const email = box.querySelector("#authEmailInput").value.trim();
+      const password = box.querySelector("#authPassInput").value;
+      const displayName = isReg ? (box.querySelector("#authNameInput").value.trim() || email.split("@")[0]) : "";
+      try {
+        const endpoint = isReg ? "/api/auth/register" : "/api/auth/login";
+        const body = isReg ? { email, display_name: displayName, password } : { email, password };
+        const res = await apiPost(endpoint, body);
+        state.account = res.profile;
+        if (res.verification_required) {
+          state.pendingVerifyEmail = res.profile.email;
+          state.pendingDevCode = res.local_dev_code || null;
+        } else {
+          state.pendingVerifyEmail = "";
+          state.pendingDevCode = null;
+        }
+        syncAccountAndSettingsBadges();
+        renderAccountPane();
+        showToast(res.message, "info");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  }
+
+  function populateMailcowForm() {
+    const mc = state.mailcow;
+    if (!mc) return;
+    document.getElementById("mcEnabledSwitch").classList.toggle("is-on", Boolean(mc.enabled));
+    document.getElementById("mcHostInput").value = mc.smtp_host || "";
+    document.getElementById("mcPortInput").value = mc.smtp_port || 465;
+    document.getElementById("mcTlsSelect").value = mc.tls_mode || "implicit_tls";
+    document.getElementById("mcFromNameInput").value = mc.from_name || "Candel Security";
+    document.getElementById("mcFromEmailInput").value = mc.from_email || "";
+    document.getElementById("mcUserInput").value = mc.smtp_username || "";
+    const passInp = document.getElementById("mcPassInput");
+    passInp.value = "";
+    passInp.placeholder = mc.has_smtp_password
+      ? `Saved (${mc.masked_smtp_password}) — leave blank to keep`
+      : "Mailcow mailbox or app password";
+    document.getElementById("mcApiUrlInput").value = mc.api_base_url || "";
+    const apiInp = document.getElementById("mcApiKeyInput");
+    apiInp.value = "";
+    apiInp.placeholder = mc.has_api_key
+      ? `Saved (${mc.masked_api_key}) — leave blank to keep`
+      : "Optional Mailcow read-only X-API-Key";
+  }
+
+  async function saveMailcowSettings(toastOnSuccess = true) {
+    const updated = await apiPost("/api/mailcow/config", {
+      enabled: document.getElementById("mcEnabledSwitch").classList.contains("is-on"),
+      smtp_host: document.getElementById("mcHostInput").value.trim(),
+      smtp_port: Number(document.getElementById("mcPortInput").value || 465),
+      tls_mode: document.getElementById("mcTlsSelect").value,
+      smtp_username: document.getElementById("mcUserInput").value.trim(),
+      smtp_password: document.getElementById("mcPassInput").value,
+      from_name: document.getElementById("mcFromNameInput").value.trim() || "Candel Security",
+      from_email: document.getElementById("mcFromEmailInput").value.trim(),
+      api_base_url: document.getElementById("mcApiUrlInput").value.trim(),
+      api_key: document.getElementById("mcApiKeyInput").value.trim(),
+    });
+    state.mailcow = updated;
+    populateMailcowForm();
+    syncAccountAndSettingsBadges();
+    if (toastOnSuccess) showToast("Saved Mailcow SMTP & API configuration", "info");
+    return updated;
+  }
+
+  function populateRiskForm() {
+    const cfg = state.riskConfig;
+    const st = state.riskStatus;
+    if (!cfg) return;
+    document.getElementById("riskEnabledSwitch").classList.toggle("is-on", Boolean(cfg.enabled));
+    document.getElementById("riskReqSlSwitch").classList.toggle("is-on", Boolean(cfg.require_stop_loss));
+    document.getElementById("riskMaxPerTradeInput").value = cfg.max_risk_per_trade_pct;
+    document.getElementById("riskMaxDailyDdInput").value = cfg.max_daily_drawdown_pct;
+    document.getElementById("riskMaxPosInput").value = cfg.max_open_positions;
+    document.getElementById("riskMaxLevInput").value = cfg.max_notional_leverage;
+
+    const titleEl = document.getElementById("riskStatusBannerTitle");
+    const subEl = document.getElementById("riskStatusBannerSub");
+    if (st) {
+      if (!cfg.enabled) {
+        titleEl.textContent = "Risk Gatekeeper: BYPASSED (Disabled)";
+        titleEl.style.color = "#fbbf24";
+      } else if (st.locked_out) {
+        titleEl.textContent = "CIRCUIT BREAKER ACTIVE — NEW RISK ORDERS LOCKED";
+        titleEl.style.color = "var(--tv-down-bright)";
+      } else {
+        titleEl.textContent = "Risk Gatekeeper: ARMED & ENFORCING";
+        titleEl.style.color = "var(--tv-up-bright)";
+      }
+      subEl.textContent = `Daily Drawdown: ${Number(st.daily_drawdown_pct || 0).toFixed(2)}% / ${Number(
+        cfg.max_daily_drawdown_pct
+      ).toFixed(2)}% · Open Positions: ${st.open_positions || 0} / ${cfg.max_open_positions}`;
+    }
   }
 
   async function refreshUpdaterModal(triggerCheck = false) {

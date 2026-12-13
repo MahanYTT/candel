@@ -18,6 +18,7 @@ use candel_ai::{
     CopilotRequest, CouncilVerdict, EnvKeyStore, KeyStore, MarketCouncil, ProviderConfig,
     StrategyLab, StrategyLabConfig, StrategyLabReport,
 };
+use candel_auth::{send_mailcow_verification_email, AccountManager, AuthError, PublicUserProfile};
 use candel_backtest::{BacktestConfig, BacktestEngine, BacktestReport};
 use candel_core::{Candle, ChartState, CommandBus, Symbol, Timeframe};
 use candel_feed::{BinanceFeed, FeedEvent, MarketRouter};
@@ -37,6 +38,7 @@ struct AppState {
     router: MarketRouter,
     copilot: ChartCopilot,
     council: MarketCouncil,
+    accounts: AccountManager,
 }
 
 #[derive(Serialize)]
@@ -190,6 +192,7 @@ async fn main() {
         router: MarketRouter::new(),
         copilot: ChartCopilot::new(),
         council: MarketCouncil::new(),
+        accounts: AccountManager::new(data_dir.join("accounts_v1.json")),
     };
 
     let app = Router::new()
@@ -202,6 +205,9 @@ async fn main() {
         .route("/api/v1/backtest/run", post(run_backtest))
         .route("/api/v1/ai/council", post(ai_council))
         .route("/api/v1/ai/strategy-lab", post(ai_strategy_lab))
+        .route("/api/v1/auth/register", post(daemon_auth_register))
+        .route("/api/v1/auth/verify", post(daemon_auth_verify))
+        .route("/api/v1/auth/login", post(daemon_auth_login))
         .route("/mcp", post(mcp_handler))
         .route("/api/v1/ws", get(ws_handler))
         .with_state(state);
@@ -654,4 +660,99 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
     info!("candel-daemon shutting down cleanly");
+}
+
+#[derive(Deserialize)]
+struct DaemonRegisterReq {
+    email: String,
+    #[serde(default)]
+    display_name: String,
+    password: String,
+}
+
+#[derive(Serialize)]
+struct DaemonAuthResp {
+    profile: PublicUserProfile,
+    session_token: Option<String>,
+    mailcow_sent: bool,
+    message: String,
+}
+
+async fn daemon_auth_register(
+    State(state): State<AppState>,
+    Json(req): Json<DaemonRegisterReq>,
+) -> Result<Json<DaemonAuthResp>, (StatusCode, String)> {
+    let (prof, otp) = state
+        .accounts
+        .register_pending(&req.email, &req.display_name, &req.password)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let mc = state.accounts.mailcow_config();
+    let (sent, msg) =
+        match send_mailcow_verification_email(&mc, &prof.email, &prof.display_name, &otp).await {
+            Ok(_) => (
+                true,
+                format!(
+                    "Verification email dispatched via Mailcow ({})",
+                    mc.smtp_host
+                ),
+            ),
+            Err(err) => (false, err.to_string()),
+        };
+    Ok(Json(DaemonAuthResp {
+        profile: prof,
+        session_token: None,
+        mailcow_sent: sent,
+        message: msg,
+    }))
+}
+
+#[derive(Deserialize)]
+struct DaemonVerifyReq {
+    email: String,
+    code: String,
+}
+
+async fn daemon_auth_verify(
+    State(state): State<AppState>,
+    Json(req): Json<DaemonVerifyReq>,
+) -> Result<Json<DaemonAuthResp>, (StatusCode, String)> {
+    let (prof, tok) = state
+        .accounts
+        .verify_email_otp(&req.email, &req.code)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(DaemonAuthResp {
+        profile: prof,
+        session_token: Some(tok),
+        mailcow_sent: true,
+        message: "Account email verified".into(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct DaemonLoginReq {
+    email: String,
+    password: String,
+}
+
+async fn daemon_auth_login(
+    State(state): State<AppState>,
+    Json(req): Json<DaemonLoginReq>,
+) -> Result<Json<DaemonAuthResp>, (StatusCode, String)> {
+    let (prof, tok) = state
+        .accounts
+        .login(&req.email, &req.password)
+        .map_err(|e| {
+            let code = if matches!(e, AuthError::EmailNotVerified) {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::UNAUTHORIZED
+            };
+            (code, e.to_string())
+        })?;
+    Ok(Json(DaemonAuthResp {
+        profile: prof,
+        session_token: Some(tok),
+        mailcow_sent: true,
+        message: "Signed in".into(),
+    }))
 }

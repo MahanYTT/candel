@@ -93,6 +93,14 @@
           <span>Heatmap</span>
         </button>
 
+        <!-- Options Gamma Exposure (GEX Walls + ±1σ Cone + Catalysts) -->
+        <button class="tb-btn" id="gexToggleBtn" title="Toggle Options GEX Walls, ±1σ Expiry Cone & Macro Catalysts">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="1.9" stroke-linecap="round">
+            <path d="M3 12h4l3-7 4 14 3-7h4"/>
+          </svg>
+          <span>GEX</span>
+        </button>
+
         <!-- Create Price Alert -->
         <button class="tb-btn" id="quickAlertBtn" title="Add Price Alert (Alt+A)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -147,11 +155,17 @@
 
         <!-- Version / Auto-Updater Trigger -->
         <button class="tb-btn mono" id="updaterBtn" title="Check for Updates">
-          <span id="versionLabel">v1.4.0</span>
+          <span id="versionLabel">v1.8.0</span>
         </button>
 
-        <!-- AI Provider Settings (BYOK / vLLM / Ollama) -->
-        <button class="tb-btn icon-only" id="aiSettingsBtn" title="AI Provider, Vision & /v1/models Settings">
+        <!-- Account & Mailcow Verification Trigger -->
+        <button class="tb-btn account-pill-btn" id="accountTopBtn" title="Candel Account, Mailcow Verification & Cloud Sync">
+          <span class="account-mini-dot" id="accountTopAvatar">G</span>
+          <span id="accountTopLabel" style="font-size:11px;max-width:76px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Account</span>
+        </button>
+
+        <!-- Full Settings & API Key Vault Center (Ctrl+,) -->
+        <button class="tb-btn icon-only" id="aiSettingsBtn" title="Settings, API Key Vault, Risk Guardrails & Mailcow (Ctrl+,)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -398,6 +412,7 @@
                   <button class="ai-chip" data-ai-prompt="Project 5-wave Elliott impulse structure">Elliott 1-5</button>
                   <button class="ai-chip" data-ai-prompt="Build an ATR-calibrated 2.5R Long Position setup">Long 2.5R Setup</button>
                   <button class="ai-chip" data-ai-prompt="Build an ATR-calibrated 2.4R Short Position setup">Short 2.4R Setup</button>
+                  <button class="ai-chip" id="inlineMtfPrepChip" style="color:#22d3ee;border-color:rgba(34,211,238,0.35);">1D→4H→15m Desk Prep</button>
                   <button class="ai-chip" data-ai-council="true">4-Agent Council Verdict</button>
                   <button class="ai-chip" data-ai-prompt="Clear all AI layers">Clear AI</button>
                 </div>
@@ -903,51 +918,294 @@
     </div>
   </div>
 
-  <!-- 4. BYOK AI Provider, /v1/models Auto-Discovery & Multimodal Vision Modal -->
+  <!-- 4. UNIFIED 6-TAB SETTINGS CENTER: API KEY VAULT, ACCOUNTS, MAILCOW, RISK & PREFS -->
   <div class="modal-backdrop" id="aiSettingsModal">
-    <div class="glass-dialog" style="width:490px;">
-      <div class="dialog-header">
-        <span class="dialog-title">AI Copilot, Vision & Endpoint Settings</span>
+    <div class="glass-dialog settings-dialog">
+      <div class="dialog-header" style="padding:11px 16px;">
+        <div style="display:flex;align-items:center;gap:9px;">
+          <span class="dialog-title">Candel Settings, Accounts &amp; API Key Vault</span>
+          <span class="wasm-badge" id="settingsVaultCountBadge">0 Keys Active</span>
+        </div>
         <button class="tb-btn icon-only" data-close-modal="aiSettingsModal">✕</button>
       </div>
-      <div class="dialog-body">
-        <div style="font-size:12px;color:var(--text-secondary);">
-          Run Candel's built-in Rust Quant Engine offline with zero API cost, or connect any cloud BYOK key or local OpenAI-compatible server (vLLM, llama.cpp, Ollama, local proxies).
-        </div>
 
-        <label style="font-size:11.5px;color:var(--text-tertiary);">AI Provider</label>
-        <select id="aiProviderSelect" class="text-input" style="height:32px;">
-          <option value="offline">Built-In Rust Quant Engine (Offline / Instant)</option>
-          <option value="openai_compat">OpenAI-Compatible (vLLM / llama.cpp / Local Proxy — :8000/v1)</option>
-          <option value="ollama">Ollama (Local Daemon — :11434)</option>
-          <option value="openai">OpenAI (GPT-4o / o3-mini)</option>
-          <option value="anthropic">Anthropic (Claude Sonnet)</option>
-          <option value="gemini">Google Gemini</option>
-          <option value="openrouter">OpenRouter</option>
-        </select>
+      <div class="settings-shell">
+        <!-- LEFT NAVIGATION RAIL -->
+        <nav class="settings-nav">
+          <div class="settings-user-card" id="settingsNavAccountCard">
+            <span class="settings-avatar" id="settingsNavAvatar">G</span>
+            <div style="min-width:0;flex:1;">
+              <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="settingsNavName">Local Guest Desk</div>
+              <div style="font-size:10.5px;color:var(--text-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="settingsNavStatus">Click to sign in / verify</div>
+            </div>
+          </div>
 
-        <label style="font-size:11.5px;color:var(--text-tertiary);">Base URL (e.g. http://127.0.0.1:8000/v1 or http://127.0.0.1:11434)</label>
-        <input type="text" id="aiBaseUrlInput" class="text-input mono" placeholder="Leave blank for provider default (or http://127.0.0.1:8000/v1)" />
+          <button class="settings-nav-btn is-active" data-stab="api-keys">
+            <span>🔑 API Key Vault</span>
+            <span style="font-size:10.5px;opacity:0.75;" class="mono" id="navKeysBadge">10</span>
+          </button>
+          <button class="settings-nav-btn" data-stab="account">
+            <span>👤 Account &amp; Sync</span>
+            <span style="font-size:10px;opacity:0.8;" id="navAcctBadge">OTP</span>
+          </button>
+          <button class="settings-nav-btn" data-stab="mailcow">
+            <span>✉️ Mailcow &amp; SMTP</span>
+            <span style="font-size:10px;opacity:0.8;" id="navMailcowBadge">SMTP</span>
+          </button>
+          <button class="settings-nav-btn" data-stab="risk">
+            <span>🛡️ Risk Guardrails</span>
+            <span style="font-size:10px;opacity:0.8;" id="navRiskBadge">ON</span>
+          </button>
+          <button class="settings-nav-btn" data-stab="appearance">
+            <span>🎨 Chart &amp; Hotkeys</span>
+          </button>
+          <button class="settings-nav-btn" data-stab="about">
+            <span>⚡ Updates &amp; System</span>
+          </button>
+        </nav>
 
-        <label style="font-size:11.5px;color:var(--text-tertiary);">API Key (optional for local vLLM / Ollama; stored locally)</label>
-        <input type="password" id="aiKeyInput" class="text-input mono" placeholder="sk-... / AIza... (leave empty if unchanged or local)" />
+        <!-- RIGHT TAB CONTENT AREA -->
+        <div class="settings-content">
+          <!-- TAB 1: PRO MULTI-SERVICE API KEY VAULT -->
+          <div class="settings-tab-pane is-active" id="stab-api-keys">
+            <div>
+              <div class="settings-sec-title">API Key Vault — AI Providers &amp; Live Brokers</div>
+              <div class="settings-sec-sub">
+                All credentials stay strictly on your machine inside an atomic <code>0600</code> local vault (<code>vault_v1.json</code>). Every card validates key prefixes immediately and lets you test live latency &amp; model/account access in one click.
+              </div>
+            </div>
 
-        <label style="font-size:11.5px;color:var(--text-tertiary);">Model Name (type or auto-discover from /v1/models)</label>
-        <div class="input-row">
-          <input type="text" id="aiModelInput" list="discoveredModelsList" class="text-input mono" placeholder="Leave blank for provider default" />
-          <button class="tb-btn" id="discoverModelsBtn" style="height:30px;background:var(--fill);">Detect Models</button>
-        </div>
-        <datalist id="discoveredModelsList"></datalist>
-        <div id="discoverModelsStatus" style="font-size:11px;color:var(--text-tertiary);display:none;"></div>
+            <div class="vault-banner">
+              <div style="display:flex;flex-direction:column;gap:3px;flex:1;">
+                <span style="font-size:11px;font-weight:600;color:var(--text-tertiary);text-transform:uppercase;letter-spacing:0.04em;">Active Chart AI Engine (Ctrl+J Copilot &amp; 4-Agent Council)</span>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <select id="aiProviderSelect" class="text-input" style="height:30px;max-width:340px;">
+                    <option value="offline">Built-In Rust Quant Engine (Offline / Zero API Key)</option>
+                    <option value="openai">OpenAI (GPT-4o / o3-mini)</option>
+                    <option value="anthropic">Anthropic (Claude Sonnet / Opus)</option>
+                    <option value="gemini">Google Gemini (2.5 Pro / Flash)</option>
+                    <option value="openrouter">OpenRouter (300+ Models)</option>
+                    <option value="openai_compat">OpenAI-Compatible (vLLM / llama.cpp / :8000/v1)</option>
+                    <option value="ollama">Ollama Local Daemon (:11434)</option>
+                  </select>
+                  <button class="tb-btn is-expressive" id="saveActiveEngineBtn" style="height:30px;">Apply Engine</button>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span style="font-size:11.5px;color:var(--text-secondary);">Live Canvas PNG Vision</span>
+                <button class="ma-switch is-on" id="aiVisionSwitch"><span class="ma-switch-thumb"></span></button>
+              </div>
+            </div>
 
-        <div class="layer-toggle-row" style="padding-top:4px;">
-          <span>Multimodal Live Chart Vision (Send PNG snapshot on Ctrl+J)</span>
-          <button class="ma-switch is-on" id="aiVisionSwitch"><span class="ma-switch-thumb"></span></button>
-        </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div class="seg-control compact" id="vaultCategoryTabs" style="width:360px;">
+                <button class="seg-btn is-active expressive" data-vcat="ALL">All Services (10)</button>
+                <button class="seg-btn" data-vcat="ai_provider">AI Models (6)</button>
+                <button class="seg-btn" data-vcat="broker_exchange">Live Brokers (4)</button>
+              </div>
+              <span style="font-size:11px;color:var(--text-tertiary);">Masked after save · Never transmitted to candel.app</span>
+            </div>
 
-        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
-          <button class="tb-btn" data-close-modal="aiSettingsModal">Cancel</button>
-          <button class="tb-btn is-expressive" id="saveAiSettingsBtn" style="height:32px;padding:0 14px;">Save Settings</button>
+            <datalist id="discoveredModelsList"></datalist>
+            <div class="vault-grid" id="vaultCardsContainer"></div>
+          </div>
+
+          <!-- TAB 2: CANDEL ACCOUNT & MAILCOW 6-DIGIT VERIFICATION -->
+          <div class="settings-tab-pane" id="stab-account">
+            <div>
+              <div class="settings-sec-title">Candel Account &amp; Workspace Sync</div>
+              <div class="settings-sec-sub">
+                Create a verified Candel account using 6-digit Mailcow email verification, or run completely offline. Self-hosters can point Sync URL to their own <code>candel-daemon</code> + Mailcow stack.
+              </div>
+            </div>
+            <div id="accountViewContainer"></div>
+          </div>
+
+          <!-- TAB 3: MAILCOW SMTP & REST API CONFIGURATION -->
+          <div class="settings-tab-pane" id="stab-mailcow">
+            <div>
+              <div class="settings-sec-title">Mailcow Mailserver Integration (SMTPS / STARTTLS + API)</div>
+              <div class="settings-sec-sub">
+                Connect your Mailcow Postfix submission endpoint (<code>465</code> implicit TLS or <code>587</code> STARTTLS) so Candel dispatches branded 6-digit account verification OTP emails directly from your domain.
+              </div>
+            </div>
+
+            <div class="vault-card">
+              <div class="layer-toggle-row">
+                <span style="font-weight:600;">Enable Live Mailcow Verification Email Delivery</span>
+                <button class="ma-switch" id="mcEnabledSwitch"><span class="ma-switch-thumb"></span></button>
+              </div>
+
+              <div class="settings-grid-2">
+                <div class="field-group">
+                  <label class="field-lbl">Mailcow Hostname (e.g. mail.candel.app)</label>
+                  <input type="text" id="mcHostInput" class="text-input mono" placeholder="mail.yourdomain.com" />
+                </div>
+                <div style="display:grid;grid-template-columns:96px 1fr;gap:8px;">
+                  <div class="field-group">
+                    <label class="field-lbl">SMTP Port</label>
+                    <input type="number" id="mcPortInput" class="text-input mono" value="465" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-lbl">Encryption Mode</label>
+                    <select id="mcTlsSelect" class="text-input">
+                      <option value="implicit_tls">Implicit TLS (:465 SMTPS)</option>
+                      <option value="start_tls">STARTTLS (:587 Submission)</option>
+                      <option value="plain">Plain Relay (Local/LAN Test)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-grid-2">
+                <div class="field-group">
+                  <label class="field-lbl">Sender Name</label>
+                  <input type="text" id="mcFromNameInput" class="text-input" value="Candel Security" />
+                </div>
+                <div class="field-group">
+                  <label class="field-lbl">From Email Address (Mailcow Mailbox / Alias)</label>
+                  <input type="email" id="mcFromEmailInput" class="text-input mono" placeholder="noreply@yourdomain.com" />
+                </div>
+              </div>
+
+              <div class="settings-grid-2">
+                <div class="field-group">
+                  <label class="field-lbl">Mailcow Mailbox Username</label>
+                  <input type="text" id="mcUserInput" class="text-input mono" placeholder="noreply@yourdomain.com" />
+                </div>
+                <div class="field-group">
+                  <label class="field-lbl">Mailcow Mailbox / App Password</label>
+                  <input type="password" id="mcPassInput" class="text-input mono" placeholder="Leave blank to keep saved password" />
+                </div>
+              </div>
+
+              <div class="settings-grid-2">
+                <div class="field-group">
+                  <label class="field-lbl">Mailcow Web URL (Optional for REST Health Check)</label>
+                  <input type="text" id="mcApiUrlInput" class="text-input mono" placeholder="https://mail.yourdomain.com" />
+                </div>
+                <div class="field-group">
+                  <label class="field-lbl">Mailcow Read-Only X-API-Key (Optional)</label>
+                  <input type="password" id="mcApiKeyInput" class="text-input mono" placeholder="Leave blank to keep saved X-API-Key" />
+                </div>
+              </div>
+
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:6px;flex:1;">
+                  <input type="email" id="mcTestRecipientInput" class="text-input mono" style="max-width:230px;" placeholder="Test recipient email (optional)" />
+                  <button class="tb-btn" id="mcTestBtn" style="height:30px;background:var(--fill);">Test Handshake &amp; Send OTP</button>
+                </div>
+                <button class="tb-btn is-expressive" id="mcSaveBtn" style="height:30px;padding:0 14px;">Save Mailcow Config</button>
+              </div>
+              <div id="mcStatusReadout" class="mono" style="font-size:11px;color:var(--text-secondary);display:none;padding:8px 10px;border-radius:8px;background:var(--fill);"></div>
+            </div>
+          </div>
+
+          <!-- TAB 4: HARD-CODED RUST RISK ENGINE GUARDRAILS (PHASE 3 v1.6) -->
+          <div class="settings-tab-pane" id="stab-risk">
+            <div>
+              <div class="settings-sec-title">Unbypassable Rust Prop-Desk Risk Guardrails</div>
+              <div class="settings-sec-sub">
+                Enforced deterministically inside Rust before any Paper, DOM, or Live Broker order executes — preventing oversize risk, missing stop-losses, or daily drawdown tilt.
+              </div>
+            </div>
+
+            <div class="vault-banner">
+              <div>
+                <div style="font-size:12px;font-weight:600;" id="riskStatusBannerTitle">Risk Gatekeeper: ARMED</div>
+                <div style="font-size:11px;color:var(--text-secondary);" class="mono" id="riskStatusBannerSub">Daily Drawdown: 0.00% / 4.00% limit</div>
+              </div>
+              <button class="ma-switch is-on" id="riskEnabledSwitch"><span class="ma-switch-thumb"></span></button>
+            </div>
+
+            <div class="vault-card">
+              <div class="layer-toggle-row">
+                <span>Require Stop-Loss on Every Order (Reject unbracketed orders)</span>
+                <button class="ma-switch" id="riskReqSlSwitch"><span class="ma-switch-thumb"></span></button>
+              </div>
+
+              <div class="settings-grid-2">
+                <div class="field-group">
+                  <label class="field-lbl">Max Risk Per Trade (% of Account Equity)</label>
+                  <input type="number" step="0.1" id="riskMaxPerTradeInput" class="text-input mono" value="2.5" />
+                </div>
+                <div class="field-group">
+                  <label class="field-lbl">Daily Max Drawdown Circuit Breaker (%)</label>
+                  <input type="number" step="0.25" id="riskMaxDailyDdInput" class="text-input mono" value="4.0" />
+                </div>
+              </div>
+
+              <div class="settings-grid-2">
+                <div class="field-group">
+                  <label class="field-lbl">Max Concurrent Open Positions</label>
+                  <input type="number" step="1" id="riskMaxPosInput" class="text-input mono" value="8" />
+                </div>
+                <div class="field-group">
+                  <label class="field-lbl">Max Portfolio Notional Leverage (×)</label>
+                  <input type="number" step="0.5" id="riskMaxLevInput" class="text-input mono" value="3.0" />
+                </div>
+              </div>
+
+              <div style="display:flex;justify-content:flex-end;margin-top:4px;">
+                <button class="tb-btn is-expressive" id="saveRiskConfigBtn" style="height:31px;padding:0 16px;">Save Risk Guardrails</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 5: CHART, APPEARANCE & KEYBOARD SHORTCUTS -->
+          <div class="settings-tab-pane" id="stab-appearance">
+            <div>
+              <div class="settings-sec-title">Chart Appearance, Overlays &amp; Shortcuts</div>
+              <div class="settings-sec-sub">Customize your MA Music dark/light shell, default institutional layers, and TradingView keyboard workflow.</div>
+            </div>
+
+            <div class="vault-card">
+              <div class="layer-toggle-row">
+                <span>Interface Theme (OLED Pitch-Black Dark / Crisp Daylight)</span>
+                <button class="tb-btn" id="settingsThemeToggleBtn" style="height:28px;background:var(--fill);">Switch Theme</button>
+              </div>
+              <div class="layer-toggle-row">
+                <span>Magnet Mode (Snap drawing anchors to Candle OHLC)</span>
+                <button class="ma-switch" id="settingsMagnetSwitch"><span class="ma-switch-thumb"></span></button>
+              </div>
+              <div class="layer-toggle-row">
+                <span>Options GEX Walls, ±1σ Expected Move Cone &amp; Catalysts</span>
+                <button class="ma-switch" id="settingsGexSwitch"><span class="ma-switch-thumb"></span></button>
+              </div>
+            </div>
+
+            <div class="vault-card">
+              <div style="font-size:12px;font-weight:600;margin-bottom:2px;">Keyboard Shortcuts</div>
+              <div class="settings-grid-2 mono" style="font-size:11px;color:var(--text-secondary);">
+                <div><b>Ctrl + K</b> — Symbol Search</div>
+                <div><b>Ctrl + J</b> — Inline Vision AI Copilot</div>
+                <div><b>Ctrl + ,</b> — Settings &amp; API Key Vault</div>
+                <div><b>/</b> — Indicators &amp; .wasm Catalog</div>
+                <div><b>Alt + T / H / F</b> — Trend / H-Line / Fib</div>
+                <div><b>Alt + A / R</b> — Quick Alert / Reset View</div>
+                <div><b>Ctrl + Z / Y</b> — Atomic CommandBus Undo/Redo</div>
+                <div><b>Shift + Drag</b> — Price &amp; Bar Measure Ruler</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 6: SOFTWARE UPDATES & SYSTEM -->
+          <div class="settings-tab-pane" id="stab-about">
+            <div>
+              <div class="settings-sec-title">Candel Native Shell &amp; Self-Updater</div>
+              <div class="settings-sec-sub">Pure-Rust frameless native desktop application verified against GitHub Releases <code>SHA256SUMS.txt</code>.</div>
+            </div>
+            <div class="vault-card" id="settingsAboutUpdaterBox">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <div>
+                  <div style="font-size:13.5px;font-weight:700;">Candel Desktop <span class="mono" style="color:var(--accent-pill);" id="aboutVersionText">v1.8.0</span></div>
+                  <div style="font-size:11.5px;color:var(--text-secondary);">GNU AGPL-3.0-or-later · Copyright (C) 2026 MahanYTT</div>
+                </div>
+                <button class="tb-btn is-expressive" id="aboutCheckUpdatesBtn" style="height:30px;">Check for Updates</button>
+              </div>
+              <div id="aboutUpdateStatus" style="font-size:12px;color:var(--text-secondary);"></div>
+            </div>
+          </div>
         </div>
       </div>
     </div>

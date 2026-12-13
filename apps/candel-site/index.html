@@ -65,7 +65,7 @@
       <div class="wrap">
         <h1>Your charts, AI and backtests in one terminal.</h1>
         <p class="hero-sub">
-          Candel v1.4 — Native ~5 MB Rust desk for Stocks, ETFs &amp; Crypto with L2 DOM Ladder, Bid×Ask Footprints, CME TPO, Liquidity Heatmaps, Pine Script v5 Transpiler, .wasm Plugin SDK, and Vision AI.
+          Candel v1.8 — Native ~5 MB Rust desk for Stocks, ETFs &amp; Crypto with L2 DOM, Footprints, Options GEX &amp; ±1σ Cone, Pre-Trade Rust Risk Guardrails, Mailcow-Verified Accounts, and a 0600 Multi-Service API Key Vault.
         </p>
         <div class="hero-actions">
           <a class="btn btn-dark" id="hero-dl-btn" data-smart-dl href="https://github.com/MahanYTT/candel/releases/latest/download/Candel-Setup-windows-x86_64.exe">Download for Windows</a>
@@ -352,7 +352,7 @@ cargo run --release -p candel-desktop</code></pre>
             </button>
             <div class="faq-body">
               <div class="faq-inner">
-                <p>No. Keys are stored locally via environment variables or a 0600 local keystore and sent only to the provider you select.</p>
+                <p>No. All AI and Broker credentials live strictly on your machine inside Candel's atomic 0600 API Key Vault (with instant prefix checks &amp; 1-click latency tests), and optional accounts support self-hosted Mailcow SMTP verification.</p>
               </div>
             </div>
           </div>
