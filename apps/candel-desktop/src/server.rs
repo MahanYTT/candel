@@ -1,0 +1,2352 @@
+// Candel (https://candel.app) — Copyright (C) 2026 MahanYTT
+// Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
+
+use crate::updater::{self, ReleaseUpdate, UpdateState};
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        State,
+    },
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use candel_ai::{
+    build_market_context, deterministic_structure_plan, AiProvider, ChartCopilot, CopilotPlan,
+    CopilotRequest, CouncilVerdict, EnvKeyStore, KeyStore, LocalFileKeyStore, MarketBias,
+    MarketContext, MarketCouncil, MarketScanner, ProviderConfig, ScanRule, ScannerHit, StrategyLab,
+    StrategyLabConfig, StrategyLabReport,
+};
+use candel_backtest::{
+    BacktestConfig, BacktestEngine, BacktestReport, BarReplaySession, PositionSide, ReplaySnapshot,
+};
+use candel_compute::{
+    to_heikin_ashi, to_line_break, to_renko, Adx, Atr, BollingerBands, Ema, Macd, Obv, Rsi, Sma,
+    Stochastic, Supertrend, Vwap, Wma,
+};
+use candel_core::{
+    generate_synthetic_candles, Actor, AnchorPoint, Candle, ChartCommand, ChartState, ChartType,
+    CommandBus, CommandEnvelope, DrawingObject, DrawingStyle, DrawingTool, Price, Symbol,
+    Timeframe,
+};
+use candel_feed::{
+    builtin_watchlist, classify_symbol, parse_user_symbol, AssetClass, BinanceFeed, FeedEvent,
+    MarketRouter,
+};
+use candel_script::{SandboxLimits, ScriptEngine, ScriptOutput, DEFAULT_EMA_CROSS_SCRIPT};
+use candel_store::LocalCandleStore;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+const INDEX_HTML: &str = include_str!("../ui/index.html");
+const STYLES_CSS: &str = include_str!("../ui/styles.css");
+const APP_JS: &str = include_str!("../ui/app.js");
+const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+const FONT_INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+const FONT_INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+const FONT_JETBRAINS_MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchlistItemDto {
+    pub exchange: String,
+    pub ticker: String,
+    pub symbol_key: String,
+    pub name: String,
+    pub asset_class: String,
+    pub price: f64,
+    pub change: f64,
+    pub change_pct: f64,
+    pub high: f64,
+    pub low: f64,
+    pub volume: f64,
+    pub sparkline: Vec<f64>,
+    pub is_live: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PriceAlertDto {
+    pub id: Uuid,
+    pub symbol_key: String,
+    pub condition: String,
+    pub target_price: f64,
+    pub note: String,
+    pub triggered: bool,
+    pub triggered_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SavedAiSettings {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    pub has_saved_key: bool,
+}
+
+pub struct WorkspaceInner {
+    pub bus: CommandBus,
+    pub candle_cache: HashMap<(String, String), (Vec<Candle>, String, bool)>,
+    pub watchlist: Vec<WatchlistItemDto>,
+    pub alerts: Vec<PriceAlertDto>,
+    pub replay: Option<BarReplaySession>,
+    pub update_state: UpdateState,
+    pub ai_provider: Option<String>,
+    pub ai_model: Option<String>,
+    pub ai_base_url: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct DesktopServerState {
+    pub inner: Arc<Mutex<WorkspaceInner>>,
+    pub store: Arc<LocalCandleStore>,
+    pub keystore: Arc<LocalFileKeyStore>,
+    pub router: MarketRouter,
+    pub copilot: ChartCopilot,
+    pub council: MarketCouncil,
+    pub ws_tx: broadcast::Sender<String>,
+    pub stream_switch_tx: tokio::sync::watch::Sender<String>,
+    pub data_dir: PathBuf,
+}
+
+pub fn app_data_dir() -> PathBuf {
+    if let Ok(custom) = std::env::var("CANDEL_DATA_DIR") {
+        if !custom.trim().is_empty() {
+            return PathBuf::from(custom);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = std::env::var("LOCALAPPDATA") {
+            return PathBuf::from(appdata).join("Candel");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("Candel");
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("candel");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("candel");
+    }
+    std::env::temp_dir().join("candel_data")
+}
+
+pub async fn start_loopback_server() -> Result<SocketAddr, String> {
+    let data_dir = app_data_dir();
+    let _ = std::fs::create_dir_all(&data_dir);
+    let store = Arc::new(
+        LocalCandleStore::new(data_dir.join("candles"))
+            .or_else(|_| LocalCandleStore::new(std::env::temp_dir().join("candel_candles")))
+            .map_err(|e| e.to_string())?,
+    );
+    let keystore = Arc::new(LocalFileKeyStore::new(data_dir.join("keys.json")));
+
+    let initial_chart = ChartState {
+        symbol: Symbol::new("NASDAQ", "NVDA"),
+        timeframe: Timeframe::Minutes(15),
+        chart_type: ChartType::Candles,
+        ..Default::default()
+    };
+
+    let initial_watchlist: Vec<WatchlistItemDto> = builtin_watchlist()
+        .into_iter()
+        .map(|item| {
+            let key = format!("{}:{}", item.symbol.exchange, item.symbol.ticker);
+            WatchlistItemDto {
+                exchange: item.symbol.exchange,
+                ticker: item.symbol.ticker,
+                symbol_key: key,
+                name: item.name.to_string(),
+                asset_class: item.asset_class.badge().to_string(),
+                price: item.seed_price,
+                change: 0.0,
+                change_pct: 0.0,
+                high: item.seed_price * 1.012,
+                low: item.seed_price * 0.988,
+                volume: 0.0,
+                sparkline: Vec::new(),
+                is_live: false,
+            }
+        })
+        .collect();
+
+    let ai_cfg_path = data_dir.join("ai_config.json");
+    let saved_cfg: SavedAiSettings = std::fs::read_to_string(&ai_cfg_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    let (ws_tx, _) = broadcast::channel::<String>(512);
+    let (stream_switch_tx, mut stream_switch_rx) =
+        tokio::sync::watch::channel::<String>("BTCUSDT".to_string());
+
+    let state = DesktopServerState {
+        inner: Arc::new(Mutex::new(WorkspaceInner {
+            bus: CommandBus::new(initial_chart),
+            candle_cache: HashMap::new(),
+            watchlist: initial_watchlist,
+            alerts: Vec::new(),
+            replay: None,
+            update_state: UpdateState::Idle,
+            ai_provider: saved_cfg.provider,
+            ai_model: saved_cfg.model,
+            ai_base_url: saved_cfg.base_url,
+        })),
+        store,
+        keystore,
+        router: MarketRouter::new(),
+        copilot: ChartCopilot::new(),
+        council: MarketCouncil::new(),
+        ws_tx: ws_tx.clone(),
+        stream_switch_tx,
+        data_dir,
+    };
+
+    // Background Task 1: Warm watchlist quotes across Stocks, ETFs & Crypto
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            refresh_watchlist_quotes(&st).await;
+            let mut interval = tokio::time::interval(Duration::from_secs(35));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                refresh_watchlist_quotes(&st).await;
+            }
+        });
+    }
+
+    // Background Task 2: Live Binance trade stream with dynamic symbol switching
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                let ticker = stream_switch_rx.borrow_and_update().clone();
+                let (feed_tx, mut feed_rx) = broadcast::channel::<FeedEvent>(256);
+                let ticker_for_task = ticker.clone();
+                let stream_handle = tokio::spawn(async move {
+                    BinanceFeed::stream_trades(ticker_for_task, feed_tx).await;
+                });
+
+                loop {
+                    tokio::select! {
+                        changed = stream_switch_rx.changed() => {
+                            stream_handle.abort();
+                            if changed.is_err() {
+                                return;
+                            }
+                            break;
+                        }
+                        ev = feed_rx.recv() => {
+                            match ev {
+                                Ok(FeedEvent::Tick { symbol, tick }) => {
+                                    let price = tick.price.to_f64();
+                                    let qty = tick.quantity.to_f64();
+                                    check_alerts_and_update_quote(&st, &symbol.ticker, price);
+                                    let payload = serde_json::json!({
+                                        "event": "tick",
+                                        "exchange": symbol.exchange,
+                                        "ticker": symbol.ticker,
+                                        "price": price,
+                                        "quantity": qty,
+                                        "timestamp_ns": tick.timestamp_ns,
+                                    });
+                                    let _ = st.ws_tx.send(payload.to_string());
+                                }
+                                Ok(FeedEvent::Candle { .. }) | Ok(FeedEvent::Status { .. }) => {}
+                                Err(_) => {
+                                    tokio::time::sleep(Duration::from_secs(3)).await;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Background Task 3: Silent startup update check after 3 seconds
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let current = env!("CARGO_PKG_VERSION");
+            if let Ok(Some(rel)) = updater::check_for_updates(current).await {
+                if let Ok(mut guard) = st.inner.lock() {
+                    guard.update_state = UpdateState::Available(rel.clone());
+                }
+                let msg = serde_json::json!({
+                    "event": "update_available",
+                    "version": rel.version,
+                    "asset_name": rel.asset_name,
+                    "asset_size_bytes": rel.asset_size_bytes,
+                    "html_url": rel.html_url,
+                });
+                let _ = st.ws_tx.send(msg.to_string());
+            }
+        });
+    }
+
+    let app = Router::new()
+        .route("/", get(serve_index))
+        .route("/styles.css", get(serve_css))
+        .route("/app.js", get(serve_js))
+        .route("/icon.png", get(serve_icon))
+        .route("/fonts/Inter-Regular.ttf", get(serve_font_inter_regular))
+        .route("/fonts/Inter-SemiBold.ttf", get(serve_font_inter_semibold))
+        .route("/fonts/JetBrainsMono-Medium.ttf", get(serve_font_mono))
+        .route("/api/bootstrap", get(api_bootstrap))
+        .route("/api/watchlist", get(api_watchlist))
+        .route("/api/watchlist/add", post(api_watchlist_add))
+        .route("/api/chart-data", post(api_chart_data))
+        .route("/api/command", post(api_dispatch_command))
+        .route("/api/commands/batch", post(api_dispatch_batch))
+        .route("/api/undo", post(api_undo))
+        .route("/api/redo", post(api_redo))
+        .route("/api/alerts", get(api_list_alerts).post(api_create_alert))
+        .route("/api/alerts/delete", post(api_delete_alert))
+        .route(
+            "/api/ai/settings",
+            get(api_get_ai_settings).post(api_save_ai_settings),
+        )
+        .route("/api/ai/copilot", post(api_ai_copilot))
+        .route("/api/ai/council", post(api_ai_council))
+        .route("/api/ai/strategy-lab", post(api_ai_strategy_lab))
+        .route("/api/ai/scanner", post(api_ai_scanner))
+        .route("/api/script/backtest", post(api_script_backtest))
+        .route("/api/replay/start", post(api_replay_start))
+        .route("/api/replay/step", post(api_replay_step))
+        .route("/api/replay/order", post(api_replay_order))
+        .route("/api/replay/stop", post(api_replay_stop))
+        .route("/api/updater/status", get(api_updater_status))
+        .route("/api/updater/check", post(api_updater_check))
+        .route("/api/updater/install", post(api_updater_install))
+        .route("/api/open-url", post(api_open_url))
+        .route("/api/ws", get(api_ws))
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .map_err(|e| format!("failed to bind local desktop engine: {e}"))?;
+    let addr = listener.local_addr().map_err(|e| e.to_string())?;
+
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    Ok(addr)
+}
+
+async fn serve_index() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        INDEX_HTML,
+    )
+        .into_response()
+}
+
+async fn serve_css() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        STYLES_CSS,
+    )
+        .into_response()
+}
+
+async fn serve_js() -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        APP_JS,
+    )
+        .into_response()
+}
+
+async fn serve_icon() -> Response {
+    ([(header::CONTENT_TYPE, "image/png")], ICON_PNG).into_response()
+}
+
+async fn serve_font_inter_regular() -> Response {
+    ([(header::CONTENT_TYPE, "font/ttf")], FONT_INTER_REGULAR).into_response()
+}
+
+async fn serve_font_inter_semibold() -> Response {
+    ([(header::CONTENT_TYPE, "font/ttf")], FONT_INTER_SEMIBOLD).into_response()
+}
+
+async fn serve_font_mono() -> Response {
+    ([(header::CONTENT_TYPE, "font/ttf")], FONT_JETBRAINS_MONO).into_response()
+}
+
+#[derive(Serialize)]
+struct ProviderDto {
+    id: &'static str,
+    name: &'static str,
+    default_model: &'static str,
+    requires_api_key: bool,
+    configured: bool,
+}
+
+#[derive(Serialize)]
+struct BootstrapResponse {
+    version: &'static str,
+    os: &'static str,
+    chart_state: ChartState,
+    watchlist: Vec<WatchlistItemDto>,
+    alerts: Vec<PriceAlertDto>,
+    default_script: &'static str,
+    providers: Vec<ProviderDto>,
+    ai_settings: SavedAiSettings,
+    updater: UpdaterStatusDto,
+}
+
+async fn api_bootstrap(State(state): State<DesktopServerState>) -> Json<BootstrapResponse> {
+    let providers = build_provider_dtos(&state);
+    let guard = state.inner.lock().expect("workspace mutex");
+    let active_provider = guard
+        .ai_provider
+        .as_deref()
+        .and_then(parse_provider_id)
+        .map(|p| {
+            state.keystore.get_key(p).is_some()
+                || EnvKeyStore.get_key(p).is_some()
+                || !p.requires_api_key()
+        })
+        .unwrap_or(false);
+
+    Json(BootstrapResponse {
+        version: env!("CARGO_PKG_VERSION"),
+        os: std::env::consts::OS,
+        chart_state: guard.bus.state().clone(),
+        watchlist: guard.watchlist.clone(),
+        alerts: guard.alerts.clone(),
+        default_script: DEFAULT_EMA_CROSS_SCRIPT,
+        providers,
+        ai_settings: SavedAiSettings {
+            provider: guard.ai_provider.clone(),
+            model: guard.ai_model.clone(),
+            base_url: guard.ai_base_url.clone(),
+            has_saved_key: active_provider,
+        },
+        updater: updater_state_to_dto(&guard.update_state),
+    })
+}
+
+async fn api_watchlist(State(state): State<DesktopServerState>) -> Json<Vec<WatchlistItemDto>> {
+    let guard = state.inner.lock().expect("workspace mutex");
+    Json(guard.watchlist.clone())
+}
+
+#[derive(Deserialize)]
+struct AddWatchlistReq {
+    query: String,
+}
+
+async fn api_watchlist_add(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<AddWatchlistReq>,
+) -> Result<Json<WatchlistItemDto>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.query)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "empty symbol".to_string()))?;
+    let class = classify_symbol(&sym);
+    let key = format!("{}:{}", sym.exchange, sym.ticker);
+
+    if let Some(existing) = state
+        .inner
+        .lock()
+        .expect("mutex")
+        .watchlist
+        .iter()
+        .find(|w| w.symbol_key == key)
+        .cloned()
+    {
+        return Ok(Json(existing));
+    }
+
+    let (candles, _, is_live) = load_series(&state, &sym, Timeframe::Minutes(15), 96, false).await;
+    let dto = build_quote_from_candles(&sym, &sym.ticker, class, &candles, is_live);
+
+    {
+        let mut guard = state.inner.lock().expect("mutex");
+        if !guard.watchlist.iter().any(|w| w.symbol_key == key) {
+            guard.watchlist.insert(0, dto.clone());
+        }
+    }
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct IndicatorRequest {
+    pub id: String,
+    pub kind: String,
+    #[serde(default = "default_period_20")]
+    pub period: usize,
+    #[serde(default = "default_fast_12")]
+    pub fast: usize,
+    #[serde(default = "default_slow_26")]
+    pub slow: usize,
+    #[serde(default = "default_sig_9")]
+    pub signal: usize,
+    #[serde(default = "default_mult_2")]
+    pub mult: f64,
+    #[serde(default)]
+    pub daily_session: bool,
+}
+
+fn default_period_20() -> usize {
+    20
+}
+fn default_fast_12() -> usize {
+    12
+}
+fn default_slow_26() -> usize {
+    26
+}
+fn default_sig_9() -> usize {
+    9
+}
+fn default_mult_2() -> f64 {
+    2.0
+}
+
+#[derive(Deserialize)]
+pub struct ChartDataRequest {
+    pub symbol: String,
+    pub tf: String,
+    #[serde(default = "default_bar_limit")]
+    pub limit: usize,
+    #[serde(default)]
+    pub chart_type: Option<String>,
+    #[serde(default)]
+    pub compare_symbol: Option<String>,
+    #[serde(default)]
+    pub indicators: Vec<IndicatorRequest>,
+    #[serde(default)]
+    pub force_refresh: bool,
+}
+
+fn default_bar_limit() -> usize {
+    360
+}
+
+#[derive(Serialize)]
+pub struct BarDto {
+    pub t_ms: i64,
+    pub t_ns: i64,
+    pub o: f64,
+    pub h: f64,
+    pub l: f64,
+    pub c: f64,
+    pub v: f64,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ComputedIndicatorSeries {
+    Line {
+        values: Vec<Option<f64>>,
+    },
+    Bands {
+        upper: Vec<Option<f64>>,
+        middle: Vec<Option<f64>>,
+        lower: Vec<Option<f64>>,
+    },
+    Vwap {
+        vwap: Vec<Option<f64>>,
+        upper_1: Vec<Option<f64>>,
+        lower_1: Vec<Option<f64>>,
+    },
+    Supertrend {
+        values: Vec<Option<f64>>,
+        bullish: Vec<Option<bool>>,
+    },
+    Macd {
+        macd: Vec<Option<f64>>,
+        signal: Vec<Option<f64>>,
+        histogram: Vec<Option<f64>>,
+    },
+    Stoch {
+        k: Vec<Option<f64>>,
+        d: Vec<Option<f64>>,
+    },
+    Adx {
+        adx: Vec<Option<f64>>,
+        plus_di: Vec<Option<f64>>,
+        minus_di: Vec<Option<f64>>,
+    },
+}
+
+#[derive(Serialize)]
+pub struct KeyStatsDto {
+    pub last_price: f64,
+    pub prev_close: f64,
+    pub change: f64,
+    pub change_pct: f64,
+    pub session_high: f64,
+    pub session_low: f64,
+    pub window_high: f64,
+    pub window_low: f64,
+    pub volume_sum: f64,
+    pub atr14: Option<f64>,
+    pub rsi14: Option<f64>,
+    pub adx14: Option<f64>,
+    pub vwap_daily: Option<f64>,
+    pub regime: String,
+}
+
+#[derive(Serialize)]
+pub struct CompareOverlayDto {
+    pub symbol_key: String,
+    pub ticker: String,
+    pub values: Vec<Option<f64>>,
+}
+
+#[derive(Serialize)]
+pub struct ChartDataResponse {
+    pub exchange: String,
+    pub ticker: String,
+    pub symbol_key: String,
+    pub name: String,
+    pub asset_class: String,
+    pub tf: String,
+    pub tf_seconds: u64,
+    pub source_label: String,
+    pub is_live_source: bool,
+    pub bars: Vec<BarDto>,
+    pub display_bars: Vec<BarDto>,
+    pub indicators: HashMap<String, ComputedIndicatorSeries>,
+    pub key_stats: KeyStatsDto,
+    pub compare: Option<CompareOverlayDto>,
+    pub replay: Option<ReplaySnapshot>,
+    pub chart_state: ChartState,
+}
+
+async fn api_chart_data(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<ChartDataRequest>,
+) -> Result<Json<ChartDataResponse>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("invalid symbol: {}", req.symbol),
+        )
+    })?;
+    let tf = parse_timeframe(&req.tf).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("unsupported tf: {}", req.tf),
+        )
+    })?;
+    let limit = req.limit.clamp(60, 1500);
+    let class = classify_symbol(&sym);
+
+    if class == AssetClass::Crypto {
+        let binance_tk = sym.ticker.replace(['-', '/'], "");
+        let _ = state.stream_switch_tx.send(binance_tk);
+    }
+
+    let (full_candles, source_label, is_live_source) =
+        load_series(&state, &sym, tf, limit, req.force_refresh).await;
+
+    // Update CommandBus active symbol/timeframe without wiping undo history unnecessarily
+    let (visible_candles, replay_snap, chart_state_snapshot, instrument_name) = {
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        if guard.bus.state().symbol != sym {
+            let _ = guard.bus.dispatch(CommandEnvelope::new(
+                Actor::Human,
+                ChartCommand::SetSymbol {
+                    symbol: sym.clone(),
+                },
+            ));
+            guard.replay = None;
+        }
+        if guard.bus.state().timeframe != tf {
+            let _ = guard.bus.dispatch(CommandEnvelope::new(
+                Actor::Human,
+                ChartCommand::SetTimeframe { timeframe: tf },
+            ));
+            guard.replay = None;
+        }
+        let name = guard
+            .watchlist
+            .iter()
+            .find(|w| w.ticker == sym.ticker)
+            .map(|w| w.name.clone())
+            .unwrap_or_else(|| sym.ticker.clone());
+
+        let (vis, r_snap) = if let Some(rep) = &guard.replay {
+            (rep.visible_candles().to_vec(), Some(rep.snapshot()))
+        } else {
+            (full_candles.clone(), None)
+        };
+        (vis, r_snap, guard.bus.state().clone(), name)
+    };
+
+    // Update watchlist entry with fresh candles
+    {
+        let dto =
+            build_quote_from_candles(&sym, &instrument_name, class, &full_candles, is_live_source);
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        if let Some(slot) = guard.watchlist.iter_mut().find(|w| w.ticker == sym.ticker) {
+            *slot = dto;
+        }
+    }
+
+    let display_candles = match req.chart_type.as_deref().unwrap_or("candles") {
+        "heikin_ashi" => to_heikin_ashi(&visible_candles),
+        "renko" => {
+            let mut atr = Atr::new(14);
+            let mut last_atr = None;
+            for c in &visible_candles {
+                last_atr = atr.update(c);
+            }
+            let brick = last_atr
+                .unwrap_or_else(|| {
+                    visible_candles
+                        .last()
+                        .map(|c| c.close.to_f64() * 0.005)
+                        .unwrap_or(1.0)
+                })
+                .max(0.01);
+            let r = to_renko(&visible_candles, Price::from_f64(brick));
+            if r.is_empty() {
+                visible_candles.clone()
+            } else {
+                r
+            }
+        }
+        "line_break" => {
+            let lb = to_line_break(&visible_candles, 3);
+            if lb.is_empty() {
+                visible_candles.clone()
+            } else {
+                lb
+            }
+        }
+        _ => visible_candles.clone(),
+    };
+
+    let mut computed = HashMap::new();
+    for ind in &req.indicators {
+        let series = compute_indicator_series(&visible_candles, ind);
+        computed.insert(ind.id.clone(), series);
+    }
+
+    let key_stats = compute_key_stats(&chart_state_snapshot, &visible_candles);
+
+    let compare = if let Some(comp_raw) = req
+        .compare_symbol
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        if let Some(comp_sym) = parse_user_symbol(comp_raw) {
+            let (comp_candles, _, _) =
+                load_series(&state, &comp_sym, tf, visible_candles.len() + 20, false).await;
+            Some(align_compare_series(
+                &visible_candles,
+                &comp_sym,
+                &comp_candles,
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok(Json(ChartDataResponse {
+        exchange: sym.exchange.clone(),
+        ticker: sym.ticker.clone(),
+        symbol_key: format!("{}:{}", sym.exchange, sym.ticker),
+        name: instrument_name,
+        asset_class: class.badge().to_string(),
+        tf: tf.label(),
+        tf_seconds: timeframe_seconds(tf),
+        source_label,
+        is_live_source,
+        bars: candles_to_dtos(&visible_candles),
+        display_bars: candles_to_dtos(&display_candles),
+        indicators: computed,
+        key_stats,
+        compare,
+        replay: replay_snap,
+        chart_state: chart_state_snapshot,
+    }))
+}
+
+fn candles_to_dtos(candles: &[Candle]) -> Vec<BarDto> {
+    candles
+        .iter()
+        .map(|c| BarDto {
+            t_ms: c.timestamp_ns / 1_000_000,
+            t_ns: c.timestamp_ns,
+            o: c.open.to_f64(),
+            h: c.high.to_f64(),
+            l: c.low.to_f64(),
+            c: c.close.to_f64(),
+            v: c.volume.to_f64(),
+        })
+        .collect()
+}
+
+fn compute_indicator_series(candles: &[Candle], req: &IndicatorRequest) -> ComputedIndicatorSeries {
+    match req.kind.as_str() {
+        "sma" => {
+            let mut sma = Sma::new(req.period.max(1));
+            ComputedIndicatorSeries::Line {
+                values: candles
+                    .iter()
+                    .map(|c| sma.update(c.close.to_f64()))
+                    .collect(),
+            }
+        }
+        "ema" => ComputedIndicatorSeries::Line {
+            values: Ema::compute_closes(candles, req.period.max(1)),
+        },
+        "wma" => {
+            let mut wma = Wma::new(req.period.max(1));
+            ComputedIndicatorSeries::Line {
+                values: candles
+                    .iter()
+                    .map(|c| wma.update(c.close.to_f64()))
+                    .collect(),
+            }
+        }
+        "bb" => {
+            let pts = BollingerBands::compute_closes(candles, req.period.max(2), req.mult.max(0.2));
+            ComputedIndicatorSeries::Bands {
+                upper: pts.iter().map(|p| p.map(|x| x.upper)).collect(),
+                middle: pts.iter().map(|p| p.map(|x| x.middle)).collect(),
+                lower: pts.iter().map(|p| p.map(|x| x.lower)).collect(),
+            }
+        }
+        "vwap" => {
+            let pts = if req.daily_session {
+                Vwap::compute_daily_session(candles)
+            } else {
+                Vwap::compute(candles, None)
+            };
+            ComputedIndicatorSeries::Vwap {
+                vwap: pts.iter().map(|p| p.map(|x| x.vwap)).collect(),
+                upper_1: pts.iter().map(|p| p.map(|x| x.upper_1sigma)).collect(),
+                lower_1: pts.iter().map(|p| p.map(|x| x.lower_1sigma)).collect(),
+            }
+        }
+        "supertrend" => {
+            let pts = Supertrend::compute(candles, req.period.max(2), req.mult.max(0.5));
+            ComputedIndicatorSeries::Supertrend {
+                values: pts.iter().map(|p| p.map(|x| x.value)).collect(),
+                bullish: pts.iter().map(|p| p.map(|x| x.is_bullish)).collect(),
+            }
+        }
+        "rsi" => ComputedIndicatorSeries::Line {
+            values: Rsi::compute_closes(candles, req.period.max(2)),
+        },
+        "macd" => {
+            let mut macd = Macd::new(req.fast.max(2), req.slow.max(3), req.signal.max(2));
+            let mut m_vec = Vec::with_capacity(candles.len());
+            let mut s_vec = Vec::with_capacity(candles.len());
+            let mut h_vec = Vec::with_capacity(candles.len());
+            for c in candles {
+                if let Some(pt) = macd.update(c.close.to_f64()) {
+                    m_vec.push(Some(pt.macd));
+                    s_vec.push(pt.signal);
+                    h_vec.push(pt.histogram);
+                } else {
+                    m_vec.push(None);
+                    s_vec.push(None);
+                    h_vec.push(None);
+                }
+            }
+            ComputedIndicatorSeries::Macd {
+                macd: m_vec,
+                signal: s_vec,
+                histogram: h_vec,
+            }
+        }
+        "stoch" => {
+            let mut st = Stochastic::new(req.period.max(2), req.signal.max(2));
+            let mut k_vec = Vec::with_capacity(candles.len());
+            let mut d_vec = Vec::with_capacity(candles.len());
+            for c in candles {
+                if let Some(pt) = st.update(c) {
+                    k_vec.push(Some(pt.k));
+                    d_vec.push(pt.d);
+                } else {
+                    k_vec.push(None);
+                    d_vec.push(None);
+                }
+            }
+            ComputedIndicatorSeries::Stoch { k: k_vec, d: d_vec }
+        }
+        "atr" => {
+            let mut atr = Atr::new(req.period.max(2));
+            ComputedIndicatorSeries::Line {
+                values: candles.iter().map(|c| atr.update(c)).collect(),
+            }
+        }
+        "obv" => {
+            let mut obv = Obv::default();
+            ComputedIndicatorSeries::Line {
+                values: candles.iter().map(|c| Some(obv.update(c))).collect(),
+            }
+        }
+        "adx" => {
+            let mut adx = Adx::new(req.period.max(2));
+            let mut a_vec = Vec::with_capacity(candles.len());
+            let mut p_vec = Vec::with_capacity(candles.len());
+            let mut m_vec = Vec::with_capacity(candles.len());
+            for c in candles {
+                if let Some(pt) = adx.update(c) {
+                    a_vec.push(pt.adx);
+                    p_vec.push(Some(pt.plus_di));
+                    m_vec.push(Some(pt.minus_di));
+                } else {
+                    a_vec.push(None);
+                    p_vec.push(None);
+                    m_vec.push(None);
+                }
+            }
+            ComputedIndicatorSeries::Adx {
+                adx: a_vec,
+                plus_di: p_vec,
+                minus_di: m_vec,
+            }
+        }
+        _ => ComputedIndicatorSeries::Line {
+            values: vec![None; candles.len()],
+        },
+    }
+}
+
+fn compute_key_stats(chart_state: &ChartState, candles: &[Candle]) -> KeyStatsDto {
+    if candles.is_empty() {
+        return KeyStatsDto {
+            last_price: 0.0,
+            prev_close: 0.0,
+            change: 0.0,
+            change_pct: 0.0,
+            session_high: 0.0,
+            session_low: 0.0,
+            window_high: 0.0,
+            window_low: 0.0,
+            volume_sum: 0.0,
+            atr14: None,
+            rsi14: None,
+            adx14: None,
+            vwap_daily: None,
+            regime: "Neutral".into(),
+        };
+    }
+    let ctx = build_market_context(chart_state, candles, 80, None);
+    let last = candles.last().expect("non-empty").close.to_f64();
+    let day_lookback = candles.len().saturating_sub(24.min(candles.len()));
+    let session_slice = &candles[day_lookback..];
+    let prev = session_slice
+        .first()
+        .map(|c| c.open.to_f64())
+        .unwrap_or(last);
+    let change = last - prev;
+    let change_pct = if prev.abs() > 1e-12 {
+        (change / prev) * 100.0
+    } else {
+        0.0
+    };
+    let session_high = session_slice
+        .iter()
+        .map(|c| c.high.to_f64())
+        .fold(f64::NEG_INFINITY, f64::max);
+    let session_low = session_slice
+        .iter()
+        .map(|c| c.low.to_f64())
+        .fold(f64::INFINITY, f64::min);
+    let volume_sum: f64 = session_slice.iter().map(|c| c.volume.to_f64()).sum();
+    let vwap_daily = Vwap::compute_daily_session(candles)
+        .into_iter()
+        .rev()
+        .flatten()
+        .next()
+        .map(|v| v.vwap);
+    let regime_str = match ctx.indicators.regime {
+        Some(candel_ai::MarketRegime::StrongTrend) => "Strong Trend",
+        Some(candel_ai::MarketRegime::Trending) => "Directional Trend",
+        Some(candel_ai::MarketRegime::Ranging) => "Mean-Reverting Range",
+        None => "Balanced",
+    };
+
+    KeyStatsDto {
+        last_price: last,
+        prev_close: prev,
+        change,
+        change_pct,
+        session_high,
+        session_low,
+        window_high: ctx.window_high,
+        window_low: ctx.window_low,
+        volume_sum,
+        atr14: ctx.indicators.atr14,
+        rsi14: ctx.indicators.rsi14,
+        adx14: ctx.indicators.adx14,
+        vwap_daily,
+        regime: regime_str.to_string(),
+    }
+}
+
+fn align_compare_series(
+    primary: &[Candle],
+    comp_sym: &Symbol,
+    comp_candles: &[Candle],
+) -> CompareOverlayDto {
+    let mut values = Vec::with_capacity(primary.len());
+    if comp_candles.is_empty() {
+        values.resize(primary.len(), None);
+    } else {
+        let mut j = 0usize;
+        for p in primary {
+            while j + 1 < comp_candles.len() && comp_candles[j + 1].timestamp_ns <= p.timestamp_ns {
+                j += 1;
+            }
+            values.push(Some(comp_candles[j].close.to_f64()));
+        }
+    }
+    CompareOverlayDto {
+        symbol_key: format!("{}:{}", comp_sym.exchange, comp_sym.ticker),
+        ticker: comp_sym.ticker.clone(),
+        values,
+    }
+}
+
+#[derive(Deserialize)]
+struct CommandReq {
+    actor: Option<Actor>,
+    command: ChartCommand,
+}
+
+async fn api_dispatch_command(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<CommandReq>,
+) -> Result<Json<ChartState>, (StatusCode, String)> {
+    let actor = req.actor.unwrap_or(Actor::Human);
+    let env = CommandEnvelope::new(actor, req.command);
+    let mut guard = state.inner.lock().expect("workspace mutex");
+    guard
+        .bus
+        .dispatch(env)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(guard.bus.state().clone()))
+}
+
+async fn api_dispatch_batch(
+    State(state): State<DesktopServerState>,
+    Json(envelopes): Json<Vec<CommandEnvelope>>,
+) -> Result<Json<ChartState>, (StatusCode, String)> {
+    let mut guard = state.inner.lock().expect("workspace mutex");
+    for env in envelopes {
+        let _ = guard.bus.dispatch(env);
+    }
+    Ok(Json(guard.bus.state().clone()))
+}
+
+async fn api_undo(
+    State(state): State<DesktopServerState>,
+) -> Result<Json<ChartState>, (StatusCode, String)> {
+    let mut guard = state.inner.lock().expect("workspace mutex");
+    let _ = guard.bus.undo();
+    Ok(Json(guard.bus.state().clone()))
+}
+
+async fn api_redo(
+    State(state): State<DesktopServerState>,
+) -> Result<Json<ChartState>, (StatusCode, String)> {
+    let mut guard = state.inner.lock().expect("workspace mutex");
+    let _ = guard.bus.redo();
+    Ok(Json(guard.bus.state().clone()))
+}
+
+async fn api_list_alerts(State(state): State<DesktopServerState>) -> Json<Vec<PriceAlertDto>> {
+    let guard = state.inner.lock().expect("workspace mutex");
+    Json(guard.alerts.clone())
+}
+
+#[derive(Deserialize)]
+struct CreateAlertReq {
+    symbol_key: String,
+    condition: String,
+    target_price: f64,
+    #[serde(default)]
+    note: String,
+}
+
+async fn api_create_alert(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<CreateAlertReq>,
+) -> Json<Vec<PriceAlertDto>> {
+    let id = Uuid::new_v4();
+    let alert = PriceAlertDto {
+        id,
+        symbol_key: req.symbol_key.clone(),
+        condition: req.condition.clone(),
+        target_price: req.target_price,
+        note: req.note.clone(),
+        triggered: false,
+        triggered_at_ms: None,
+    };
+    let mut guard = state.inner.lock().expect("workspace mutex");
+    let _ = guard.bus.dispatch(CommandEnvelope::new(
+        Actor::Human,
+        ChartCommand::CreateAlert {
+            id,
+            name: format!(
+                "{} {} {:.2}",
+                req.symbol_key, req.condition, req.target_price
+            ),
+            condition_expr: format!("price {} {}", req.condition, req.target_price),
+        },
+    ));
+    guard.alerts.insert(0, alert);
+    Json(guard.alerts.clone())
+}
+
+#[derive(Deserialize)]
+struct DeleteAlertReq {
+    id: Uuid,
+}
+
+async fn api_delete_alert(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DeleteAlertReq>,
+) -> Json<Vec<PriceAlertDto>> {
+    let mut guard = state.inner.lock().expect("workspace mutex");
+    guard.alerts.retain(|a| a.id != req.id);
+    Json(guard.alerts.clone())
+}
+
+#[derive(Deserialize)]
+struct SaveAiSettingsReq {
+    provider: Option<String>,
+    model: Option<String>,
+    base_url: Option<String>,
+    api_key: Option<String>,
+}
+
+async fn api_get_ai_settings(State(state): State<DesktopServerState>) -> Json<serde_json::Value> {
+    let providers = build_provider_dtos(&state);
+    let guard = state.inner.lock().expect("workspace mutex");
+    Json(serde_json::json!({
+        "provider": guard.ai_provider,
+        "model": guard.ai_model,
+        "base_url": guard.ai_base_url,
+        "providers": providers,
+    }))
+}
+
+async fn api_save_ai_settings(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<SaveAiSettingsReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if let (Some(p_str), Some(key)) = (req.provider.as_deref(), req.api_key.as_deref()) {
+        if let Some(provider) = parse_provider_id(p_str) {
+            let trimmed = key.trim();
+            if !trimmed.is_empty() {
+                state
+                    .keystore
+                    .set_key(provider, trimmed)
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            }
+        }
+    }
+
+    {
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        guard.ai_provider = req
+            .provider
+            .filter(|s| !s.trim().is_empty() && s != "offline");
+        guard.ai_model = req.model.filter(|s| !s.trim().is_empty());
+        guard.ai_base_url = req.base_url.filter(|s| !s.trim().is_empty());
+
+        let persisted = SavedAiSettings {
+            provider: guard.ai_provider.clone(),
+            model: guard.ai_model.clone(),
+            base_url: guard.ai_base_url.clone(),
+            has_saved_key: true,
+        };
+        if let Ok(raw) = serde_json::to_string_pretty(&persisted) {
+            let _ = std::fs::write(state.data_dir.join("ai_config.json"), raw);
+        }
+    }
+
+    Ok(api_get_ai_settings(State(state)).await)
+}
+
+#[derive(Deserialize)]
+struct AiPromptReq {
+    symbol: String,
+    tf: String,
+    prompt: String,
+    #[serde(default)]
+    apply_to_chart: bool,
+    #[serde(default)]
+    chart_image_png_base64: Option<String>,
+    #[serde(default)]
+    start_bar: Option<usize>,
+    #[serde(default)]
+    end_bar: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct CopilotApiResp {
+    plan: CopilotPlan,
+    chart_state: ChartState,
+    used_live_llm: bool,
+}
+
+async fn api_ai_copilot(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<AiPromptReq>,
+) -> Result<Json<CopilotApiResp>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let (full_candles, _, _) = load_series(&state, &sym, tf, 360, false).await;
+
+    let (candles, chart_snapshot, cfg_opt) = {
+        let guard = state.inner.lock().expect("workspace mutex");
+        let base = if let Some(rep) = &guard.replay {
+            rep.visible_candles().to_vec()
+        } else {
+            full_candles
+        };
+        let sliced = match (req.start_bar, req.end_bar) {
+            (Some(s), Some(e)) if s < base.len() && s <= e => {
+                base[s..=e.min(base.len() - 1)].to_vec()
+            }
+            _ => base,
+        };
+        let cfg = resolve_provider_config(&state, &guard);
+        (sliced, guard.bus.state().clone(), cfg)
+    };
+
+    let ctx = build_market_context(&chart_snapshot, &candles, 90, req.chart_image_png_base64);
+
+    let (plan, used_live_llm) = if let Some(cfg) = cfg_opt {
+        let copilot_req = CopilotRequest {
+            prompt: req.prompt.clone(),
+            context: ctx.clone(),
+            provider_config: cfg,
+        };
+        match state.copilot.run(&copilot_req).await {
+            Ok(p) => (p, true),
+            Err(_) => (
+                smart_offline_copilot_plan(&ctx, &candles, &req.prompt),
+                false,
+            ),
+        }
+    } else {
+        (
+            smart_offline_copilot_plan(&ctx, &candles, &req.prompt),
+            false,
+        )
+    };
+
+    let updated_state = {
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        if req.apply_to_chart {
+            for env in &plan.envelopes {
+                let _ = guard.bus.dispatch(env.clone());
+            }
+        }
+        guard.bus.state().clone()
+    };
+
+    Ok(Json(CopilotApiResp {
+        plan,
+        chart_state: updated_state,
+        used_live_llm,
+    }))
+}
+
+/// Intent-aware institutional quantitative engine when running offline / zero-API-key mode.
+fn smart_offline_copilot_plan(
+    ctx: &MarketContext,
+    candles: &[Candle],
+    prompt: &str,
+) -> CopilotPlan {
+    let lower = prompt.to_ascii_lowercase();
+    if candles.len() < 10 {
+        return deterministic_structure_plan(ctx, prompt);
+    }
+
+    if lower.contains("clear") && lower.contains("ai") {
+        let batch_id = Uuid::new_v4();
+        let envelopes = ["AI: Structure", "AI: Liquidity", "AI: Scenarios"]
+            .into_iter()
+            .map(|layer| {
+                let mut env = CommandEnvelope::new(
+                    Actor::Ai {
+                        agent_id: "candel-engine".into(),
+                        rationale: Some("Cleared AI overlay layers".into()),
+                    },
+                    ChartCommand::DeleteLayer {
+                        layer_id: layer.to_string(),
+                    },
+                );
+                env.batch_id = Some(batch_id);
+                env
+            })
+            .collect();
+        return CopilotPlan {
+            agent_id: "candel-quant-engine".into(),
+            summary: "Cleared all AI drawing layers from the active chart.".into(),
+            bias: MarketBias::Neutral,
+            confidence: 1.0,
+            key_levels: vec![ctx.last_price],
+            envelopes,
+        };
+    }
+
+    let first_ts = candles[candles.len().saturating_sub(65)].timestamp_ns;
+    let last_ts = candles.last().expect("non-empty").timestamp_ns;
+    let atr = ctx
+        .indicators
+        .atr14
+        .unwrap_or(ctx.last_price * 0.012)
+        .max(0.01);
+    let batch_id = Uuid::new_v4();
+
+    if lower.contains("fib") {
+        let mut lo_idx = 0usize;
+        let mut hi_idx = 0usize;
+        let start = candles.len().saturating_sub(80);
+        for i in start..candles.len() {
+            if candles[i].low < candles[lo_idx.max(start)].low || i == start {
+                lo_idx = i;
+            }
+            if candles[i].high > candles[hi_idx.max(start)].high || i == start {
+                hi_idx = i;
+            }
+        }
+        let bullish_leg = lo_idx <= hi_idx;
+        let (a1, a2) = if bullish_leg {
+            (
+                AnchorPoint {
+                    timestamp_ns: candles[lo_idx].timestamp_ns,
+                    price: candles[lo_idx].low,
+                },
+                AnchorPoint {
+                    timestamp_ns: candles[hi_idx].timestamp_ns,
+                    price: candles[hi_idx].high,
+                },
+            )
+        } else {
+            (
+                AnchorPoint {
+                    timestamp_ns: candles[hi_idx].timestamp_ns,
+                    price: candles[hi_idx].high,
+                },
+                AnchorPoint {
+                    timestamp_ns: candles[lo_idx].timestamp_ns,
+                    price: candles[lo_idx].low,
+                },
+            )
+        };
+        let lo_p = candles[lo_idx].low.to_f64();
+        let hi_p = candles[hi_idx].high.to_f64();
+        let gp_618 = if bullish_leg {
+            hi_p - (hi_p - lo_p) * 0.618
+        } else {
+            lo_p + (hi_p - lo_p) * 0.618
+        };
+        let author = Actor::Ai {
+            agent_id: "candel-quant-engine".into(),
+            rationale: Some(format!(
+                "Swing Fibonacci anchor ({:.2} -> {:.2}), 0.618 golden pocket at {:.2}",
+                a1.price.to_f64(),
+                a2.price.to_f64(),
+                gp_618
+            )),
+        };
+        let obj = DrawingObject::new(
+            "AI: Structure",
+            author.clone(),
+            DrawingTool::FibRetracement {
+                levels: vec![0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0],
+                extend_right: true,
+            },
+            vec![a1, a2],
+            DrawingStyle {
+                stroke_color: "#b4c5ff".into(),
+                fill_color: Some("#b4c5ff1a".into()),
+                line_width: 1.6,
+                dashed: false,
+                opacity: 1.0,
+                label: Some("AI Swing Fib".into()),
+            },
+        );
+        let mut env = CommandEnvelope::new(author, ChartCommand::DrawObject { object: obj });
+        env.batch_id = Some(batch_id);
+        return CopilotPlan {
+            agent_id: "candel-quant-engine".into(),
+            summary: format!(
+                "Anchored swing Fibonacci retracement across the primary impulse leg ({:.2} to {:.2}). Key 0.618 golden pocket sits at {:.2}.",
+                lo_p, hi_p, gp_618
+            ),
+            bias: if bullish_leg {
+                MarketBias::Bullish
+            } else {
+                MarketBias::Bearish
+            },
+            confidence: 0.81,
+            key_levels: vec![lo_p, gp_618, hi_p],
+            envelopes: vec![env],
+        };
+    }
+
+    if lower.contains("short") || lower.contains("sell setup") || lower.contains("bear") {
+        let entry = ctx.last_price;
+        let sl = (entry + atr * 1.6).max(ctx.window_high.min(entry + atr * 2.5));
+        let tp = (entry - (sl - entry) * 2.4).max(entry * 0.5);
+        let author = Actor::Ai {
+            agent_id: "candel-quant-engine".into(),
+            rationale: Some(format!(
+                "2.4R Short Position: Entry {:.2}, SL {:.2}, TP {:.2}",
+                entry, sl, tp
+            )),
+        };
+        let obj = DrawingObject::new(
+            "AI: Scenarios",
+            author.clone(),
+            DrawingTool::ShortPosition {
+                entry: Price::from_f64(entry),
+                stop_loss: Price::from_f64(sl),
+                take_profit: Price::from_f64(tp),
+                risk_percent: Some(1.0),
+            },
+            vec![
+                AnchorPoint {
+                    timestamp_ns: candles[candles.len().saturating_sub(18)].timestamp_ns,
+                    price: Price::from_f64(entry),
+                },
+                AnchorPoint {
+                    timestamp_ns: last_ts,
+                    price: Price::from_f64(tp),
+                },
+            ],
+            DrawingStyle {
+                stroke_color: "#f43f5e".into(),
+                fill_color: Some("#f43f5e24".into()),
+                line_width: 1.6,
+                dashed: false,
+                opacity: 1.0,
+                label: Some("AI Short 2.4R".into()),
+            },
+        );
+        let mut env = CommandEnvelope::new(author, ChartCommand::DrawObject { object: obj });
+        env.batch_id = Some(batch_id);
+        return CopilotPlan {
+            agent_id: "candel-quant-engine".into(),
+            summary: format!(
+                "Constructed a 2.4R ATR-calibrated Short setup on {}: Entry {:.2}, invalidation Stop-Loss {:.2} (+1.6 ATR), Take-Profit {:.2}. Drag the Entry/TP/SL handles on chart to fine-tune.",
+                ctx.symbol, entry, sl, tp
+            ),
+            bias: MarketBias::Bearish,
+            confidence: 0.77,
+            key_levels: vec![tp, entry, sl],
+            envelopes: vec![env],
+        };
+    }
+
+    if lower.contains("long") || lower.contains("buy setup") || lower.contains("r:r") {
+        let entry = ctx.last_price;
+        let sl = (entry - atr * 1.6).max(entry * 0.2);
+        let tp = entry + (entry - sl) * 2.5;
+        let author = Actor::Ai {
+            agent_id: "candel-quant-engine".into(),
+            rationale: Some(format!(
+                "2.5R Long Position: Entry {:.2}, SL {:.2}, TP {:.2}",
+                entry, sl, tp
+            )),
+        };
+        let obj = DrawingObject::new(
+            "AI: Scenarios",
+            author.clone(),
+            DrawingTool::LongPosition {
+                entry: Price::from_f64(entry),
+                stop_loss: Price::from_f64(sl),
+                take_profit: Price::from_f64(tp),
+                risk_percent: Some(1.0),
+            },
+            vec![
+                AnchorPoint {
+                    timestamp_ns: candles[candles.len().saturating_sub(18)].timestamp_ns,
+                    price: Price::from_f64(entry),
+                },
+                AnchorPoint {
+                    timestamp_ns: last_ts,
+                    price: Price::from_f64(tp),
+                },
+            ],
+            DrawingStyle {
+                stroke_color: "#10b981".into(),
+                fill_color: Some("#10b98124".into()),
+                line_width: 1.6,
+                dashed: false,
+                opacity: 1.0,
+                label: Some("AI Long 2.5R".into()),
+            },
+        );
+        let mut env = CommandEnvelope::new(author, ChartCommand::DrawObject { object: obj });
+        env.batch_id = Some(batch_id);
+        return CopilotPlan {
+            agent_id: "candel-quant-engine".into(),
+            summary: format!(
+                "Constructed a 2.5R ATR-calibrated Long setup on {} ({}): Entry {:.2}, Stop-Loss {:.2} (-1.6 ATR), Take-Profit {:.2}. Click the box on chart to drag Entry, TP, or SL handles directly.",
+                ctx.symbol, ctx.timeframe, entry, sl, tp
+            ),
+            bias: MarketBias::Bullish,
+            confidence: 0.79,
+            key_levels: vec![sl, entry, tp],
+            envelopes: vec![env],
+        };
+    }
+
+    if lower.contains("channel") || lower.contains("regression") || lower.contains("trend") {
+        let slice = &candles[candles.len().saturating_sub(50)..];
+        let n = slice.len() as f64;
+        let mut sx = 0.0;
+        let mut sy = 0.0;
+        let mut sxx = 0.0;
+        let mut sxy = 0.0;
+        for (i, c) in slice.iter().enumerate() {
+            let x = i as f64;
+            let y = c.close.to_f64();
+            sx += x;
+            sy += y;
+            sxx += x * x;
+            sxy += x * y;
+        }
+        let denom = (n * sxx - sx * sx).max(1e-9);
+        let slope = (n * sxy - sx * sy) / denom;
+        let intercept = (sy - slope * sx) / n;
+        let y0 = intercept;
+        let y1 = intercept + slope * (n - 1.0);
+        let author = Actor::Ai {
+            agent_id: "candel-quant-engine".into(),
+            rationale: Some("50-bar linear regression trend channel (+/- 1.5 ATR)".into()),
+        };
+        let obj = DrawingObject::new(
+            "AI: Structure",
+            author.clone(),
+            DrawingTool::ParallelChannel { extend_right: true },
+            vec![
+                AnchorPoint {
+                    timestamp_ns: slice.first().expect("non-empty").timestamp_ns,
+                    price: Price::from_f64(y0 - atr * 1.2),
+                },
+                AnchorPoint {
+                    timestamp_ns: slice.last().expect("non-empty").timestamp_ns,
+                    price: Price::from_f64(y1 - atr * 1.2),
+                },
+                AnchorPoint {
+                    timestamp_ns: slice.first().expect("non-empty").timestamp_ns,
+                    price: Price::from_f64(y0 + atr * 1.2),
+                },
+            ],
+            DrawingStyle {
+                stroke_color: "#b4c5ff".into(),
+                fill_color: Some("#b4c5ff18".into()),
+                line_width: 1.6,
+                dashed: false,
+                opacity: 1.0,
+                label: Some("AI Trend Channel".into()),
+            },
+        );
+        let mut env = CommandEnvelope::new(author, ChartCommand::DrawObject { object: obj });
+        env.batch_id = Some(batch_id);
+        let _ = first_ts;
+        return CopilotPlan {
+            agent_id: "candel-quant-engine".into(),
+            summary: format!(
+                "Fitted a 50-bar parallel trend channel on {} ({} slope {:+.4}/bar) bounded by +/-1.2 ATR volatility rails.",
+                ctx.symbol,
+                if slope >= 0.0 { "upward" } else { "downward" },
+                slope
+            ),
+            bias: if slope >= 0.0 {
+                MarketBias::Bullish
+            } else {
+                MarketBias::Bearish
+            },
+            confidence: 0.80,
+            key_levels: vec![y1 - atr * 1.2, y1, y1 + atr * 1.2],
+            envelopes: vec![env],
+        };
+    }
+
+    deterministic_structure_plan(ctx, prompt)
+}
+
+#[derive(Serialize)]
+struct CouncilApiResp {
+    verdict: CouncilVerdict,
+    chart_state: ChartState,
+    used_live_llm: bool,
+}
+
+async fn api_ai_council(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<AiPromptReq>,
+) -> Result<Json<CouncilApiResp>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let (full_candles, _, _) = load_series(&state, &sym, tf, 360, false).await;
+
+    let (candles, chart_snapshot, cfg_opt) = {
+        let guard = state.inner.lock().expect("workspace mutex");
+        let vis = if let Some(rep) = &guard.replay {
+            rep.visible_candles().to_vec()
+        } else {
+            full_candles
+        };
+        let cfg = resolve_provider_config(&state, &guard);
+        (vis, guard.bus.state().clone(), cfg)
+    };
+
+    let ctx = build_market_context(&chart_snapshot, &candles, 90, req.chart_image_png_base64);
+    let used_live_llm = cfg_opt.is_some();
+    let verdict = state
+        .council
+        .convene(&ctx, &req.prompt, cfg_opt.as_ref())
+        .await;
+
+    let updated_state = {
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        if req.apply_to_chart {
+            for env in &verdict.envelopes {
+                let _ = guard.bus.dispatch(env.clone());
+            }
+        }
+        guard.bus.state().clone()
+    };
+
+    Ok(Json(CouncilApiResp {
+        verdict,
+        chart_state: updated_state,
+        used_live_llm,
+    }))
+}
+
+#[derive(Deserialize)]
+struct StrategyLabApiReq {
+    symbol: String,
+    tf: String,
+}
+
+async fn api_ai_strategy_lab(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<StrategyLabApiReq>,
+) -> Result<Json<StrategyLabReport>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let (candles, _, _) = load_series(&state, &sym, tf, 500, false).await;
+    Ok(Json(StrategyLab::evolve(
+        &candles,
+        &StrategyLabConfig::default(),
+    )))
+}
+
+#[derive(Deserialize)]
+struct ScannerApiReq {
+    rule: ScanRule,
+    #[serde(default = "default_scanner_tf")]
+    tf: String,
+}
+
+fn default_scanner_tf() -> String {
+    "15m".into()
+}
+
+async fn api_ai_scanner(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<ScannerApiReq>,
+) -> Result<Json<Vec<ScannerHit>>, (StatusCode, String)> {
+    let tf = parse_timeframe(&req.tf).unwrap_or(Timeframe::Minutes(15));
+    let symbols: Vec<Symbol> = {
+        let guard = state.inner.lock().expect("workspace mutex");
+        guard
+            .watchlist
+            .iter()
+            .take(16)
+            .map(|w| Symbol::new(w.exchange.clone(), w.ticker.clone()))
+            .collect()
+    };
+
+    let mut universe = Vec::with_capacity(symbols.len());
+    for sym in symbols {
+        let (candles, _, _) = load_series(&state, &sym, tf, 100, false).await;
+        universe.push((sym, tf, candles));
+    }
+    Ok(Json(MarketScanner::scan(&universe, req.rule)))
+}
+
+#[derive(Deserialize)]
+struct BacktestApiReq {
+    symbol: String,
+    tf: String,
+    source: String,
+    #[serde(default)]
+    initial_capital: Option<f64>,
+    #[serde(default)]
+    commission_bps: Option<f64>,
+    #[serde(default)]
+    allow_short: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct BacktestApiResp {
+    report: BacktestReport,
+    script_output: Option<ScriptOutput>,
+}
+
+async fn api_script_backtest(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<BacktestApiReq>,
+) -> Result<Json<BacktestApiResp>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let (candles, _, _) = load_series(&state, &sym, tf, 500, false).await;
+
+    let mut cfg = BacktestConfig::default();
+    if let Some(cap) = req.initial_capital {
+        cfg.initial_capital = cap.max(100.0);
+    }
+    if let Some(fee) = req.commission_bps {
+        cfg.commission_bps = fee.max(0.0);
+    }
+    if let Some(sh) = req.allow_short {
+        cfg.allow_short = sh;
+    }
+
+    // Even if a script has plots only (0 signals), return its plots cleanly
+    let engine = ScriptEngine::new(SandboxLimits::default());
+    let script_out = engine
+        .run(&req.source, &candles)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    let mut report = BacktestEngine::run_signals(&candles, &script_out.signals, &cfg)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    report.script_output = Some(script_out.clone());
+
+    Ok(Json(BacktestApiResp {
+        report,
+        script_output: Some(script_out),
+    }))
+}
+
+#[derive(Deserialize)]
+struct ReplayStartReq {
+    symbol: String,
+    tf: String,
+    start_index: usize,
+}
+
+async fn api_replay_start(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<ReplayStartReq>,
+) -> Result<Json<ReplaySnapshot>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let (candles, _, _) = load_series(&state, &sym, tf, 360, false).await;
+    let idx = req.start_index.clamp(
+        15.min(candles.len().saturating_sub(1)),
+        candles.len().saturating_sub(1),
+    );
+    let session = BarReplaySession::new(candles, idx, 10_000.0, 4.0);
+    let snap = session.snapshot();
+
+    let mut guard = state.inner.lock().expect("workspace mutex");
+    guard.replay = Some(session);
+    Ok(Json(snap))
+}
+
+#[derive(Deserialize)]
+struct ReplayStepReq {
+    #[serde(default = "default_step_one")]
+    bars: i32,
+}
+
+fn default_step_one() -> i32 {
+    1
+}
+
+async fn api_replay_step(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<ReplayStepReq>,
+) -> Result<Json<ReplaySnapshot>, (StatusCode, String)> {
+    let mut guard = state.inner.lock().expect("workspace mutex");
+    let session = guard.replay.as_mut().ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            "replay session is not active".into(),
+        )
+    })?;
+    if req.bars >= 0 {
+        session.step_forward(req.bars as usize);
+    } else {
+        session.step_back((-req.bars) as usize);
+    }
+    Ok(Json(session.snapshot()))
+}
+
+#[derive(Deserialize)]
+struct ReplayOrderReq {
+    action: String,
+}
+
+async fn api_replay_order(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<ReplayOrderReq>,
+) -> Result<Json<ReplaySnapshot>, (StatusCode, String)> {
+    let mut guard = state.inner.lock().expect("workspace mutex");
+    let session = guard.replay.as_mut().ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            "replay session is not active".into(),
+        )
+    })?;
+    match req.action.as_str() {
+        "long" => {
+            if session.snapshot().open_position.is_some() {
+                let _ = session.close_position();
+            }
+            let _ = session.open_market(PositionSide::Long, 0.5);
+        }
+        "short" => {
+            if session.snapshot().open_position.is_some() {
+                let _ = session.close_position();
+            }
+            let _ = session.open_market(PositionSide::Short, 0.5);
+        }
+        "close" | "flatten" => {
+            let _ = session.close_position();
+        }
+        _ => {}
+    }
+    Ok(Json(session.snapshot()))
+}
+
+async fn api_replay_stop(State(state): State<DesktopServerState>) -> Json<serde_json::Value> {
+    let mut guard = state.inner.lock().expect("workspace mutex");
+    guard.replay = None;
+    Json(serde_json::json!({ "active": false }))
+}
+
+#[derive(Serialize)]
+struct UpdaterStatusDto {
+    status: &'static str,
+    current_version: &'static str,
+    new_version: Option<String>,
+    asset_name: Option<String>,
+    asset_size_bytes: Option<u64>,
+    html_url: Option<String>,
+    message: Option<String>,
+}
+
+fn updater_state_to_dto(st: &UpdateState) -> UpdaterStatusDto {
+    let current = env!("CARGO_PKG_VERSION");
+    match st {
+        UpdateState::Idle => UpdaterStatusDto {
+            status: "idle",
+            current_version: current,
+            new_version: None,
+            asset_name: None,
+            asset_size_bytes: None,
+            html_url: None,
+            message: None,
+        },
+        UpdateState::Checking => UpdaterStatusDto {
+            status: "checking",
+            current_version: current,
+            new_version: None,
+            asset_name: None,
+            asset_size_bytes: None,
+            html_url: None,
+            message: None,
+        },
+        UpdateState::UpToDate(v) => UpdaterStatusDto {
+            status: "up_to_date",
+            current_version: current,
+            new_version: Some(v.clone()),
+            asset_name: None,
+            asset_size_bytes: None,
+            html_url: None,
+            message: Some(format!("Candel v{current} is up to date.")),
+        },
+        UpdateState::Available(rel) => UpdaterStatusDto {
+            status: "available",
+            current_version: current,
+            new_version: Some(rel.version.clone()),
+            asset_name: Some(rel.asset_name.clone()),
+            asset_size_bytes: Some(rel.asset_size_bytes),
+            html_url: Some(rel.html_url.clone()),
+            message: None,
+        },
+        UpdateState::Downloading { version } => UpdaterStatusDto {
+            status: "downloading",
+            current_version: current,
+            new_version: Some(version.clone()),
+            asset_name: None,
+            asset_size_bytes: None,
+            html_url: None,
+            message: Some(format!("Downloading & verifying {version} SHA-256...")),
+        },
+        UpdateState::ReadyToRestart { version, .. } => UpdaterStatusDto {
+            status: "ready",
+            current_version: current,
+            new_version: Some(version.clone()),
+            asset_name: None,
+            asset_size_bytes: None,
+            html_url: None,
+            message: Some(format!("Verified {version} installer ready.")),
+        },
+        UpdateState::Error(err) => UpdaterStatusDto {
+            status: "error",
+            current_version: current,
+            new_version: None,
+            asset_name: None,
+            asset_size_bytes: None,
+            html_url: None,
+            message: Some(err.clone()),
+        },
+    }
+}
+
+async fn api_updater_status(State(state): State<DesktopServerState>) -> Json<UpdaterStatusDto> {
+    let guard = state.inner.lock().expect("workspace mutex");
+    Json(updater_state_to_dto(&guard.update_state))
+}
+
+async fn api_updater_check(State(state): State<DesktopServerState>) -> Json<UpdaterStatusDto> {
+    {
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        guard.update_state = UpdateState::Checking;
+    }
+    let current = env!("CARGO_PKG_VERSION");
+    let next_state = match updater::check_for_updates(current).await {
+        Ok(Some(rel)) => UpdateState::Available(rel),
+        Ok(None) => UpdateState::UpToDate(current.to_string()),
+        Err(e) => UpdateState::Error(e),
+    };
+    let mut guard = state.inner.lock().expect("workspace mutex");
+    guard.update_state = next_state;
+    Json(updater_state_to_dto(&guard.update_state))
+}
+
+async fn api_updater_install(State(state): State<DesktopServerState>) -> Json<UpdaterStatusDto> {
+    let available: Option<ReleaseUpdate> = {
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        match &guard.update_state {
+            UpdateState::Available(rel) => {
+                let c = rel.clone();
+                guard.update_state = UpdateState::Downloading {
+                    version: c.version.clone(),
+                };
+                Some(c)
+            }
+            UpdateState::ReadyToRestart { installer_path, .. } => {
+                let p = installer_path.clone();
+                drop(guard);
+                if let Ok(should_exit) = updater::apply_downloaded_installer(&p) {
+                    if should_exit {
+                        tokio::spawn(async {
+                            tokio::time::sleep(Duration::from_millis(350)).await;
+                            std::process::exit(0);
+                        });
+                    }
+                }
+                let guard = state.inner.lock().expect("workspace mutex");
+                return Json(updater_state_to_dto(&guard.update_state));
+            }
+            _ => None,
+        }
+    };
+
+    let Some(rel) = available else {
+        let guard = state.inner.lock().expect("workspace mutex");
+        return Json(updater_state_to_dto(&guard.update_state));
+    };
+
+    if rel.asset_name.is_empty() {
+        let _ = webbrowser::open(&rel.html_url);
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        guard.update_state = UpdateState::Available(rel);
+        return Json(updater_state_to_dto(&guard.update_state));
+    }
+
+    match updater::download_and_verify_update(&rel).await {
+        Ok(path) => {
+            let should_exit = updater::apply_downloaded_installer(&path).unwrap_or(false);
+            {
+                let mut guard = state.inner.lock().expect("workspace mutex");
+                guard.update_state = UpdateState::ReadyToRestart {
+                    version: rel.version,
+                    installer_path: path,
+                };
+            }
+            if should_exit {
+                tokio::spawn(async {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    std::process::exit(0);
+                });
+            }
+        }
+        Err(e) => {
+            let mut guard = state.inner.lock().expect("workspace mutex");
+            guard.update_state = UpdateState::Error(e);
+        }
+    }
+
+    let guard = state.inner.lock().expect("workspace mutex");
+    Json(updater_state_to_dto(&guard.update_state))
+}
+
+#[derive(Deserialize)]
+struct OpenUrlReq {
+    url: String,
+}
+
+async fn api_open_url(Json(req): Json<OpenUrlReq>) -> Json<serde_json::Value> {
+    if req.url.starts_with("https://") || req.url.starts_with("http://") {
+        let _ = webbrowser::open(&req.url);
+    }
+    Json(serde_json::json!({ "opened": true }))
+}
+
+async fn api_ws(
+    ws: WebSocketUpgrade,
+    State(state): State<DesktopServerState>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws_client(socket, state))
+}
+
+async fn handle_ws_client(mut socket: WebSocket, state: DesktopServerState) {
+    let mut rx = state.ws_tx.subscribe();
+    let hello = serde_json::json!({
+        "event": "connected",
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+    .to_string();
+    let _ = socket.send(Message::Text(hello)).await;
+
+    loop {
+        tokio::select! {
+            Ok(msg) = rx.recv() => {
+                if socket.send(Message::Text(msg)).await.is_err() {
+                    break;
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Ping(p))) => {
+                        if socket.send(Message::Pong(p)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    _ => break,
+                }
+            }
+        }
+    }
+}
+
+async fn load_series(
+    state: &DesktopServerState,
+    symbol: &Symbol,
+    tf: Timeframe,
+    limit: usize,
+    force_refresh: bool,
+) -> (Vec<Candle>, String, bool) {
+    let cache_key = (format!("{}:{}", symbol.exchange, symbol.ticker), tf.label());
+
+    if !force_refresh {
+        if let Ok(guard) = state.inner.lock() {
+            if let Some((cached, label, live)) = guard.candle_cache.get(&cache_key) {
+                if cached.len() >= limit.min(120) {
+                    let slice = if cached.len() > limit {
+                        cached[cached.len() - limit..].to_vec()
+                    } else {
+                        cached.clone()
+                    };
+                    return (slice, label.clone(), *live);
+                }
+            }
+        }
+    }
+
+    match state.router.fetch_candles(symbol, tf, limit.max(360)).await {
+        Ok(loaded) if !loaded.candles.is_empty() => {
+            let _ = state.store.upsert(symbol, tf, &loaded.candles);
+            if let Ok(mut guard) = state.inner.lock() {
+                guard.candle_cache.insert(
+                    cache_key,
+                    (
+                        loaded.candles.clone(),
+                        loaded.source_label.clone(),
+                        loaded.is_live_source,
+                    ),
+                );
+            }
+            let slice = if loaded.candles.len() > limit {
+                loaded.candles[loaded.candles.len() - limit..].to_vec()
+            } else {
+                loaded.candles
+            };
+            (slice, loaded.source_label, loaded.is_live_source)
+        }
+        _ => {
+            if let Ok(stored) = state.store.load_recent(symbol, tf, limit) {
+                if stored.len() >= 20 {
+                    return (stored, "LOCAL CACHE".into(), false);
+                }
+            }
+            let seed = builtin_watchlist()
+                .into_iter()
+                .find(|i| i.symbol.ticker == symbol.ticker)
+                .map(|i| i.seed_price)
+                .unwrap_or(150.0);
+            let synth =
+                generate_synthetic_candles(limit.max(240), seed, timeframe_seconds(tf) as i64);
+            (synth, "OFFLINE SYNTHETIC".into(), false)
+        }
+    }
+}
+
+async fn refresh_watchlist_quotes(state: &DesktopServerState) {
+    let items: Vec<(Symbol, String, AssetClass)> = {
+        let guard = state.inner.lock().expect("workspace mutex");
+        guard
+            .watchlist
+            .iter()
+            .map(|w| {
+                let sym = Symbol::new(w.exchange.clone(), w.ticker.clone());
+                let class = classify_symbol(&sym);
+                (sym, w.name.clone(), class)
+            })
+            .collect()
+    };
+
+    for (sym, name, class) in items {
+        let (candles, _, is_live) =
+            load_series(state, &sym, Timeframe::Minutes(15), 72, true).await;
+        if candles.is_empty() {
+            continue;
+        }
+        let dto = build_quote_from_candles(&sym, &name, class, &candles, is_live);
+        if let Some(last) = candles.last() {
+            check_alerts_and_update_quote(state, &sym.ticker, last.close.to_f64());
+        }
+        {
+            let mut guard = state.inner.lock().expect("workspace mutex");
+            if let Some(slot) = guard.watchlist.iter_mut().find(|w| w.ticker == sym.ticker) {
+                *slot = dto.clone();
+            }
+        }
+        let msg = serde_json::json!({
+            "event": "quote",
+            "item": dto,
+        });
+        let _ = state.ws_tx.send(msg.to_string());
+    }
+}
+
+fn build_quote_from_candles(
+    sym: &Symbol,
+    name: &str,
+    class: AssetClass,
+    candles: &[Candle],
+    is_live: bool,
+) -> WatchlistItemDto {
+    let last = candles.last().map(|c| c.close.to_f64()).unwrap_or(100.0);
+    let lookback = candles.len().saturating_sub(24.min(candles.len()));
+    let slice = if candles.is_empty() {
+        &[]
+    } else {
+        &candles[lookback..]
+    };
+    let open = slice.first().map(|c| c.open.to_f64()).unwrap_or(last);
+    let change = last - open;
+    let change_pct = if open.abs() > 1e-12 {
+        (change / open) * 100.0
+    } else {
+        0.0
+    };
+    let high = slice.iter().map(|c| c.high.to_f64()).fold(last, f64::max);
+    let low = slice.iter().map(|c| c.low.to_f64()).fold(last, f64::min);
+    let volume: f64 = slice.iter().map(|c| c.volume.to_f64()).sum();
+    let spark_start = candles.len().saturating_sub(28);
+    let sparkline = candles[spark_start..]
+        .iter()
+        .map(|c| c.close.to_f64())
+        .collect();
+
+    WatchlistItemDto {
+        exchange: sym.exchange.clone(),
+        ticker: sym.ticker.clone(),
+        symbol_key: format!("{}:{}", sym.exchange, sym.ticker),
+        name: name.to_string(),
+        asset_class: class.badge().to_string(),
+        price: last,
+        change,
+        change_pct,
+        high,
+        low,
+        volume,
+        sparkline,
+        is_live,
+    }
+}
+
+fn check_alerts_and_update_quote(state: &DesktopServerState, ticker: &str, price: f64) {
+    let mut fired = Vec::new();
+    if let Ok(mut guard) = state.inner.lock() {
+        if let Some(item) = guard.watchlist.iter_mut().find(|w| w.ticker == ticker) {
+            let base = (item.price - item.change).max(1e-12);
+            item.price = price;
+            item.change = price - base;
+            item.change_pct = (item.change / base) * 100.0;
+            item.high = item.high.max(price);
+            item.low = item.low.min(price);
+        }
+
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+
+        for alert in &mut guard.alerts {
+            if alert.triggered || !alert.symbol_key.ends_with(ticker) {
+                continue;
+            }
+            let hit = match alert.condition.as_str() {
+                "above" | "crossing_up" | ">=" => price >= alert.target_price,
+                "below" | "crossing_down" | "<=" => price <= alert.target_price,
+                _ => false,
+            };
+            if hit {
+                alert.triggered = true;
+                alert.triggered_at_ms = Some(now_ms);
+                fired.push(alert.clone());
+            }
+        }
+    }
+
+    for alert in fired {
+        let msg = serde_json::json!({
+            "event": "alert_triggered",
+            "alert": alert,
+        });
+        let _ = state.ws_tx.send(msg.to_string());
+    }
+}
+
+fn build_provider_dtos(state: &DesktopServerState) -> Vec<ProviderDto> {
+    AiProvider::ALL
+        .iter()
+        .map(|&p| ProviderDto {
+            id: p.id(),
+            name: p.display_name(),
+            default_model: p.default_model(),
+            requires_api_key: p.requires_api_key(),
+            configured: state.keystore.get_key(p).is_some()
+                || EnvKeyStore.get_key(p).is_some()
+                || !p.requires_api_key(),
+        })
+        .collect()
+}
+
+fn parse_provider_id(raw: &str) -> Option<AiProvider> {
+    AiProvider::ALL
+        .iter()
+        .copied()
+        .find(|p| p.id().eq_ignore_ascii_case(raw.trim()))
+}
+
+fn resolve_provider_config(
+    state: &DesktopServerState,
+    guard: &WorkspaceInner,
+) -> Option<ProviderConfig> {
+    let p_id = guard.ai_provider.as_deref()?;
+    let provider = parse_provider_id(p_id)?;
+    let api_key = state
+        .keystore
+        .get_key(provider)
+        .or_else(|| EnvKeyStore.get_key(provider));
+    if provider.requires_api_key() && api_key.is_none() {
+        return None;
+    }
+    let mut cfg = ProviderConfig::new(provider, api_key);
+    if let Some(m) = guard.ai_model.as_deref().filter(|s| !s.trim().is_empty()) {
+        cfg.model = m.to_string();
+    }
+    cfg.base_url = guard.ai_base_url.clone();
+    Some(cfg)
+}
+
+pub fn parse_timeframe(raw: &str) -> Option<Timeframe> {
+    match raw.trim() {
+        "1s" => Some(Timeframe::Seconds(1)),
+        "1m" => Some(Timeframe::Minutes(1)),
+        "5m" => Some(Timeframe::Minutes(5)),
+        "15m" => Some(Timeframe::Minutes(15)),
+        "30m" => Some(Timeframe::Minutes(30)),
+        "1h" | "1H" => Some(Timeframe::Hours(1)),
+        "4h" | "4H" => Some(Timeframe::Hours(4)),
+        "1D" | "1d" => Some(Timeframe::Days(1)),
+        "1W" | "1w" => Some(Timeframe::Weeks(1)),
+        _ => None,
+    }
+}
+
+pub fn timeframe_seconds(tf: Timeframe) -> u64 {
+    match tf {
+        Timeframe::Seconds(s) => s as u64,
+        Timeframe::Minutes(m) => (m as u64) * 60,
+        Timeframe::Hours(h) => (h as u64) * 3_600,
+        Timeframe::Days(d) => (d as u64) * 86_400,
+        Timeframe::Weeks(w) => (w as u64) * 604_800,
+        Timeframe::Months(m) => (m as u64) * 2_592_000,
+        _ => 900,
+    }
+}

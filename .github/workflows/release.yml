@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.8.0)"
+        description: "Release tag (e.g. v0.9.0)"
         required: true
-        default: "v0.8.0"
+        default: "v0.9.0"
 
 permissions:
   contents: write
@@ -127,10 +127,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux graphics dev & packaging dependencies
+      - name: Install Linux WebKit2GTK dev & packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev pkg-config file libfuse2
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev pkg-config file libfuse2
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -188,12 +188,12 @@ jobs:
               "Section: utils",
               "Priority: optional",
               "Architecture: amd64",
-              "Depends: libc6, libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libgl1",
+              "Depends: libc6, libgcc-s1, libgtk-3-0, libwebkit2gtk-4.1-0",
               "Maintainer: MahanYTT <https://candel.app>",
               "Homepage: https://candel.app",
               "Description: Candel - Native Rust charting and AI trading terminal",
-              " GPU-accelerated Stocks and Crypto charting, BYOK AI Copilot, 4-Agent Market",
-              " Council, walk-forward Strategy Lab, and zero-lookahead Bar Replay.",
+              " Multi-asset Stocks, ETFs, and Crypto charting with built-in BYOK AI Copilot,",
+              " 4-Agent Market Council, walk-forward Strategy Lab, and zero-lookahead Bar Replay.",
               "",
           ])
           pathlib.Path("deb-root/DEBIAN/control").write_text(control)
