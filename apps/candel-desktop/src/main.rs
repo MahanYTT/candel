@@ -33,10 +33,14 @@ use candel_render::ChartCamera;
 use candel_script::{SandboxLimits, DEFAULT_EMA_CROSS_SCRIPT};
 use candel_store::LocalCandleStore;
 use chart_view::{
-    format_price, render_chart_workspace, ChartOverlayFlags, IndicatorSeries, SymbolHudInfo,
+    format_price, paint_sparkline, render_chart_workspace, ChartOverlayFlags, IndicatorSeries,
+    SymbolHudInfo,
 };
-use eframe::egui::{self, Color32, RichText, Stroke};
-use icons::{icon_button, paint_brand_mark, IconKind};
+use eframe::egui::{self, pos2, Color32, Pos2, Rect, ResizeDirection, RichText, Stroke};
+use icons::{
+    header_icon_button, paint_precision_icon, tool_rail_button, window_control_button, IconKind,
+    WinBtnKind,
+};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -48,17 +52,20 @@ use std::{
     time::Duration,
 };
 use theme::{
-    card_frame, dock_frame, font_mono, font_regular, font_semibold, indicator_chip, install_fonts,
-    load_app_icon, muted_text, pill_action_button, seg_button, CandelPalette, ThemeMode,
+    compact_button, configure_rendering_and_fonts, font_mono, font_regular, font_semibold,
+    ghost_tab_pill, load_app_icon, muted_text, snap_px, surface_card, underline_panel_tab,
+    v_divider, BrandTextures, CandelPalette, ThemeMode,
 };
 use updater::{ReleaseUpdate, UpdateState};
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
+        multisampling: 4,
         viewport: egui::ViewportBuilder::default()
             .with_title("Candel")
-            .with_inner_size([1540.0_f32, 940.0_f32])
-            .with_min_inner_size([1080.0_f32, 680.0_f32])
+            .with_decorations(false)
+            .with_inner_size([1480.0_f32, 900.0_f32])
+            .with_min_inner_size([1024.0_f32, 640.0_f32])
             .with_icon(load_app_icon()),
         ..Default::default()
     };
@@ -66,7 +73,7 @@ fn main() -> eframe::Result<()> {
         "Candel",
         options,
         Box::new(|cc| {
-            install_fonts(&cc.egui_ctx);
+            configure_rendering_and_fonts(&cc.egui_ctx);
             Ok(Box::new(CandelApp::new(&cc.egui_ctx)))
         }),
     )
@@ -85,10 +92,10 @@ enum ActiveTool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorkspaceTab {
-    Markets,
-    Ai,
+    Watchlist,
+    Copilot,
     Strategy,
-    Layers,
+    Objects,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +125,16 @@ impl CopilotBackend {
     }
 }
 
+fn scan_rule_label(rule: ScanRule) -> &'static str {
+    match rule {
+        ScanRule::Breakout => "60-Bar Breakout",
+        ScanRule::SqueezeExpansion => "Bollinger Squeeze",
+        ScanRule::TrendPullback => "EMA 20 Pullback",
+        ScanRule::OversoldReversal => "Oversold RSI",
+        ScanRule::HighMomentum => "High Momentum",
+    }
+}
+
 struct IndicatorCache {
     ema20: Vec<Option<f64>>,
     ema50: Vec<Option<f64>>,
@@ -133,7 +150,7 @@ impl IndicatorCache {
             ema20: Ema::compute_closes(candles, 20),
             ema50: Ema::compute_closes(candles, 50),
             bb20: BollingerBands::compute_closes(candles, 20, 2.0),
-            vwap: Vwap::compute(candles, Some(86_400_000_000_000)),
+            vwap: Vwap::compute_daily_session(candles),
             supertrend: Supertrend::compute(candles, 10, 3.0),
             rsi14: Rsi::compute_closes(candles, 14),
         }
@@ -179,8 +196,8 @@ enum AppAsyncEvent {
 struct CandelApp {
     theme_mode: ThemeMode,
     palette: CandelPalette,
+    brand_textures: BrandTextures,
 
-    // Market & Chart Data
     router: MarketRouter,
     local_store: Option<Arc<LocalCandleStore>>,
     watchlist: Vec<InstrumentInfo>,
@@ -200,12 +217,11 @@ struct CandelApp {
     is_loading_series: bool,
     stream_gen: Arc<AtomicU64>,
 
-    // Symbol Search Spotlight Modal (`Ctrl+K`)
     symbol_modal_open: bool,
     symbol_modal_query: String,
     symbol_modal_just_opened: bool,
+    indicators_popover_open: bool,
 
-    // Tools & Overlays
     active_tool: ActiveTool,
     pending_anchor: Option<AnchorPoint>,
     magnet_mode: bool,
@@ -221,11 +237,9 @@ struct CandelApp {
     show_rsi: bool,
     status_msg: String,
 
-    // Market Scanner
     scan_rule: ScanRule,
     scan_hits: Vec<ScannerHit>,
 
-    // AI Copilot & Council
     ai_backend: CopilotBackend,
     ai_model: String,
     ai_api_key: String,
@@ -235,7 +249,6 @@ struct CandelApp {
     ai_last_plan: Option<CopilotPlan>,
     last_council: Option<CouncilVerdict>,
 
-    // Scripting, Backtesting, Walk-Forward Lab & Bar Replay
     script_source: String,
     last_backtest: Option<BacktestReport>,
     script_error: Option<String>,
@@ -243,10 +256,8 @@ struct CandelApp {
     replay_active: bool,
     replay_session: BarReplaySession,
 
-    // Native Self-Updater
     update_state: UpdateState,
 
-    // Unified async event channel
     ev_tx: Sender<AppAsyncEvent>,
     ev_rx: Receiver<AppAsyncEvent>,
 }
@@ -256,6 +267,7 @@ impl CandelApp {
         let theme_mode = ThemeMode::Dark;
         let palette = CandelPalette::for_mode(theme_mode);
         palette.apply(ctx);
+        let brand_textures = BrandTextures::load(ctx);
 
         let watchlist = builtin_watchlist();
         let initial_sym = Symbol::new("NASDAQ", "NVDA");
@@ -287,6 +299,7 @@ impl CandelApp {
         let mut app = Self {
             theme_mode,
             palette,
+            brand_textures,
             router: MarketRouter::new(),
             local_store,
             watchlist,
@@ -306,16 +319,17 @@ impl CandelApp {
             symbol_modal_open: false,
             symbol_modal_query: String::new(),
             symbol_modal_just_opened: false,
+            indicators_popover_open: false,
             active_tool: ActiveTool::Cursor,
             pending_anchor: None,
             magnet_mode: true,
             show_ai_layers: true,
             show_right_panel: true,
-            workspace_tab: WorkspaceTab::Markets,
+            workspace_tab: WorkspaceTab::Watchlist,
             show_volume: true,
             show_ema20: true,
             show_ema50: false,
-            show_bb: true,
+            show_bb: false,
             show_vwap: true,
             show_supertrend: false,
             show_rsi: false,
@@ -347,6 +361,21 @@ impl CandelApp {
         app.spawn_watchlist_hydration(ctx);
         app.spawn_update_check(ctx);
         app
+    }
+
+    fn active_indicator_count(&self) -> usize {
+        [
+            self.show_volume,
+            self.show_ema20,
+            self.show_ema50,
+            self.show_vwap,
+            self.show_bb,
+            self.show_supertrend,
+            self.show_rsi,
+        ]
+        .into_iter()
+        .filter(|b| *b)
+        .count()
     }
 
     fn current_instrument_name(&self) -> &str {
@@ -399,7 +428,6 @@ impl CandelApp {
             self.camera.auto_fit_y(&disp);
         }
 
-        // Update quote summary for active symbol
         if self.raw_candles.len() >= 2 {
             let last = self.raw_candles[self.raw_candles.len() - 1].close.to_f64();
             let base_idx = self.raw_candles.len().saturating_sub(24);
@@ -442,7 +470,6 @@ impl CandelApp {
                 },
             ));
         }
-        // Add custom symbols to watchlist if not already present
         if !self
             .watchlist
             .iter()
@@ -453,7 +480,7 @@ impl CandelApp {
                 0,
                 InstrumentInfo {
                     symbol: symbol.clone(),
-                    name: "Custom Instrument",
+                    name: "Custom",
                     asset_class: class,
                     seed_price: 100.0,
                 },
@@ -480,9 +507,8 @@ impl CandelApp {
     fn request_market_series(&mut self, ctx: &egui::Context, symbol: Symbol, timeframe: Timeframe) {
         let gen = self.stream_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.is_loading_series = true;
-        self.source_label = "LOADING...".into();
+        self.source_label = "LOADING".into();
 
-        // Instant local disk cache hit if available
         if let Some(store) = &self.local_store {
             if let Ok(cached) = store.load_recent(&symbol, timeframe, 500) {
                 if cached.len() >= 40 {
@@ -531,7 +557,6 @@ impl CandelApp {
                     return;
                 }
 
-                // Live streaming loop while this symbol+timeframe remains active!
                 match class {
                     AssetClass::Crypto => {
                         let (btx, mut brx) = tokio::sync::broadcast::channel::<FeedEvent>(256);
@@ -997,8 +1022,8 @@ impl CandelApp {
         }
         self.scan_hits = MarketScanner::scan(&universe, self.scan_rule);
         self.status_msg = format!(
-            "Scanner ({:?}): {} setups found across {} live instruments",
-            self.scan_rule,
+            "Scanner ({}): {} setups found across {} instruments",
+            scan_rule_label(self.scan_rule),
             self.scan_hits.len(),
             universe.len()
         );
@@ -1030,7 +1055,7 @@ impl CandelApp {
                             );
                             self.rebuild_derived(true);
                             self.status_msg = format!(
-                                "Live {} ({}) • {} bars loaded via {}",
+                                "Live {} ({}) • {} bars via {}",
                                 self.bus.state().symbol,
                                 timeframe.label(),
                                 bar_count,
@@ -1046,7 +1071,7 @@ impl CandelApp {
                             self.is_live_source = false;
                             self.rebuild_derived(true);
                             self.status_msg =
-                                format!("Offline mode for {sym} ({err}) — showing simulated feed");
+                                format!("Offline mode for {sym} ({err}) — simulated feed");
                         }
                     }
                 }
@@ -1094,7 +1119,7 @@ impl CandelApp {
                 AppAsyncEvent::UpdateChecked(res) => match res {
                     Ok(Some(upd)) => {
                         self.status_msg = format!(
-                            "Candel {} is available — click Update in the top bar to install",
+                            "Candel {} is ready — click Update in the titlebar to install",
                             upd.version
                         );
                         self.update_state = UpdateState::Available(upd);
@@ -1115,7 +1140,7 @@ impl CandelApp {
                                 installer_path: path,
                             };
                             self.status_msg =
-                                format!("Verified SHA-256 & launched Candel {version} installer");
+                                format!("Verified SHA-256 & launched Candel {version} setup");
                             if should_quit {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             }
@@ -1126,10 +1151,60 @@ impl CandelApp {
                         }
                     },
                     Err(e) => {
-                        self.status_msg = format!("Update verification/download error: {e}");
+                        self.status_msg = format!("Update verification error: {e}");
                         self.update_state = UpdateState::Error(e);
                     }
                 },
+            }
+        }
+    }
+
+    fn handle_frameless_resize(&self, ctx: &egui::Context) {
+        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if is_max {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+            return;
+        };
+
+        let edge = 5.0_f32;
+        let corner = 10.0_f32;
+        let left = pos.x <= screen.left() + edge;
+        let right = pos.x >= screen.right() - edge;
+        let top = pos.y <= screen.top() + edge;
+        let bottom = pos.y >= screen.bottom() - edge;
+
+        let c_left = pos.x <= screen.left() + corner;
+        let c_right = pos.x >= screen.right() - corner;
+        let c_top = pos.y <= screen.top() + corner;
+        let c_bottom = pos.y >= screen.bottom() - corner;
+
+        let dir = if (top && c_left) || (left && c_top) {
+            Some((ResizeDirection::NorthWest, egui::CursorIcon::ResizeNwSe))
+        } else if (top && c_right) || (right && c_top) {
+            Some((ResizeDirection::NorthEast, egui::CursorIcon::ResizeNeSw))
+        } else if (bottom && c_left) || (left && c_bottom) {
+            Some((ResizeDirection::SouthWest, egui::CursorIcon::ResizeNeSw))
+        } else if (bottom && c_right) || (right && c_bottom) {
+            Some((ResizeDirection::SouthEast, egui::CursorIcon::ResizeNwSe))
+        } else if left {
+            Some((ResizeDirection::West, egui::CursorIcon::ResizeHorizontal))
+        } else if right {
+            Some((ResizeDirection::East, egui::CursorIcon::ResizeHorizontal))
+        } else if top {
+            Some((ResizeDirection::North, egui::CursorIcon::ResizeVertical))
+        } else if bottom {
+            Some((ResizeDirection::South, egui::CursorIcon::ResizeVertical))
+        } else {
+            None
+        };
+
+        if let Some((resize_dir, cursor)) = dir {
+            ctx.set_cursor_icon(cursor);
+            if ctx.input(|i| i.pointer.primary_pressed()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(resize_dir));
             }
         }
     }
@@ -1148,6 +1223,8 @@ impl CandelApp {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.symbol_modal_open {
                 self.symbol_modal_open = false;
+            } else if self.indicators_popover_open {
+                self.indicators_popover_open = false;
             } else {
                 self.active_tool = ActiveTool::Cursor;
                 self.pending_anchor = None;
@@ -1196,31 +1273,49 @@ impl CandelApp {
         }
     }
 
-    fn render_top_header(&mut self, ctx: &egui::Context) {
+    fn render_custom_titlebar(&mut self, ctx: &egui::Context) -> Option<Pos2> {
         let pal = self.palette;
-        egui::TopBottomPanel::top("candel_top_header")
-            .exact_height(48.0)
+        let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let mut indicators_anchor: Option<Pos2> = None;
+
+        egui::TopBottomPanel::top("candel_frameless_titlebar")
+            .exact_height(38.0)
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_chrome)
-                    .inner_margin(egui::Margin::symmetric(12.0_f32, 8.0_f32)),
+                    .inner_margin(egui::Margin {
+                        left: 11.0,
+                        right: 0.0,
+                        top: 0.0,
+                        bottom: 0.0,
+                    }),
             )
             .show(ctx, |ui| {
+                let bar_rect = ui.max_rect();
+                // Background drag-to-move & double-click-to-maximize sense placed BEFORE child widgets
+                let drag_resp = ui.interact(
+                    bar_rect,
+                    ui.id().with("frameless_title_drag"),
+                    egui::Sense::click_and_drag(),
+                );
+
                 ui.horizontal_centered(|ui| {
-                    // 1. Sculptural Candel Brand Mark + Wordmark
-                    let (logo_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(26.0, 20.0), egui::Sense::hover());
-                    paint_brand_mark(ui.painter(), logo_rect, pal.ink_primary, pal.indigo_bright);
+                    ui.spacing_mut().item_spacing.x = 3.0;
+
+                    // 1. HiDPI 8x-Supersampled Anti-Aliased Brand Mark + Wordmark
+                    let tex = self.brand_textures.for_mode(self.theme_mode);
+                    ui.add(egui::Image::new((tex.id(), egui::vec2(20.0, 15.7))));
+                    ui.add_space(3.0);
                     ui.label(
                         RichText::new("Candel")
-                            .font(font_semibold(15.5))
+                            .font(font_semibold(13.0))
                             .color(pal.ink_primary),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
+                    v_divider(ui, &pal);
 
-                    // 2. Active Symbol Spotlight Trigger Pill (`Ctrl+K`)
+                    // 2. Clean Borderless Symbol Trigger (`Ctrl+K`)
                     let sym = self.bus.state().symbol.clone();
-                    let class = classify_symbol(&sym);
                     let last_close = self
                         .raw_candles
                         .last()
@@ -1232,82 +1327,99 @@ impl CandelApp {
                         .map(|q| q.change_pct)
                         .unwrap_or(0.0);
 
-                    dock_frame(&pal).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let sym_btn = seg_button(
-                                ui,
-                                &pal,
-                                &format!("{}  ·  {}", sym.ticker, class.badge()),
-                                true,
-                                false,
-                            );
-                            if sym_btn
-                                .on_hover_text("Search Stocks, ETFs & Crypto (Ctrl+K or /)")
-                                .clicked()
-                            {
-                                self.symbol_modal_open = true;
-                                self.symbol_modal_query.clear();
-                                self.symbol_modal_just_opened = true;
-                            }
+                    let sym_txt = format!("{}   {}", sym.ticker, format_price(last_close));
+                    let g_sym = ui.painter().layout_no_wrap(
+                        sym_txt.clone(),
+                        font_semibold(12.0),
+                        pal.ink_primary,
+                    );
+                    let pct_txt = format!("{pct:+.2}%");
+                    let pct_col = if pct >= 0.0 { pal.bull } else { pal.bear };
+                    let g_pct =
+                        ui.painter()
+                            .layout_no_wrap(pct_txt.clone(), font_mono(10.5), pct_col);
 
-                            ui.label(
-                                RichText::new(format_price(last_close))
-                                    .font(font_mono(12.0))
-                                    .color(pal.ink_primary),
-                            );
-                            let chg_col = if pct >= 0.0 { pal.bull } else { pal.bear };
-                            ui.label(
-                                RichText::new(format!("{pct:+.2}% "))
-                                    .font(font_mono(11.0))
-                                    .color(chg_col),
-                            );
-                        });
-                    });
+                    let trig_w = 22.0 + g_sym.size().x + 8.0 + g_pct.size().x + 10.0;
+                    let (trect, tresp) =
+                        ui.allocate_exact_size(egui::vec2(trig_w, 25.0), egui::Sense::click());
+                    if tresp.hovered() || self.symbol_modal_open {
+                        ui.painter().rect_filled(trect, 5.0, pal.bg_hover);
+                    }
+                    let s_icon_r = Rect::from_center_size(
+                        pos2(trect.left() + 11.0, trect.center().y),
+                        egui::vec2(11.5, 11.5),
+                    );
+                    paint_precision_icon(
+                        ui.painter(),
+                        s_icon_r,
+                        IconKind::Search,
+                        pal.ink_muted,
+                        &pal,
+                        ctx.pixels_per_point(),
+                    );
+                    ui.painter().text(
+                        pos2(trect.left() + 21.0, trect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        sym_txt,
+                        font_semibold(12.0),
+                        pal.ink_primary,
+                    );
+                    ui.painter().text(
+                        pos2(trect.right() - 7.0, trect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        pct_txt,
+                        font_mono(10.5),
+                        pct_col,
+                    );
+                    if tresp
+                        .on_hover_text("Symbol Search — Stocks, ETFs & Crypto (Ctrl+K)")
+                        .clicked()
+                    {
+                        self.symbol_modal_open = !self.symbol_modal_open;
+                        if self.symbol_modal_open {
+                            self.symbol_modal_query.clear();
+                            self.symbol_modal_just_opened = true;
+                        }
+                    }
 
-                    ui.add_space(4.0);
+                    v_divider(ui, &pal);
 
-                    // 3. Timeframe Segmented Dock
+                    // 3. Minimal Ghost Timeframe Strip
                     let active_tf = self.bus.state().timeframe;
                     let mut next_tf = None;
-                    dock_frame(&pal).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        for (tf, lbl) in [
-                            (Timeframe::Minutes(1), "1m"),
-                            (Timeframe::Minutes(5), "5m"),
-                            (Timeframe::Minutes(15), "15m"),
-                            (Timeframe::Hours(1), "1H"),
-                            (Timeframe::Hours(4), "4H"),
-                            (Timeframe::Days(1), "1D"),
-                            (Timeframe::Weeks(1), "1W"),
-                        ] {
-                            if seg_button(ui, &pal, lbl, active_tf == tf, true).clicked() {
-                                next_tf = Some(tf);
-                            }
+                    for (tf, lbl) in [
+                        (Timeframe::Minutes(1), "1m"),
+                        (Timeframe::Minutes(5), "5m"),
+                        (Timeframe::Minutes(15), "15m"),
+                        (Timeframe::Hours(1), "1H"),
+                        (Timeframe::Hours(4), "4H"),
+                        (Timeframe::Days(1), "1D"),
+                        (Timeframe::Weeks(1), "1W"),
+                    ] {
+                        if ghost_tab_pill(ui, &pal, lbl, active_tf == tf, true).clicked() {
+                            next_tf = Some(tf);
                         }
-                    });
+                    }
                     if let Some(tf) = next_tf {
                         self.select_timeframe(ctx, tf);
                     }
 
-                    ui.add_space(4.0);
+                    v_divider(ui, &pal);
 
-                    // 4. Chart Type Segmented Dock
+                    // 4. Minimal Ghost Chart Style Strip
                     let cur_ct = self.bus.state().chart_type;
                     let mut next_ct = None;
-                    dock_frame(&pal).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        for (ct, lbl) in [
-                            (ChartType::Candles, "Candles"),
-                            (ChartType::HollowCandles, "Hollow"),
-                            (ChartType::HeikinAshi, "Heikin"),
-                            (ChartType::Area, "Area"),
-                            (ChartType::Line, "Line"),
-                        ] {
-                            if seg_button(ui, &pal, lbl, cur_ct == ct, false).clicked() {
-                                next_ct = Some(ct);
-                            }
+                    for (ct, lbl) in [
+                        (ChartType::Candles, "Candles"),
+                        (ChartType::HollowCandles, "Hollow"),
+                        (ChartType::HeikinAshi, "Heikin"),
+                        (ChartType::Area, "Area"),
+                        (ChartType::Line, "Line"),
+                    ] {
+                        if ghost_tab_pill(ui, &pal, lbl, cur_ct == ct, false).clicked() {
+                            next_ct = Some(ct);
                         }
-                    });
+                    }
                     if let Some(ct) = next_ct {
                         let _ = self.bus.dispatch(CommandEnvelope::new(
                             Actor::Human,
@@ -1315,17 +1427,60 @@ impl CandelApp {
                         ));
                     }
 
+                    v_divider(ui, &pal);
 
+                    // 5. Clean TradingView-style `Indicators` Popover Trigger with Sliders icon
+                    if header_icon_button(
+                        ui,
+                        &pal,
+                        IconKind::IndicatorsSliders,
+                        self.indicators_popover_open,
+                        "Indicators & Overlays",
+                    )
+                    .clicked()
+                    {
+                        self.indicators_popover_open = !self.indicators_popover_open;
+                    }
+                    let ind_lbl = format!("Indicators ({})", self.active_indicator_count());
+                    let ind_resp =
+                        ghost_tab_pill(ui, &pal, &ind_lbl, self.indicators_popover_open, false);
+                    indicators_anchor = Some(pos2(ind_resp.rect.left(), bar_rect.bottom() + 4.0));
+                    if ind_resp
+                        .on_hover_text("Toggle chart overlays & oscillators")
+                        .clicked()
+                    {
+                        self.indicators_popover_open = !self.indicators_popover_open;
+                    }
 
-                    // Right-aligned controls
+                    // 6. Flush Right Window Controls + App Actions
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icon_button(
+                        ui.spacing_mut().item_spacing.x = 0.0;
+
+                        if window_control_button(ui, &pal, WinBtnKind::Close).clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        let max_icon = if is_maximized {
+                            WinBtnKind::Restore
+                        } else {
+                            WinBtnKind::Maximize
+                        };
+                        if window_control_button(ui, &pal, max_icon).clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
+                        }
+                        if window_control_button(ui, &pal, WinBtnKind::Minimize).clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+
+                        ui.add_space(4.0);
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        v_divider(ui, &pal);
+
+                        if header_icon_button(
                             ui,
                             &pal,
                             IconKind::Sidebar,
                             self.show_right_panel,
-                            "Toggle Workspace Panel",
-                            30.0,
+                            "Toggle Right Panel",
                         )
                         .clicked()
                         {
@@ -1336,13 +1491,12 @@ impl CandelApp {
                             ThemeMode::Dark => IconKind::Sun,
                             ThemeMode::Light => IconKind::Moon,
                         };
-                        if icon_button(
+                        if header_icon_button(
                             ui,
                             &pal,
                             theme_icon,
                             false,
                             "Switch Dark / Light Theme",
-                            30.0,
                         )
                         .clicked()
                         {
@@ -1354,18 +1508,18 @@ impl CandelApp {
                             self.palette.apply(ctx);
                         }
 
-                        // Native Auto-Updater Pill
+                        // Native Auto-Updater Badge
                         match self.update_state.clone() {
                             UpdateState::Available(upd) => {
                                 let mb = (upd.asset_size_bytes as f64) / (1024.0 * 1024.0);
                                 let tip = format!(
-                                    "Download {} ({:.1} MB), verify SHA-256 & launch native installer",
+                                    "Download {} ({:.1} MB), verify SHA-256 & install",
                                     upd.asset_name, mb
                                 );
                                 let lbl = format!("Update {}", upd.version);
-                                if icon_button(ui, &pal, IconKind::Download, true, &tip, 30.0)
+                                if header_icon_button(ui, &pal, IconKind::Download, true, &tip)
                                     .clicked()
-                                    || pill_action_button(ui, &pal, &lbl, true, true)
+                                    || compact_button(ui, &pal, &lbl, true, true)
                                         .on_hover_text(&tip)
                                         .clicked()
                                 {
@@ -1373,7 +1527,7 @@ impl CandelApp {
                                 }
                             }
                             UpdateState::Downloading { version } => {
-                                pill_action_button(
+                                compact_button(
                                     ui,
                                     &pal,
                                     &format!("Updating {version}..."),
@@ -1385,10 +1539,10 @@ impl CandelApp {
                                 version,
                                 installer_path,
                             } => {
-                                if pill_action_button(
+                                if compact_button(
                                     ui,
                                     &pal,
-                                    &format!("Run {version} Setup"),
+                                    &format!("Install {version}"),
                                     true,
                                     true,
                                 )
@@ -1399,13 +1553,17 @@ impl CandelApp {
                             }
                             other => {
                                 let tip = match other {
-                                    UpdateState::UpToDate(v) => format!("Up to date ({v}) — click to re-check"),
-                                    UpdateState::Error(e) => format!("Update check note: {e} — click to retry"),
+                                    UpdateState::UpToDate(v) => {
+                                        format!("Up to date ({v}) — click to check updates")
+                                    }
+                                    UpdateState::Error(e) => {
+                                        format!("Updater note: {e} — click to retry")
+                                    }
                                     UpdateState::Checking => "Checking GitHub Releases...".into(),
-                                    _ => "Click to check GitHub Releases for updates".into(),
+                                    _ => "Check for updates".into(),
                                 };
                                 let ver_lbl = format!("v{}", env!("CARGO_PKG_VERSION"));
-                                if pill_action_button(ui, &pal, &ver_lbl, false, true)
+                                if ghost_tab_pill(ui, &pal, &ver_lbl, false, true)
                                     .on_hover_text(tip)
                                     .clicked()
                                 {
@@ -1414,19 +1572,19 @@ impl CandelApp {
                             }
                         }
 
-                        if icon_button(ui, &pal, IconKind::Redo, false, "Redo (Ctrl+Y)", 30.0)
+                        if header_icon_button(ui, &pal, IconKind::Redo, false, "Redo (Ctrl+Y)")
                             .clicked()
                         {
                             let _ = self.bus.redo();
                         }
-                        if icon_button(ui, &pal, IconKind::Undo, false, "Undo (Ctrl+Z)", 30.0)
+                        if header_icon_button(ui, &pal, IconKind::Undo, false, "Undo (Ctrl+Z)")
                             .clicked()
                         {
                             let _ = self.bus.undo();
                         }
 
-                        if pill_action_button(ui, &pal, "AI Structure", true, !self.ai_busy)
-                            .on_hover_text("Draw instant market structure, liquidity & 2.5R setup")
+                        if compact_button(ui, &pal, "AI Structure", true, !self.ai_busy)
+                            .on_hover_text("Plot market structure, liquidity zones & 2.5R setup")
                             .clicked()
                         {
                             self.trigger_copilot(ctx, true);
@@ -1434,50 +1592,148 @@ impl CandelApp {
                     });
                 });
 
-                // Subtle bottom hairline border
-                let r = ui.max_rect();
+                if drag_resp.double_clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
+                } else if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+
+                let by = snap_px(bar_rect.bottom(), ctx.pixels_per_point());
                 ui.painter().line_segment(
-                    [
-                        egui::pos2(r.left() - 12.0, r.bottom() + 8.0),
-                        egui::pos2(r.right() + 12.0, r.bottom() + 8.0),
-                    ],
+                    [pos2(bar_rect.left() - 12.0, by), pos2(bar_rect.right(), by)],
                     Stroke::new(1.0_f32, pal.border_subtle),
                 );
+            });
+
+        indicators_anchor
+    }
+
+    fn render_indicators_popover(&mut self, ctx: &egui::Context, anchor: Option<Pos2>) {
+        if !self.indicators_popover_open {
+            return;
+        }
+        let pal = self.palette;
+        let pos = anchor.unwrap_or(pos2(420.0, 42.0));
+
+        egui::Window::new("IndicatorsPopover")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(pos)
+            .fixed_size(egui::vec2(216.0, 224.0))
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.bg_chrome)
+                    .stroke(Stroke::new(1.0_f32, pal.border_strong))
+                    .rounding(egui::Rounding::same(9.0_f32))
+                    .inner_margin(egui::Margin::same(10.0_f32))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0_f32, 10.0_f32),
+                        blur: 24.0_f32,
+                        spread: 0.0_f32,
+                        color: Color32::from_black_alpha(120),
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Indicators & Overlays")
+                            .font(font_semibold(11.5))
+                            .color(pal.ink_primary),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ghost_tab_pill(ui, &pal, "Done", false, false).clicked() {
+                            self.indicators_popover_open = false;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+
+                let items: [(&str, Color32, bool, usize); 7] = [
+                    ("Volume Histogram", pal.bull, self.show_volume, 0),
+                    ("EMA 20", pal.amber, self.show_ema20, 1),
+                    (
+                        "EMA 50",
+                        Color32::from_rgb(249, 115, 22),
+                        self.show_ema50,
+                        2,
+                    ),
+                    ("Session VWAP (Daily)", pal.cyan, self.show_vwap, 3),
+                    (
+                        "Bollinger Bands (20, 2)",
+                        pal.indigo_bright,
+                        self.show_bb,
+                        4,
+                    ),
+                    ("Supertrend (10, 3)", pal.bull, self.show_supertrend, 5),
+                    ("RSI Oscillator (14)", pal.indigo_bright, self.show_rsi, 6),
+                ];
+
+                for (name, dot_col, enabled, slot) in items {
+                    let (r, resp) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 24.0),
+                        egui::Sense::click(),
+                    );
+                    if resp.clicked() {
+                        match slot {
+                            0 => self.show_volume = !self.show_volume,
+                            1 => self.show_ema20 = !self.show_ema20,
+                            2 => self.show_ema50 = !self.show_ema50,
+                            3 => self.show_vwap = !self.show_vwap,
+                            4 => self.show_bb = !self.show_bb,
+                            5 => self.show_supertrend = !self.show_supertrend,
+                            _ => self.show_rsi = !self.show_rsi,
+                        }
+                    }
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 5.0, pal.bg_hover);
+                    }
+                    ui.painter().circle_filled(
+                        pos2(r.left() + 8.0, r.center().y),
+                        3.0,
+                        if enabled { dot_col } else { pal.ink_muted },
+                    );
+                    ui.painter().text(
+                        pos2(r.left() + 18.0, r.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        name,
+                        if enabled {
+                            font_semibold(11.5)
+                        } else {
+                            font_regular(11.5)
+                        },
+                        if enabled {
+                            pal.ink_primary
+                        } else {
+                            pal.ink_secondary
+                        },
+                    );
+                    if enabled {
+                        ui.painter().text(
+                            pos2(r.right() - 8.0, r.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            "ON",
+                            font_mono(9.5),
+                            pal.indigo_bright,
+                        );
+                    }
+                }
             });
     }
 
     fn render_left_icon_rail(&mut self, ctx: &egui::Context) {
         let pal = self.palette;
-        egui::SidePanel::left("candel_icon_rail")
-            .exact_width(48.0)
+        egui::SidePanel::left("candel_precision_rail")
+            .exact_width(40.0)
             .resizable(false)
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_chrome)
-                    .stroke(Stroke::new(1.0_f32, pal.border_subtle))
-                    .inner_margin(egui::Margin::symmetric(7.0_f32, 10.0_f32)),
+                    .inner_margin(egui::Margin::symmetric(5.0_f32, 8.0_f32)),
             )
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-
-                    if icon_button(
-                        ui,
-                        &pal,
-                        IconKind::Search,
-                        self.symbol_modal_open,
-                        "Symbol Search — Stocks & Crypto (Ctrl+K)",
-                        34.0,
-                    )
-                    .clicked()
-                    {
-                        self.symbol_modal_open = !self.symbol_modal_open;
-                        if self.symbol_modal_open {
-                            self.symbol_modal_just_opened = true;
-                        }
-                    }
-
-                    ui.add_space(4.0);
+                    ui.spacing_mut().item_spacing.y = 4.0;
 
                     let tools = [
                         (ActiveTool::Cursor, IconKind::Crosshair, "Crosshair (Esc)"),
@@ -1509,54 +1765,48 @@ impl CandelApp {
                         ),
                     ];
                     for (tool, icon, tip) in tools {
-                        if icon_button(ui, &pal, icon, self.active_tool == tool, tip, 34.0)
-                            .clicked()
+                        if tool_rail_button(ui, &pal, icon, self.active_tool == tool, tip).clicked()
                         {
                             self.active_tool = tool;
                             self.pending_anchor = None;
                         }
                     }
 
-                    ui.add_space(6.0);
-                    let sep_w = 22.0;
+                    ui.add_space(4.0);
                     let (sr, _) =
-                        ui.allocate_exact_size(egui::vec2(sep_w, 2.0), egui::Sense::hover());
+                        ui.allocate_exact_size(egui::vec2(18.0, 2.0), egui::Sense::hover());
+                    let sy = snap_px(sr.center().y, ctx.pixels_per_point());
                     ui.painter().line_segment(
-                        [
-                            egui::pos2(sr.left(), sr.center().y),
-                            egui::pos2(sr.right(), sr.center().y),
-                        ],
+                        [pos2(sr.left(), sy), pos2(sr.right(), sy)],
                         Stroke::new(1.0_f32, pal.border_subtle),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
 
-                    if icon_button(
+                    if tool_rail_button(
                         ui,
                         &pal,
                         IconKind::Magnet,
                         self.magnet_mode,
                         "OHLC Magnet Snap (M)",
-                        34.0,
                     )
                     .clicked()
                     {
                         self.magnet_mode = !self.magnet_mode;
                     }
 
-                    if icon_button(
+                    if tool_rail_button(
                         ui,
                         &pal,
                         IconKind::SparklesAi,
                         self.show_ai_layers,
-                        "Toggle AI Drawing Layers",
-                        34.0,
+                        "Toggle AI Layers",
                     )
                     .clicked()
                     {
                         self.show_ai_layers = !self.show_ai_layers;
                     }
 
-                    if icon_button(ui, &pal, IconKind::Trash, false, "Clear All Drawings", 34.0)
+                    if tool_rail_button(ui, &pal, IconKind::Trash, false, "Clear All Drawings")
                         .clicked()
                     {
                         let ids: Vec<_> = self.bus.state().drawings.keys().copied().collect();
@@ -1569,6 +1819,13 @@ impl CandelApp {
                         self.status_msg = "Cleared chart drawings".into();
                     }
                 });
+
+                let r = ui.max_rect();
+                let rx = snap_px(r.right() + 5.0, ctx.pixels_per_point());
+                ui.painter().line_segment(
+                    [pos2(rx, r.top() - 8.0), pos2(rx, r.bottom() + 8.0)],
+                    Stroke::new(1.0_f32, pal.border_subtle),
+                );
             });
     }
 
@@ -1577,111 +1834,113 @@ impl CandelApp {
             return;
         }
         let pal = self.palette;
-        egui::SidePanel::right("candel_right_workspace")
-            .exact_width(344.0)
-            .resizable(false)
+        egui::SidePanel::right("candel_right_panel")
+            .default_width(292.0)
+            .width_range(260.0..=420.0)
+            .resizable(true)
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_chrome)
-                    .stroke(Stroke::new(1.0_f32, pal.border_subtle))
-                    .inner_margin(egui::Margin::same(12.0_f32)),
+                    .inner_margin(egui::Margin::symmetric(10.0_f32, 6.0_f32)),
             )
             .show(ctx, |ui| {
-                // 4-tab squircle dock
-                dock_frame(&pal).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        if seg_button(
-                            ui,
-                            &pal,
-                            "Markets",
-                            self.workspace_tab == WorkspaceTab::Markets,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            self.workspace_tab = WorkspaceTab::Markets;
-                        }
-                        if seg_button(
-                            ui,
-                            &pal,
-                            "AI Council",
-                            self.workspace_tab == WorkspaceTab::Ai,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            self.workspace_tab = WorkspaceTab::Ai;
-                        }
-                        if seg_button(
-                            ui,
-                            &pal,
-                            "Strategy",
-                            self.workspace_tab == WorkspaceTab::Strategy,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            self.workspace_tab = WorkspaceTab::Strategy;
-                        }
-                        let obj_cnt = self.bus.state().drawings.len();
-                        let layers_lbl = if obj_cnt > 0 {
-                            format!("Layers ({obj_cnt})")
-                        } else {
-                            "Layers".into()
-                        };
-                        if seg_button(
-                            ui,
-                            &pal,
-                            &layers_lbl,
-                            self.workspace_tab == WorkspaceTab::Layers,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            self.workspace_tab = WorkspaceTab::Layers;
-                        }
-                    });
+                // Clean flush underline tab strip (Linear / TradingView style)
+                let avail_w = ui.available_width();
+                let tab_w = (avail_w / 4.0).floor();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if underline_panel_tab(
+                        ui,
+                        &pal,
+                        "Watchlist",
+                        self.workspace_tab == WorkspaceTab::Watchlist,
+                        tab_w,
+                    )
+                    .clicked()
+                    {
+                        self.workspace_tab = WorkspaceTab::Watchlist;
+                    }
+                    if underline_panel_tab(
+                        ui,
+                        &pal,
+                        "Copilot",
+                        self.workspace_tab == WorkspaceTab::Copilot,
+                        tab_w,
+                    )
+                    .clicked()
+                    {
+                        self.workspace_tab = WorkspaceTab::Copilot;
+                    }
+                    if underline_panel_tab(
+                        ui,
+                        &pal,
+                        "Strategy",
+                        self.workspace_tab == WorkspaceTab::Strategy,
+                        tab_w,
+                    )
+                    .clicked()
+                    {
+                        self.workspace_tab = WorkspaceTab::Strategy;
+                    }
+                    let cnt = self.bus.state().drawings.len();
+                    let obj_lbl = if cnt > 0 {
+                        format!("Objects ({cnt})")
+                    } else {
+                        "Objects".into()
+                    };
+                    if underline_panel_tab(
+                        ui,
+                        &pal,
+                        &obj_lbl,
+                        self.workspace_tab == WorkspaceTab::Objects,
+                        avail_w - tab_w * 3.0,
+                    )
+                    .clicked()
+                    {
+                        self.workspace_tab = WorkspaceTab::Objects;
+                    }
                 });
 
+                let sep_y = snap_px(ui.cursor().top(), ctx.pixels_per_point());
+                let pr = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        pos2(pr.left() - 10.0, sep_y),
+                        pos2(pr.right() + 10.0, sep_y),
+                    ],
+                    Stroke::new(1.0_f32, pal.border_subtle),
+                );
                 ui.add_space(8.0);
 
                 match self.workspace_tab {
-                    WorkspaceTab::Markets => self.render_markets_tab(ctx, ui),
-                    WorkspaceTab::Ai => self.render_ai_tab(ctx, ui),
+                    WorkspaceTab::Watchlist => self.render_watchlist_tab(ctx, ui),
+                    WorkspaceTab::Copilot => self.render_copilot_tab(ctx, ui),
                     WorkspaceTab::Strategy => self.render_strategy_tab(ui),
-                    WorkspaceTab::Layers => self.render_layers_tab(ui),
+                    WorkspaceTab::Objects => self.render_objects_tab(ui),
                 }
+
+                let lx = snap_px(pr.left() - 10.0, ctx.pixels_per_point());
+                ui.painter().line_segment(
+                    [pos2(lx, pr.top() - 6.0), pos2(lx, pr.bottom() + 6.0)],
+                    Stroke::new(1.0_f32, pal.border_subtle),
+                );
             });
     }
 
-    fn render_markets_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+    fn render_watchlist_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let pal = self.palette;
-        dock_frame(&pal).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (flt, lbl) in [
-                    (MarketFilter::All, "All"),
-                    (MarketFilter::Stocks, "Stocks"),
-                    (MarketFilter::Etfs, "ETFs"),
-                    (MarketFilter::Crypto, "Crypto"),
-                ] {
-                    if seg_button(ui, &pal, lbl, self.market_filter == flt, false).clicked() {
-                        self.market_filter = flt;
-                    }
-                }
-            });
-        });
+        let ppp = ctx.pixels_per_point();
 
-        ui.add_space(4.0);
+        // Compact search bar + category filter pills
         ui.horizontal(|ui| {
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.watchlist_search)
-                    .margin(egui::Margin::symmetric(8.0_f32, 6.0_f32))
-                    .hint_text("Filter or type ticker (ASML, SPY)...")
-                    .desired_width(ui.available_width() - 56.0),
+                    .margin(egui::Margin::symmetric(8.0_f32, 5.0_f32))
+                    .hint_text("Filter or open ticker (ASML, SPY)...")
+                    .desired_width(ui.available_width() - 44.0),
             );
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (pill_action_button(
+            if (compact_button(
                 ui,
                 &pal,
                 "Go",
@@ -1699,23 +1958,67 @@ impl CandelApp {
             }
         });
 
-        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (flt, lbl) in [
+                (MarketFilter::All, "All"),
+                (MarketFilter::Stocks, "Stocks"),
+                (MarketFilter::Etfs, "ETFs"),
+                (MarketFilter::Crypto, "Crypto"),
+            ] {
+                if ghost_tab_pill(ui, &pal, lbl, self.market_filter == flt, false).clicked() {
+                    self.market_filter = flt;
+                }
+            }
+        });
+
+        // Subtle table column header
+        let (hdr_r, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), egui::Sense::hover());
+        ui.painter().text(
+            pos2(hdr_r.left() + 6.0, hdr_r.center().y),
+            egui::Align2::LEFT_CENTER,
+            "SYMBOL",
+            font_mono(9.5),
+            pal.ink_muted,
+        );
+        ui.painter().text(
+            pos2(hdr_r.center().x + 8.0, hdr_r.center().y),
+            egui::Align2::CENTER_CENTER,
+            "24B TREND",
+            font_mono(9.5),
+            pal.ink_muted,
+        );
+        ui.painter().text(
+            pos2(hdr_r.right() - 6.0, hdr_r.center().y),
+            egui::Align2::RIGHT_CENTER,
+            "LAST / CHG",
+            font_mono(9.5),
+            pal.ink_muted,
+        );
+
         let q_up = self.watchlist_search.trim().to_uppercase();
         let active_ticker = self.bus.state().symbol.ticker.clone();
         let mut clicked_symbol: Option<Symbol> = None;
+        let scanner_footer_h = if self.scan_hits.is_empty() {
+            66.0
+        } else {
+            128.0
+        };
 
         egui::ScrollArea::vertical()
-            .id_salt("watchlist_scroll")
-            .max_height(ui.available_height() - 185.0)
+            .id_salt("dense_watchlist_scroll")
+            .max_height((ui.available_height() - scanner_footer_h).max(120.0))
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for item in &self.watchlist {
-                    let pass_filter = match self.market_filter {
+                    let pass = match self.market_filter {
                         MarketFilter::All => true,
                         MarketFilter::Stocks => item.asset_class == AssetClass::Stock,
                         MarketFilter::Etfs => item.asset_class == AssetClass::Etf,
                         MarketFilter::Crypto => item.asset_class == AssetClass::Crypto,
                     };
-                    if !pass_filter {
+                    if !pass {
                         continue;
                     }
                     if !q_up.is_empty()
@@ -1730,9 +2033,8 @@ impl CandelApp {
                     let price_val = quote.map(|q| q.last_price).unwrap_or(item.seed_price);
                     let pct_val = quote.map(|q| q.change_pct).unwrap_or(0.0);
 
-                    let row_h = 44.0;
                     let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), row_h),
+                        egui::vec2(ui.available_width(), 34.0),
                         egui::Sense::click(),
                     );
                     if resp.clicked() {
@@ -1740,48 +2042,39 @@ impl CandelApp {
                     }
 
                     if ui.is_rect_visible(rect) {
-                        let fill = if is_active {
-                            pal.indigo_soft
+                        if is_active {
+                            ui.painter().rect_filled(rect, 4.0, pal.bg_surface);
+                            let accent_bar = Rect::from_min_max(
+                                pos2(rect.left(), rect.top() + 5.0),
+                                pos2(rect.left() + 2.0, rect.bottom() - 5.0),
+                            );
+                            ui.painter().rect_filled(accent_bar, 1.0, pal.indigo_bright);
                         } else if resp.hovered() {
-                            pal.bg_hover
-                        } else {
-                            pal.bg_card
-                        };
-                        let border = if is_active {
-                            pal.indigo_bright
-                        } else {
-                            pal.border_subtle
-                        };
-                        ui.painter().rect_filled(rect, 8.0, fill);
-                        ui.painter()
-                            .rect_stroke(rect, 8.0, Stroke::new(1.0_f32, border));
+                            ui.painter().rect_filled(rect, 4.0, pal.bg_hover);
+                        }
 
+                        // Ticker + concise name
                         ui.painter().text(
-                            egui::pos2(rect.left() + 10.0, rect.top() + 7.0),
+                            pos2(rect.left() + 8.0, rect.top() + 5.0),
                             egui::Align2::LEFT_TOP,
                             &item.symbol.ticker,
-                            font_semibold(12.5),
+                            font_semibold(11.5),
                             pal.ink_primary,
                         );
+                        let short_name: std::borrow::Cow<'_, str> = if item.name.len() > 19 {
+                            format!("{}…", &item.name[..18]).into()
+                        } else {
+                            item.name.into()
+                        };
                         ui.painter().text(
-                            egui::pos2(rect.left() + 10.0, rect.bottom() - 7.0),
+                            pos2(rect.left() + 8.0, rect.bottom() - 4.5),
                             egui::Align2::LEFT_BOTTOM,
-                            format!("{} · {}", item.asset_class.badge(), item.name),
-                            font_regular(10.5),
-                            if is_active {
-                                pal.ink_primary
-                            } else {
-                                pal.ink_muted
-                            },
+                            short_name,
+                            font_regular(10.0),
+                            pal.ink_muted,
                         );
 
-                        ui.painter().text(
-                            egui::pos2(rect.right() - 10.0, rect.top() + 7.0),
-                            egui::Align2::RIGHT_TOP,
-                            format_price(price_val),
-                            font_mono(12.0),
-                            pal.ink_primary,
-                        );
+                        // Smooth 4x-MSAA Mini Sparkline in center
                         let p_col = if quote.is_none() {
                             pal.ink_muted
                         } else if pct_val >= 0.0 {
@@ -1789,63 +2082,79 @@ impl CandelApp {
                         } else {
                             pal.bear
                         };
+                        if let Some(q) = quote {
+                            let spark_r = Rect::from_center_size(
+                                pos2(rect.center().x + 10.0, rect.center().y),
+                                egui::vec2(46.0, 14.0),
+                            );
+                            paint_sparkline(ui.painter(), spark_r, &q.candles_15m, p_col);
+                        }
+
+                        // Price + Change %
+                        ui.painter().text(
+                            pos2(rect.right() - 8.0, rect.top() + 5.0),
+                            egui::Align2::RIGHT_TOP,
+                            format_price(price_val),
+                            font_mono(11.0),
+                            pal.ink_primary,
+                        );
                         let p_txt = if quote.is_some() {
                             format!("{pct_val:+.2}%")
                         } else {
-                            "...".into()
+                            "—".into()
                         };
                         ui.painter().text(
-                            egui::pos2(rect.right() - 10.0, rect.bottom() - 7.0),
+                            pos2(rect.right() - 8.0, rect.bottom() - 4.5),
                             egui::Align2::RIGHT_BOTTOM,
                             p_txt,
-                            font_mono(10.5),
+                            font_mono(10.0),
                             p_col,
                         );
+
+                        let by = snap_px(rect.bottom(), ppp);
+                        ui.painter().line_segment(
+                            [pos2(rect.left() + 6.0, by), pos2(rect.right() - 6.0, by)],
+                            Stroke::new(1.0_f32, pal.border_subtle),
+                        );
                     }
-                    ui.add_space(4.0);
                 }
             });
 
-        // Market Scanner Card at bottom of Markets tab
+        // Compact Single-Row Market Scanner Footer (zero awkward text wrapping!)
         ui.add_space(6.0);
-        card_frame(&pal).show(ui, |ui| {
+        surface_card(&pal).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Market Scanner")
-                        .font(font_semibold(12.5))
-                        .color(pal.ink_primary),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if pill_action_button(ui, &pal, "Scan Live", true, true).clicked() {
-                        self.run_market_scanner();
-                    }
-                });
-            });
-            ui.horizontal_wrapped(|ui| {
-                for (rule, lbl) in [
-                    (ScanRule::Breakout, "Breakout"),
-                    (ScanRule::SqueezeExpansion, "Squeeze"),
-                    (ScanRule::TrendPullback, "Pullback"),
-                    (ScanRule::OversoldReversal, "Oversold"),
-                    (ScanRule::HighMomentum, "Momentum"),
-                ] {
-                    if seg_button(ui, &pal, lbl, self.scan_rule == rule, false).clicked() {
-                        self.scan_rule = rule;
-                        self.run_market_scanner();
-                    }
+                egui::ComboBox::from_id_salt("compact_scanner_rule")
+                    .width((ui.available_width() - 62.0).max(110.0))
+                    .selected_text(scan_rule_label(self.scan_rule))
+                    .show_ui(ui, |ui| {
+                        for r in [
+                            ScanRule::Breakout,
+                            ScanRule::SqueezeExpansion,
+                            ScanRule::TrendPullback,
+                            ScanRule::OversoldReversal,
+                            ScanRule::HighMomentum,
+                        ] {
+                            ui.selectable_value(&mut self.scan_rule, r, scan_rule_label(r));
+                        }
+                    });
+                if compact_button(ui, &pal, "Scan", true, true).clicked() {
+                    self.run_market_scanner();
                 }
             });
+
             if !self.scan_hits.is_empty() {
+                ui.add_space(4.0);
                 egui::ScrollArea::vertical()
-                    .id_salt("scanner_hits_scroll")
-                    .max_height(82.0)
+                    .id_salt("scanner_hits_compact")
+                    .max_height(56.0)
                     .show(ui, |ui| {
                         for hit in self.scan_hits.clone() {
                             if ui
                                 .selectable_label(
                                     false,
-                                    RichText::new(format!("{} — {}", hit.symbol, hit.reason))
-                                        .font(font_regular(11.0)),
+                                    RichText::new(format!("{} · {}", hit.symbol, hit.reason))
+                                        .font(font_regular(10.5)),
                                 )
                                 .clicked()
                             {
@@ -1855,12 +2164,6 @@ impl CandelApp {
                             }
                         }
                     });
-            } else {
-                ui.label(muted_text(
-                    &pal,
-                    "Scan Stocks & Crypto for live technical setups.",
-                    11.0,
-                ));
             }
         });
 
@@ -1869,20 +2172,20 @@ impl CandelApp {
         }
     }
 
-    fn render_ai_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+    fn render_copilot_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let pal = self.palette;
         egui::ScrollArea::vertical()
-            .id_salt("ai_tab_scroll")
+            .id_salt("copilot_tab_scroll")
             .show(ui, |ui| {
-                card_frame(&pal).show(ui, |ui| {
+                surface_card(&pal).show(ui, |ui| {
                     ui.label(
-                        RichText::new("Engine (BYOK or Offline)")
-                            .font(font_semibold(12.0))
+                        RichText::new("Model Provider")
+                            .font(font_semibold(11.5))
                             .color(pal.ink_primary),
                     );
-                    ui.add_space(3.0);
                     let prev = self.ai_backend;
                     ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
                         for backend in [
                             CopilotBackend::LocalOffline,
                             CopilotBackend::Provider(AiProvider::OpenAi),
@@ -1890,7 +2193,7 @@ impl CandelApp {
                             CopilotBackend::Provider(AiProvider::Gemini),
                             CopilotBackend::Provider(AiProvider::Ollama),
                         ] {
-                            if seg_button(
+                            if ghost_tab_pill(
                                 ui,
                                 &pal,
                                 backend.short_label(),
@@ -1910,22 +2213,22 @@ impl CandelApp {
                     }
 
                     if let CopilotBackend::Provider(p) = self.ai_backend {
-                        ui.add_space(6.0);
-                        ui.label(muted_text(&pal, "Model", 11.0));
+                        ui.add_space(4.0);
+                        ui.label(muted_text(&pal, "Model", 10.5));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.ai_model)
                                 .desired_width(f32::INFINITY),
                         );
                         if p.requires_api_key() {
-                            ui.label(muted_text(&pal, "API Key (stored locally in session)", 11.0));
+                            ui.label(muted_text(&pal, "API Key (local session)", 10.5));
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.ai_api_key)
                                     .password(true)
-                                    .hint_text("sk-... or leave empty for env var")
+                                    .hint_text("sk-... or env var")
                                     .desired_width(f32::INFINITY),
                             );
                         } else {
-                            ui.label(muted_text(&pal, "Ollama Endpoint", 11.0));
+                            ui.label(muted_text(&pal, "Ollama URL", 10.5));
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.ai_base_url)
                                     .hint_text("http://127.0.0.1:11434")
@@ -1937,28 +2240,23 @@ impl CandelApp {
 
                 ui.add_space(6.0);
 
-                card_frame(&pal).show(ui, |ui| {
-                    ui.label(
-                        RichText::new("Chart Directive")
-                            .font(font_semibold(12.0))
-                            .color(pal.ink_primary),
-                    );
-                    ui.horizontal_wrapped(|ui| {
+                surface_card(&pal).show(ui, |ui| {
+                    ui.horizontal(|ui| {
                         for (chip, full) in [
                             (
-                                "Liquidity & Fibs",
-                                "Mark swing high/low Fib retracement and liquidity demand/supply zones",
+                                "Fibs & Zones",
+                                "Mark swing Fib retracement and institutional demand/supply zones",
                             ),
                             (
-                                "2.5R Setup",
+                                "2.5R Plan",
                                 "Build an ATR-calibrated 2.5R trade plan with invalidation level",
                             ),
                             (
-                                "Key S/R",
-                                "Plot major institutional horizontal support and resistance levels",
+                                "S/R Levels",
+                                "Plot key horizontal support and resistance levels",
                             ),
                         ] {
-                            if seg_button(ui, &pal, chip, false, false).clicked() {
+                            if ghost_tab_pill(ui, &pal, chip, false, false).clicked() {
                                 self.ai_prompt = full.into();
                             }
                         }
@@ -1970,20 +2268,16 @@ impl CandelApp {
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        let lbl = if self.ai_busy {
-                            "Running..."
-                        } else {
-                            "Run Copilot"
-                        };
-                        if pill_action_button(ui, &pal, lbl, true, !self.ai_busy).clicked() {
+                        let lbl = if self.ai_busy { "Running..." } else { "Run" };
+                        if compact_button(ui, &pal, lbl, true, !self.ai_busy).clicked() {
                             self.trigger_copilot(ctx, false);
                         }
-                        if pill_action_button(ui, &pal, "Convene Council", false, !self.ai_busy)
+                        if compact_button(ui, &pal, "4-Agent Council", false, !self.ai_busy)
                             .clicked()
                         {
                             self.trigger_council(ctx);
                         }
-                        if pill_action_button(ui, &pal, "Clear AI", false, true).clicked() {
+                        if compact_button(ui, &pal, "Clear", false, true).clicked() {
                             for layer in ["AI: Structure", "AI: Liquidity", "AI: Scenarios"] {
                                 let _ = self.bus.dispatch(CommandEnvelope::new(
                                     Actor::Human,
@@ -1998,27 +2292,27 @@ impl CandelApp {
 
                 if let Some(plan) = &self.ai_last_plan {
                     ui.add_space(6.0);
-                    card_frame(&pal).show(ui, |ui| {
+                    surface_card(&pal).show(ui, |ui| {
                         let (btxt, bcol) = match plan.bias {
                             MarketBias::Bullish => ("BULLISH", pal.bull),
                             MarketBias::Bearish => ("BEARISH", pal.bear),
                             MarketBias::Neutral => ("NEUTRAL", pal.ink_secondary),
                         };
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(btxt).font(font_semibold(12.0)).color(bcol));
+                            ui.label(RichText::new(btxt).font(font_semibold(11.5)).color(bcol));
                             ui.label(muted_text(
                                 &pal,
                                 format!(
-                                    "• {:.0}% confidence • {} objects drawn",
+                                    "• {:.0}% conf • {} drawings",
                                     plan.confidence * 100.0,
                                     plan.envelopes.len()
                                 ),
-                                11.0,
+                                10.5,
                             ));
                         });
                         ui.label(
                             RichText::new(&plan.summary)
-                                .font(font_regular(12.0))
+                                .font(font_regular(11.5))
                                 .color(pal.ink_secondary),
                         );
                     });
@@ -2026,15 +2320,15 @@ impl CandelApp {
 
                 if let Some(verdict) = &self.last_council {
                     ui.add_space(6.0);
-                    card_frame(&pal).show(ui, |ui| {
+                    surface_card(&pal).show(ui, |ui| {
                         ui.label(
-                            RichText::new("4-Specialist Market Council")
-                                .font(font_semibold(12.5))
+                            RichText::new("Market Council Consensus")
+                                .font(font_semibold(11.5))
                                 .color(pal.ink_primary),
                         );
                         ui.label(
                             RichText::new(&verdict.executive_summary)
-                                .font(font_regular(11.5))
+                                .font(font_regular(11.0))
                                 .color(pal.ink_secondary),
                         );
                         ui.add_space(4.0);
@@ -2044,39 +2338,29 @@ impl CandelApp {
                                 MarketBias::Bearish => pal.bear,
                                 MarketBias::Neutral => pal.ink_muted,
                             };
-                            egui::Frame::none()
-                                .fill(pal.bg_dock)
-                                .rounding(egui::Rounding::same(7.0_f32))
-                                .inner_margin(egui::Margin::same(8.0_f32))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&sp.title)
+                                        .font(font_semibold(11.0))
+                                        .color(pal.ink_primary),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
                                         ui.label(
-                                            RichText::new(&sp.title)
-                                                .font(font_semibold(11.5))
-                                                .color(pal.ink_primary),
+                                            RichText::new(format!(
+                                                "{:?} {:.0}%",
+                                                sp.bias,
+                                                sp.confidence * 100.0
+                                            ))
+                                            .font(font_mono(10.0))
+                                            .color(col),
                                         );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{:?} {:.0}%",
-                                                        sp.bias,
-                                                        sp.confidence * 100.0
-                                                    ))
-                                                    .font(font_mono(10.5))
-                                                    .color(col),
-                                                );
-                                            },
-                                        );
-                                    });
-                                    ui.label(
-                                        RichText::new(&sp.thesis)
-                                            .font(font_regular(11.0))
-                                            .color(pal.ink_secondary),
-                                    );
-                                });
-                            ui.add_space(4.0);
+                                    },
+                                );
+                            });
+                            ui.label(muted_text(&pal, &sp.thesis, 10.5));
+                            ui.add_space(3.0);
                         }
                     });
                 }
@@ -2088,10 +2372,10 @@ impl CandelApp {
         egui::ScrollArea::vertical()
             .id_salt("strategy_tab_scroll")
             .show(ui, |ui| {
-                card_frame(&pal).show(ui, |ui| {
+                surface_card(&pal).show(ui, |ui| {
                     ui.label(
-                        RichText::new("Candel Script (Fuel-Metered Sandbox)")
-                            .font(font_semibold(12.0))
+                        RichText::new("Candel Script")
+                            .font(font_semibold(11.5))
                             .color(pal.ink_primary),
                     );
                     ui.add(
@@ -2102,7 +2386,7 @@ impl CandelApp {
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if pill_action_button(ui, &pal, "Run Backtest", true, true).clicked() {
+                        if compact_button(ui, &pal, "Backtest", true, true).clicked() {
                             let len = self.raw_candles.len();
                             let slice = &self.raw_candles[len.saturating_sub(500)..];
                             match BacktestEngine::run_script(
@@ -2113,7 +2397,7 @@ impl CandelApp {
                             ) {
                                 Ok(rep) => {
                                     self.status_msg = format!(
-                                        "Backtest on {}: {:+.2}% ({} trades, Sharpe {:.2})",
+                                        "Backtest {}: {:+.2}% ({} trades, Sharpe {:.2})",
                                         self.bus.state().symbol.ticker,
                                         rep.metrics.total_return_pct,
                                         rep.metrics.total_trades,
@@ -2125,9 +2409,7 @@ impl CandelApp {
                                 Err(e) => self.script_error = Some(e.to_string()),
                             }
                         }
-                        if pill_action_button(ui, &pal, "Auto-Evolve (70/30)", false, true)
-                            .clicked()
-                        {
+                        if compact_button(ui, &pal, "Evolve (70/30 WF)", false, true).clicked() {
                             let len = self.raw_candles.len();
                             let slice = &self.raw_candles[len.saturating_sub(600)..];
                             let lab = StrategyLab::evolve(slice, &StrategyLabConfig::default());
@@ -2142,7 +2424,7 @@ impl CandelApp {
                                     self.last_backtest = Some(rep);
                                 }
                                 self.status_msg = format!(
-                                    "Evolved winner: {} (OOS {:+.2}%, Sharpe {:.2})",
+                                    "Winner: {} (OOS {:+.2}%, Sharpe {:.2})",
                                     w.name,
                                     w.out_of_sample.total_return_pct,
                                     w.out_of_sample.sharpe_ratio
@@ -2158,10 +2440,10 @@ impl CandelApp {
                         if let Some(w) = &lab.winner {
                             ui.label(
                                 RichText::new(format!(
-                                    "Walk-Forward Winner: {} • OOS {:+.2}% • WF {:.2}",
+                                    "{} • OOS {:+.2}% • WF {:.2}",
                                     w.name, w.out_of_sample.total_return_pct, w.walk_forward_ratio
                                 ))
-                                .font(font_mono(10.5))
+                                .font(font_mono(10.0))
                                 .color(if w.passed_walk_forward {
                                     pal.bull
                                 } else {
@@ -2176,10 +2458,10 @@ impl CandelApp {
                     let m = &report.metrics;
                     let mc = &report.monte_carlo;
                     ui.add_space(6.0);
-                    card_frame(&pal).show(ui, |ui| {
+                    surface_card(&pal).show(ui, |ui| {
                         ui.label(
-                            RichText::new("Deterministic Tear Sheet (500 Monte Carlo)")
-                                .font(font_semibold(12.0))
+                            RichText::new("Tear Sheet (500 Monte Carlo)")
+                                .font(font_semibold(11.5))
                                 .color(pal.ink_primary),
                         );
                         ui.columns(2, |cols| {
@@ -2188,77 +2470,71 @@ impl CandelApp {
                             } else {
                                 pal.bear
                             };
-                            cols[0].label(muted_text(&pal, "Net Return", 10.5));
+                            cols[0].label(muted_text(&pal, "Net Return", 10.0));
                             cols[0].label(
                                 RichText::new(format!("{:+.2}%", m.total_return_pct))
-                                    .font(font_mono(14.0))
+                                    .font(font_mono(13.0))
                                     .color(ret_col),
                             );
-                            cols[0].add_space(4.0);
-                            cols[0].label(muted_text(&pal, "Win Rate / Trades", 10.5));
+                            cols[0].label(muted_text(&pal, "Win Rate", 10.0));
                             cols[0].label(
                                 RichText::new(format!(
                                     "{:.1}% ({})",
                                     m.win_rate_pct, m.total_trades
                                 ))
-                                .font(font_mono(12.5))
+                                .font(font_mono(11.5))
                                 .color(pal.ink_primary),
                             );
 
-                            cols[1].label(muted_text(&pal, "Sharpe / Sortino", 10.5));
+                            cols[1].label(muted_text(&pal, "Sharpe / Sortino", 10.0));
                             cols[1].label(
                                 RichText::new(format!(
                                     "{:.2} / {:.2}",
                                     m.sharpe_ratio, m.sortino_ratio
                                 ))
-                                .font(font_mono(14.0))
+                                .font(font_mono(13.0))
                                 .color(pal.ink_primary),
                             );
-                            cols[1].add_space(4.0);
-                            cols[1].label(muted_text(&pal, "Max Drawdown", 10.5));
+                            cols[1].label(muted_text(&pal, "Max Drawdown", 10.0));
                             cols[1].label(
                                 RichText::new(format!("-{:.2}%", m.max_drawdown_pct.abs()))
-                                    .font(font_mono(12.5))
+                                    .font(font_mono(11.5))
                                     .color(pal.bear),
                             );
                         });
-                        ui.add_space(4.0);
                         ui.label(
                             RichText::new(format!(
-                                "MC P5 / P50 / P95:  ${:.0}  /  ${:.0}  /  ${:.0}",
+                                "MC P5/50/95: ${:.0} / ${:.0} / ${:.0}",
                                 mc.p5_final_equity, mc.p50_final_equity, mc.p95_final_equity
                             ))
-                            .font(font_mono(10.5))
+                            .font(font_mono(10.0))
                             .color(pal.ink_secondary),
                         );
                     });
                 }
 
                 ui.add_space(6.0);
-                card_frame(&pal).show(ui, |ui| {
+                surface_card(&pal).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Zero-Lookahead Bar Replay")
-                                .font(font_semibold(12.0))
+                            RichText::new("Bar Replay")
+                                .font(font_semibold(11.5))
                                 .color(pal.ink_primary),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if indicator_chip(
-                                ui,
-                                &pal,
+                            let lbl = if self.replay_active {
+                                "Active"
+                            } else {
+                                "Enable"
+                            };
+                            if compact_button(ui, &pal, lbl, self.replay_active, true).clicked() {
+                                self.replay_active = !self.replay_active;
                                 if self.replay_active {
-                                    "Live Replay"
-                                } else {
-                                    "Off"
-                                },
-                                &mut self.replay_active,
-                                pal.indigo_bright,
-                            ) && self.replay_active
-                            {
-                                let vis = self.replay_session.visible_candles();
-                                self.camera.left_bar = vis.len().saturating_sub(80) as f64;
-                                self.camera.visible_bars = 80.0;
-                                self.camera.auto_fit_y(vis);
+                                    let vis = self.replay_session.visible_candles();
+                                    self.camera.left_bar = vis.len().saturating_sub(80) as f64;
+                                    self.camera.visible_bars = 80.0;
+                                    self.camera.auto_fit_y(vis);
+                                }
                             }
                         });
                     });
@@ -2266,17 +2542,17 @@ impl CandelApp {
                     let snap = self.replay_session.snapshot();
                     ui.label(
                         RichText::new(format!(
-                            "Bar {}/{}  •  Equity ${:.2} ({:+.2})",
+                            "Bar {}/{} • Eq ${:.2} ({:+.2})",
                             snap.cursor + 1,
                             snap.total_bars,
                             snap.equity,
                             snap.unrealized_pnl
                         ))
-                        .font(font_mono(11.0))
+                        .font(font_mono(10.5))
                         .color(pal.ink_secondary),
                     );
                     ui.horizontal(|ui| {
-                        if pill_action_button(ui, &pal, "+1 Bar", false, true).clicked() {
+                        if compact_button(ui, &pal, "+1", false, true).clicked() {
                             self.replay_session.step_forward(1);
                             if self.replay_active {
                                 let vis = self.replay_session.visible_candles();
@@ -2284,7 +2560,7 @@ impl CandelApp {
                                 self.camera.auto_fit_y(vis);
                             }
                         }
-                        if pill_action_button(ui, &pal, "+5 Bars", false, true).clicked() {
+                        if compact_button(ui, &pal, "+5", false, true).clicked() {
                             self.replay_session.step_forward(5);
                             if self.replay_active {
                                 let vis = self.replay_session.visible_candles();
@@ -2292,18 +2568,18 @@ impl CandelApp {
                                 self.camera.auto_fit_y(vis);
                             }
                         }
-                        if pill_action_button(ui, &pal, "Reset", false, true).clicked() {
+                        if compact_button(ui, &pal, "Reset", false, true).clicked() {
                             self.replay_session.reset(120);
                         }
                     });
                     ui.horizontal(|ui| {
-                        if pill_action_button(ui, &pal, "Buy Long", false, true).clicked() {
+                        if compact_button(ui, &pal, "Long", false, true).clicked() {
                             self.replay_session.open_market(PositionSide::Long, 0.5);
                         }
-                        if pill_action_button(ui, &pal, "Sell Short", false, true).clicked() {
+                        if compact_button(ui, &pal, "Short", false, true).clicked() {
                             self.replay_session.open_market(PositionSide::Short, 0.5);
                         }
-                        if pill_action_button(ui, &pal, "Flatten", false, true).clicked() {
+                        if compact_button(ui, &pal, "Flat", false, true).clicked() {
                             self.replay_session.close_position();
                         }
                     });
@@ -2311,21 +2587,21 @@ impl CandelApp {
             });
     }
 
-    fn render_layers_tab(&mut self, ui: &mut egui::Ui) {
+    fn render_objects_tab(&mut self, ui: &mut egui::Ui) {
         let pal = self.palette;
         let objects: Vec<DrawingObject> = self.bus.state().drawings.values().cloned().collect();
         if objects.is_empty() {
-            card_frame(&pal).show(ui, |ui| {
+            surface_card(&pal).show(ui, |ui| {
                 ui.label(muted_text(
                     &pal,
-                    "No chart objects yet. Use the left icon rail or click AI Structure to plot levels.",
-                    12.0,
+                    "No chart objects yet. Select a tool on the left rail or click AI Structure.",
+                    11.5,
                 ));
             });
             return;
         }
         egui::ScrollArea::vertical()
-            .id_salt("layers_scroll")
+            .id_salt("objects_scroll")
             .show(ui, |ui| {
                 for obj in objects {
                     let is_ai = matches!(obj.author, Actor::Ai { .. });
@@ -2337,34 +2613,29 @@ impl CandelApp {
                         .clone()
                         .unwrap_or_else(|| format!("{:?}", obj.tool));
 
-                    card_frame(&pal).show(ui, |ui| {
+                    surface_card(&pal).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(badge_txt)
-                                    .font(font_mono(10.5))
+                                    .font(font_mono(10.0))
                                     .color(badge_col),
                             );
                             ui.label(
                                 RichText::new(title)
-                                    .font(font_semibold(12.0))
+                                    .font(font_semibold(11.5))
                                     .color(pal.ink_primary),
                             );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label(muted_text(&pal, format!("Layer: {}", obj.layer_id), 10.5));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if pill_action_button(ui, &pal, "Delete", false, true).clicked()
-                                    {
+                                    if compact_button(ui, &pal, "Del", false, true).clicked() {
                                         let _ = self.bus.dispatch(CommandEnvelope::new(
                                             Actor::Human,
                                             ChartCommand::DeleteObject { id: obj.id },
                                         ));
                                     }
                                     if is_ai
-                                        && pill_action_button(ui, &pal, "Keep", false, true)
-                                            .clicked()
+                                        && compact_button(ui, &pal, "Keep", false, true).clicked()
                                     {
                                         let _ = self.bus.dispatch(CommandEnvelope::new(
                                             Actor::Human,
@@ -2388,21 +2659,21 @@ impl CandelApp {
         let mut chosen: Option<Symbol> = None;
         let mut close_modal = false;
 
-        egui::Window::new("Symbol Spotlight")
+        egui::Window::new("SymbolSpotlight")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 74.0))
-            .fixed_size(egui::vec2(480.0, 390.0))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 62.0))
+            .fixed_size(egui::vec2(460.0, 360.0))
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_chrome)
                     .stroke(Stroke::new(1.0_f32, pal.border_strong))
-                    .rounding(egui::Rounding::same(14.0_f32))
-                    .inner_margin(egui::Margin::same(14.0_f32))
+                    .rounding(egui::Rounding::same(11.0_f32))
+                    .inner_margin(egui::Margin::same(12.0_f32))
                     .shadow(egui::epaint::Shadow {
                         offset: egui::vec2(0.0_f32, 16.0_f32),
-                        blur: 40.0_f32,
+                        blur: 36.0_f32,
                         spread: 0.0_f32,
                         color: Color32::from_black_alpha(140),
                     }),
@@ -2410,22 +2681,22 @@ impl CandelApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Search Stocks, ETFs & Crypto")
-                            .font(font_semibold(13.5))
+                        RichText::new("Symbol Search")
+                            .font(font_semibold(12.5))
                             .color(pal.ink_primary),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if seg_button(ui, &pal, "Esc", false, true).clicked() {
+                        if ghost_tab_pill(ui, &pal, "Esc", false, true).clicked() {
                             close_modal = true;
                         }
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(4.0);
 
                 let input_resp = ui.add(
                     egui::TextEdit::singleline(&mut self.symbol_modal_query)
-                        .margin(egui::Margin::symmetric(10.0_f32, 8.0_f32))
-                        .hint_text("Type NVDA, AAPL, TSLA, SPY, ASML, BTCUSDT, SOLUSDT...")
+                        .margin(egui::Margin::symmetric(9.0_f32, 7.0_f32))
+                        .hint_text("Search NVDA, AAPL, TSLA, SPY, ASML, BTCUSDT, SOLUSDT...")
                         .desired_width(f32::INFINITY),
                 );
                 if self.symbol_modal_just_opened {
@@ -2439,7 +2710,7 @@ impl CandelApp {
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical()
                     .id_salt("spotlight_results")
-                    .max_height(295.0)
+                    .max_height(275.0)
                     .show(ui, |ui| {
                         let mut first_match: Option<Symbol> = None;
                         for item in &self.watchlist {
@@ -2456,7 +2727,7 @@ impl CandelApp {
                             let price = quote.map(|s| s.last_price).unwrap_or(item.seed_price);
 
                             let (r, resp) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), 38.0),
+                                egui::vec2(ui.available_width(), 32.0),
                                 egui::Sense::click(),
                             );
                             if resp.clicked() {
@@ -2464,37 +2735,36 @@ impl CandelApp {
                             }
                             if ui.is_rect_visible(r) {
                                 if resp.hovered() {
-                                    ui.painter().rect_filled(r, 7.0, pal.bg_hover);
+                                    ui.painter().rect_filled(r, 5.0, pal.bg_hover);
                                 }
                                 ui.painter().text(
-                                    egui::pos2(r.left() + 8.0, r.center().y),
+                                    pos2(r.left() + 8.0, r.center().y),
                                     egui::Align2::LEFT_CENTER,
                                     format!("{}  ·  {}", item.symbol.ticker, item.name),
-                                    font_semibold(12.5),
+                                    font_semibold(11.5),
                                     pal.ink_primary,
                                 );
                                 ui.painter().text(
-                                    egui::pos2(r.right() - 8.0, r.center().y),
+                                    pos2(r.right() - 8.0, r.center().y),
                                     egui::Align2::RIGHT_CENTER,
                                     format!(
                                         "{}   {}",
                                         item.asset_class.badge(),
                                         format_price(price)
                                     ),
-                                    font_mono(11.0),
+                                    font_mono(10.5),
                                     pal.ink_secondary,
                                 );
                             }
                         }
 
-                        // Direct custom ticker launch option (e.g. ASML, SAP.DE, NFLX, PEPEUSDT)
                         if !q.is_empty() {
                             if let Some(custom_sym) = parse_user_symbol(&q) {
                                 if first_match.is_none() {
                                     first_match = Some(custom_sym.clone());
                                 }
                                 ui.add_space(4.0);
-                                if pill_action_button(
+                                if compact_button(
                                     ui,
                                     &pal,
                                     &format!("Open live chart for {custom_sym}"),
@@ -2525,15 +2795,21 @@ impl CandelApp {
 
     fn render_status_footer(&self, ctx: &egui::Context) {
         let pal = self.palette;
-        egui::TopBottomPanel::bottom("candel_footer")
-            .exact_height(24.0)
+        egui::TopBottomPanel::bottom("candel_slim_footer")
+            .exact_height(22.0)
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_chrome)
-                    .stroke(Stroke::new(1.0_f32, pal.border_subtle))
-                    .inner_margin(egui::Margin::symmetric(12.0_f32, 3.0_f32)),
+                    .inner_margin(egui::Margin::symmetric(10.0_f32, 2.0_f32)),
             )
             .show(ctx, |ui| {
+                let r = ui.max_rect();
+                let ty = snap_px(r.top() - 2.0, ctx.pixels_per_point());
+                ui.painter().line_segment(
+                    [pos2(r.left() - 10.0, ty), pos2(r.right() + 10.0, ty)],
+                    Stroke::new(1.0_f32, pal.border_subtle),
+                );
+
                 ui.horizontal_centered(|ui| {
                     let dot_col = if self.is_live_source {
                         pal.bull
@@ -2541,105 +2817,54 @@ impl CandelApp {
                         pal.amber
                     };
                     let (dr, _) =
-                        ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                    ui.painter().circle_filled(dr.center(), 3.0, dot_col);
-                    ui.label(muted_text(&pal, &self.status_msg, 11.0));
+                        ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dr.center(), 2.6, dot_col);
+                    ui.label(muted_text(&pal, &self.status_msg, 10.5));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(muted_text(
                             &pal,
                             format!(
-                                "Candel v{} (candel.app) • Copyright (C) 2026 MahanYTT • AGPL-3.0",
+                                "Candel v{} (candel.app) • © 2026 MahanYTT • AGPL-3.0",
                                 env!("CARGO_PKG_VERSION")
                             ),
-                            10.5,
+                            10.0,
                         ));
                     });
                 });
             });
+    }
+
+    fn paint_frameless_window_border(&self, ctx: &egui::Context) {
+        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if is_max {
+            return;
+        }
+        let sr = ctx.screen_rect();
+        let fg = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("frameless_window_seal"),
+        ));
+        fg.rect_stroke(
+            sr.shrink(0.5),
+            0.0,
+            Stroke::new(1.0_f32, self.palette.border_window),
+        );
     }
 }
 
 impl eframe::App for CandelApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_async_events(ctx);
+        self.handle_frameless_resize(ctx);
         self.handle_shortcuts(ctx);
 
-        self.render_top_header(ctx);
+        let ind_anchor = self.render_custom_titlebar(ctx);
         self.render_status_footer(ctx);
         self.render_left_icon_rail(ctx);
         self.render_right_workspace(ctx);
 
         let pal = self.palette;
-        egui::TopBottomPanel::top("candel_chart_subbar")
-            .exact_height(36.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.bg_canvas)
-                    .inner_margin(egui::Margin::symmetric(14.0_f32, 5.0_f32)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let dot_col = if self.is_loading_series {
-                        pal.amber
-                    } else if self.is_live_source {
-                        pal.bull
-                    } else {
-                        pal.ink_muted
-                    };
-                    let (dr, _) =
-                        ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                    ui.painter().circle_filled(dr.center(), 3.4, dot_col);
-                    let comp_name = self.current_instrument_name();
-                    let sub_title = if comp_name.is_empty() {
-                        format!(
-                            "{}  ·  {}  ·  {}",
-                            self.bus.state().symbol.ticker,
-                            self.bus.state().timeframe.label(),
-                            self.source_label
-                        )
-                    } else {
-                        format!(
-                            "{}  ·  {}  ·  {}  ·  {}",
-                            self.bus.state().symbol.ticker,
-                            comp_name,
-                            self.bus.state().timeframe.label(),
-                            self.source_label
-                        )
-                    };
-                    ui.label(
-                        RichText::new(sub_title)
-                            .font(font_semibold(12.5))
-                            .color(pal.ink_primary),
-                    );
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        indicator_chip(ui, &pal, "RSI 14", &mut self.show_rsi, pal.indigo_bright);
-                        indicator_chip(ui, &pal, "Supertrend", &mut self.show_supertrend, pal.bull);
-                        indicator_chip(ui, &pal, "BB 20", &mut self.show_bb, pal.indigo_bright);
-                        indicator_chip(ui, &pal, "VWAP", &mut self.show_vwap, pal.cyan);
-                        indicator_chip(
-                            ui,
-                            &pal,
-                            "EMA 50",
-                            &mut self.show_ema50,
-                            Color32::from_rgb(249, 115, 22),
-                        );
-                        indicator_chip(ui, &pal, "EMA 20", &mut self.show_ema20, pal.amber);
-                        indicator_chip(ui, &pal, "Vol", &mut self.show_volume, pal.bull);
-                    });
-                });
-                let r = ui.max_rect();
-                ui.painter().line_segment(
-                    [
-                        egui::pos2(r.left() - 14.0, r.bottom() + 5.0),
-                        egui::pos2(r.right() + 14.0, r.bottom() + 5.0),
-                    ],
-                    Stroke::new(1.0_f32, pal.border_subtle),
-                );
-            });
-
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(pal.bg_canvas))
             .show(ctx, |ui| {
@@ -2710,6 +2935,8 @@ impl eframe::App for CandelApp {
                 }
             });
 
+        self.render_indicators_popover(ctx, ind_anchor);
         self.render_symbol_spotlight_modal(ctx);
+        self.paint_frameless_window_border(ctx);
     }
 }

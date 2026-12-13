@@ -521,6 +521,23 @@ impl Vwap {
         let mut vwap = Self::new(anchor_timestamp_ns);
         candles.iter().map(|c| vwap.update(c)).collect()
     }
+
+    /// Institutional daily session-anchored VWAP resetting at 00:00 UTC each calendar day.
+    pub fn compute_daily_session(candles: &[Candle]) -> Vec<Option<VwapPoint>> {
+        const DAY_NS: i64 = 86_400_000_000_000;
+        let mut vwap = Self::new(None);
+        let mut current_day: Option<i64> = None;
+        let mut out = Vec::with_capacity(candles.len());
+        for c in candles {
+            let day = c.timestamp_ns.div_euclid(DAY_NS);
+            if current_day != Some(day) {
+                current_day = Some(day);
+                vwap = Self::new(None);
+            }
+            out.push(vwap.update(c));
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

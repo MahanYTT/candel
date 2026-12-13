@@ -1,7 +1,7 @@
 // Candel (https://candel.app) — Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
-use crate::theme::{font_mono, font_regular, CandelPalette};
+use crate::theme::{font_mono, font_regular, font_semibold, snap_px, CandelPalette};
 use candel_compute::{
     compute_fib_levels, compute_risk_reward, BollingerPoint, SupertrendPoint, VwapPoint,
 };
@@ -10,6 +10,8 @@ use candel_core::{
 };
 use candel_render::ChartCamera;
 use eframe::egui::{self, epaint::Mesh, pos2, Align2, Color32, Painter, Pos2, Rect, Stroke};
+
+const DAY_NS: i64 = 86_400_000_000_000;
 
 pub struct IndicatorSeries<'a> {
     pub ema20: &'a [Option<f64>],
@@ -65,7 +67,6 @@ pub fn format_volume(v: f64) -> String {
     }
 }
 
-/// Converts Unix nanoseconds UTC to `(year, month, day, hour, minute)` using Howard Hinnant's civil date formula.
 pub fn civil_utc_from_ns(ts_ns: i64) -> (i32, u32, u32, u32, u32) {
     let total_secs = ts_ns.div_euclid(1_000_000_000);
     let days = total_secs.div_euclid(86_400);
@@ -155,6 +156,37 @@ pub fn paint_dashed_hline(
     }
 }
 
+/// Paints a smooth anti-aliased mini sparkline inside watchlist rows.
+pub fn paint_sparkline(painter: &Painter, rect: Rect, candles: &[Candle], color: Color32) {
+    let take = candles.len().min(28);
+    if take < 3 {
+        return;
+    }
+    let slice = &candles[candles.len() - take..];
+    let mut min_p = f64::INFINITY;
+    let mut max_p = f64::NEG_INFINITY;
+    for c in slice {
+        let v = c.close.to_f64();
+        if v < min_p {
+            min_p = v;
+        }
+        if v > max_p {
+            max_p = v;
+        }
+    }
+    let span = (max_p - min_p).max(1e-9);
+    let mut pts = Vec::with_capacity(take);
+    for (i, c) in slice.iter().enumerate() {
+        let tx = (i as f32) / ((take - 1) as f32);
+        let ty = ((c.close.to_f64() - min_p) / span) as f32;
+        pts.push(pos2(
+            rect.left() + tx * rect.width(),
+            rect.bottom() - 1.5 - ty * (rect.height() - 3.0),
+        ));
+    }
+    painter.add(egui::Shape::line(pts, Stroke::new(1.25_f32, color)));
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_chart_workspace(
     ui: &mut egui::Ui,
@@ -172,12 +204,13 @@ pub fn render_chart_workspace(
     preview_tool: Option<DrawingTool>,
     allow_pan: bool,
 ) -> Option<AnchorPoint> {
+    let ppp = ui.ctx().pixels_per_point();
     let full_rect = ui.available_rect_before_wrap();
     ui.allocate_rect(full_rect, egui::Sense::hover());
 
-    let price_axis_w = 76.0_f32;
-    let time_axis_h = 25.0_f32;
-    let rsi_h = if flags.show_rsi { 112.0_f32 } else { 0.0_f32 };
+    let price_axis_w = 68.0_f32;
+    let time_axis_h = 22.0_f32;
+    let rsi_h = if flags.show_rsi { 104.0_f32 } else { 0.0_f32 };
 
     let content_w = (full_rect.width() - price_axis_w).max(80.0);
     let content_h = (full_rect.height() - time_axis_h).max(120.0);
@@ -216,7 +249,6 @@ pub fn render_chart_workspace(
         egui::Sense::click_and_drag(),
     );
 
-    // Price axis manual drag-to-scale & double-click auto-fit
     if y_axis_resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
     }
@@ -232,7 +264,6 @@ pub fn render_chart_workspace(
         camera.max_price = center + half;
     }
 
-    // Horizontal pan (and free vertical pan when auto_y is off!)
     if allow_pan && plot_resp.dragged() {
         let delta = plot_resp.drag_delta();
         let bars_per_px = camera.visible_bars / (plot_rect.width().max(1.0) as f64);
@@ -248,7 +279,6 @@ pub fn render_chart_workspace(
         }
     }
 
-    // Zoom around cursor X position on mouse wheel / trackpad
     let scroll = ui.input(|i| i.raw_scroll_delta);
     let zoom_delta = ui.input(|i| i.zoom_delta());
     if plot_resp.hovered() && (scroll.y.abs() > 0.1 || (zoom_delta - 1.0).abs() > 0.005) {
@@ -261,9 +291,9 @@ pub fn render_chart_workspace(
         let factor = if (zoom_delta - 1.0).abs() > 0.005 {
             (1.0 / zoom_delta) as f64
         } else if scroll.y > 0.0 {
-            0.87
+            0.88
         } else {
-            1.15
+            1.14
         };
         camera.zoom(factor, anchor_ratio, candles.len());
         if *auto_y {
@@ -273,16 +303,16 @@ pub fn render_chart_workspace(
 
     let painter = ui.painter_at(full_rect);
     painter.rect_filled(full_rect, 0.0, pal.bg_canvas);
-    painter.rect_filled(price_axis_rect, 0.0, pal.bg_chrome);
-    painter.rect_filled(time_axis_rect, 0.0, pal.bg_chrome);
-    painter.rect_filled(corner_rect, 0.0, pal.bg_chrome);
+    painter.rect_filled(price_axis_rect, 0.0, pal.bg_canvas);
+    painter.rect_filled(time_axis_rect, 0.0, pal.bg_canvas);
+    painter.rect_filled(corner_rect, 0.0, pal.bg_canvas);
 
     if candles.is_empty() {
         painter.text(
             plot_rect.center(),
             Align2::CENTER_CENTER,
             "Loading market data...",
-            font_regular(14.0),
+            font_regular(13.0),
             pal.ink_muted,
         );
         return None;
@@ -311,14 +341,14 @@ pub fn render_chart_workspace(
         }
     };
 
-    // 1. Vertical time grid + Bottom Time Axis labels
-    let target_x_ticks = ((plot_rect.width() / 135.0).round() as usize).clamp(3, 12);
-    let step_bars = ((camera.visible_bars / (target_x_ticks as f64)).ceil() as usize).max(1);
+    // 1. Pixel-snapped Vertical Time Grid + Bottom Time Axis labels
+    let target_x_ticks = ((plot_rect.width() / 145.0).round() as usize).clamp(3, 12);
+    let step_bars = ((cam_vis_bars / (target_x_ticks as f64)).ceil() as usize).max(1);
     let first_grid_bar = (range.start / step_bars) * step_bars;
     let mut b = first_grid_bar;
     while b < range.end {
-        let x = bar_to_x(b as f64);
-        if x >= plot_rect.left() + 24.0 && x <= plot_rect.right() - 24.0 {
+        let x = snap_px(bar_to_x(b as f64), ppp);
+        if x >= plot_rect.left() + 30.0 && x <= plot_rect.right() - 30.0 {
             plot_painter.line_segment(
                 [pos2(x, plot_rect.top()), pos2(x, plot_rect.bottom())],
                 Stroke::new(1.0_f32, pal.grid_line),
@@ -334,70 +364,70 @@ pub fn render_chart_workspace(
                 pos2(x, time_axis_rect.center().y),
                 Align2::CENTER_CENTER,
                 lbl,
-                font_mono(10.5),
+                font_mono(10.0),
                 pal.ink_muted,
             );
         }
         b += step_bars;
     }
 
-    // 2. Horizontal nice price grid + Right Price Axis labels
-    let target_y_ticks = ((plot_rect.height() / 56.0).round() as usize).clamp(4, 12);
-    for tick_p in nice_price_ticks(camera.min_price, camera.max_price, target_y_ticks) {
-        let y = price_to_y(tick_p);
-        if y >= plot_rect.top() + 10.0 && y <= plot_rect.bottom() - 10.0 {
+    // 2. Pixel-snapped Horizontal Price Grid + Right Price Axis labels
+    let target_y_ticks = ((plot_rect.height() / 58.0).round() as usize).clamp(4, 12);
+    for tick_p in nice_price_ticks(cam_min_price, cam_max_price, target_y_ticks) {
+        let y = snap_px(price_to_y(tick_p), ppp);
+        if y >= plot_rect.top() + 12.0 && y <= plot_rect.bottom() - 12.0 {
             plot_painter.line_segment(
                 [pos2(plot_rect.left(), y), pos2(plot_rect.right(), y)],
                 Stroke::new(1.0_f32, pal.grid_line),
             );
             painter.text(
-                pos2(price_axis_rect.left() + 8.0, y),
+                pos2(price_axis_rect.left() + 7.0, y),
                 Align2::LEFT_CENTER,
                 format_price(tick_p),
-                font_mono(10.5),
+                font_mono(10.0),
                 pal.ink_muted,
             );
         }
     }
 
-    // 3. Volume Histogram (bottom 16% of plot_rect)
+    // 3. Subtle Volume Histogram (bottom 14% of plot_rect)
     if flags.show_volume && !range.is_empty() {
         let max_vol = candles[range.clone()]
             .iter()
             .map(|c| c.volume.to_f64())
             .fold(0.0_f64, f64::max)
             .max(1e-9);
-        let vol_max_h = plot_rect.height() * 0.16;
-        let half_w = (bar_w * 0.34).clamp(0.8, 12.0);
+        let vol_max_h = plot_rect.height() * 0.14;
+        let half_w = (bar_w * 0.34).clamp(0.75, 11.0);
         for idx in range.clone() {
             let c = candles[idx];
             let frac = (c.volume.to_f64() / max_vol).clamp(0.0, 1.0) as f32;
             let h = (frac * vol_max_h).max(1.0);
-            let x = bar_to_x(idx as f64);
+            let x = snap_px(bar_to_x(idx as f64), ppp);
             let col = if c.is_bullish() {
-                Color32::from_rgba_unmultiplied(pal.bull.r(), pal.bull.g(), pal.bull.b(), 44)
+                Color32::from_rgba_unmultiplied(pal.bull.r(), pal.bull.g(), pal.bull.b(), 34)
             } else {
-                Color32::from_rgba_unmultiplied(pal.bear.r(), pal.bear.g(), pal.bear.b(), 44)
+                Color32::from_rgba_unmultiplied(pal.bear.r(), pal.bear.g(), pal.bear.b(), 34)
             };
             plot_painter.rect_filled(
                 Rect::from_min_max(
                     pos2(x - half_w, plot_rect.bottom() - h),
                     pos2(x + half_w, plot_rect.bottom()),
                 ),
-                1.0,
+                0.5,
                 col,
             );
         }
     }
 
-    // 4. Shaded Bollinger Bands (20, 2)
+    // 4. Delicate 4x-MSAA Bollinger Band Channel (when enabled)
     if flags.show_bb {
         let mut mesh = Mesh::default();
         let fill_col = Color32::from_rgba_unmultiplied(
             pal.indigo_bright.r(),
             pal.indigo_bright.g(),
             pal.indigo_bright.b(),
-            20,
+            12,
         );
         let mut up_pts = Vec::with_capacity(range.len());
         let mut mid_pts = Vec::with_capacity(range.len());
@@ -433,22 +463,22 @@ pub fn render_chart_workspace(
             pal.indigo_bright.r(),
             pal.indigo_bright.g(),
             pal.indigo_bright.b(),
-            135,
+            115,
         );
         let mid_col = Color32::from_rgba_unmultiplied(
             pal.indigo_bright.r(),
             pal.indigo_bright.g(),
             pal.indigo_bright.b(),
-            75,
+            55,
         );
         if up_pts.len() >= 2 {
-            plot_painter.add(egui::Shape::line(up_pts, Stroke::new(1.1_f32, edge_col)));
-            plot_painter.add(egui::Shape::line(lo_pts, Stroke::new(1.1_f32, edge_col)));
+            plot_painter.add(egui::Shape::line(up_pts, Stroke::new(1.15_f32, edge_col)));
+            plot_painter.add(egui::Shape::line(lo_pts, Stroke::new(1.15_f32, edge_col)));
             plot_painter.add(egui::Shape::line(mid_pts, Stroke::new(1.0_f32, mid_col)));
         }
     }
 
-    // 5. Main Price Series (Candles / Hollow / Heikin-Ashi / Line / Gradient Area)
+    // 5. Main Price Series (Pixel-snapped wicks + crisp candles / smooth Area gradient)
     match chart_type {
         ChartType::Line | ChartType::Area => {
             let mut pts = Vec::with_capacity(range.len());
@@ -464,13 +494,13 @@ pub fn render_chart_workspace(
                     pal.indigo_bright.r(),
                     pal.indigo_bright.g(),
                     pal.indigo_bright.b(),
-                    72,
+                    58,
                 );
                 let bot_col = Color32::from_rgba_unmultiplied(
                     pal.indigo_bright.r(),
                     pal.indigo_bright.g(),
                     pal.indigo_bright.b(),
-                    2,
+                    0,
                 );
                 for (i, &p) in pts.iter().enumerate() {
                     let base = (i * 2) as u32;
@@ -486,17 +516,17 @@ pub fn render_chart_workspace(
             if pts.len() >= 2 {
                 plot_painter.add(egui::Shape::line(
                     pts,
-                    Stroke::new(2.0_f32, pal.indigo_bright),
+                    Stroke::new(1.8_f32, pal.indigo_bright),
                 ));
             }
         }
         _ => {
             let hollow = chart_type == ChartType::HollowCandles;
-            let half_body = (bar_w * 0.36).clamp(0.75, 16.0);
-            let body_rounding = if half_body >= 3.0 { 1.2 } else { 0.0 };
+            let half_body = (bar_w * 0.35).clamp(0.75, 14.0);
+            let body_rounding = if half_body >= 3.5 { 1.0 } else { 0.0 };
             for idx in range.clone() {
                 let c = candles[idx];
-                let x = bar_to_x(idx as f64);
+                let x = snap_px(bar_to_x(idx as f64), ppp);
                 let bull = c.is_bullish();
                 let color = if bull { pal.bull } else { pal.bear };
                 let yh = price_to_y(c.high.to_f64());
@@ -504,15 +534,15 @@ pub fn render_chart_workspace(
                 let yo = price_to_y(c.open.to_f64());
                 let yc = price_to_y(c.close.to_f64());
 
-                plot_painter.line_segment([pos2(x, yh), pos2(x, yl)], Stroke::new(1.15_f32, color));
+                plot_painter.line_segment([pos2(x, yh), pos2(x, yl)], Stroke::new(1.05_f32, color));
 
                 let top_y = yo.min(yc);
-                let bot_y = yo.max(yc).max(top_y + 1.2);
+                let bot_y = yo.max(yc).max(top_y + 1.0);
                 let body =
                     Rect::from_min_max(pos2(x - half_body, top_y), pos2(x + half_body, bot_y));
                 if hollow && bull {
                     plot_painter.rect_filled(body, body_rounding, pal.bg_canvas);
-                    plot_painter.rect_stroke(body, body_rounding, Stroke::new(1.3_f32, color));
+                    plot_painter.rect_stroke(body, body_rounding, Stroke::new(1.2_f32, color));
                 } else {
                     plot_painter.rect_filled(body, body_rounding, color);
                 }
@@ -534,20 +564,32 @@ pub fn render_chart_workspace(
     };
 
     if flags.show_ema20 {
-        draw_series(indicators.ema20, pal.amber, 1.5);
+        draw_series(indicators.ema20, pal.amber, 1.4);
     }
     if flags.show_ema50 {
-        draw_series(indicators.ema50, Color32::from_rgb(249, 115, 22), 1.5);
+        draw_series(indicators.ema50, Color32::from_rgb(249, 115, 22), 1.4);
     }
     if flags.show_vwap {
-        let mut pts = Vec::with_capacity(range.len());
+        // Split polylines across daily UTC session boundaries so session resets have zero jump lines!
+        let mut seg = Vec::new();
+        let mut prev_day: Option<i64> = None;
         for idx in range.clone() {
             if let Some(Some(vp)) = indicators.vwap.get(idx) {
-                pts.push(pos2(bar_to_x(idx as f64), price_to_y(vp.vwap)));
+                let day = candles[idx].timestamp_ns.div_euclid(DAY_NS);
+                if prev_day.is_some() && prev_day != Some(day) && seg.len() >= 2 {
+                    plot_painter.add(egui::Shape::line(
+                        std::mem::take(&mut seg),
+                        Stroke::new(1.45_f32, pal.cyan),
+                    ));
+                } else if prev_day != Some(day) {
+                    seg.clear();
+                }
+                prev_day = Some(day);
+                seg.push(pos2(bar_to_x(idx as f64), price_to_y(vp.vwap)));
             }
         }
-        if pts.len() >= 2 {
-            plot_painter.add(egui::Shape::line(pts, Stroke::new(1.6_f32, pal.cyan)));
+        if seg.len() >= 2 {
+            plot_painter.add(egui::Shape::line(seg, Stroke::new(1.45_f32, pal.cyan)));
         }
     }
     if flags.show_supertrend {
@@ -566,7 +608,7 @@ pub fn render_chart_workspace(
                         pos2(bar_to_x(pair[0] as f64), price_to_y(a.value)),
                         pos2(bar_to_x(pair[1] as f64), price_to_y(b.value)),
                     ],
-                    Stroke::new(1.8_f32, col),
+                    Stroke::new(1.6_f32, col),
                 );
             }
         }
@@ -575,7 +617,7 @@ pub fn render_chart_workspace(
     // 7. Current Live Price Horizontal Dashed Line & Y-Axis Tag
     if let Some(last) = candles.last() {
         let last_p = last.close.to_f64();
-        let ly = price_to_y(last_p);
+        let ly = snap_px(price_to_y(last_p), ppp);
         let live_col = if last.is_bullish() {
             pal.bull
         } else {
@@ -587,32 +629,31 @@ pub fn render_chart_workspace(
                 plot_rect.left(),
                 plot_rect.right(),
                 ly,
-                4.0_f32,
-                4.0_f32,
+                3.0_f32,
+                3.0_f32,
                 Stroke::new(
                     1.0_f32,
-                    Color32::from_rgba_unmultiplied(live_col.r(), live_col.g(), live_col.b(), 150),
+                    Color32::from_rgba_unmultiplied(live_col.r(), live_col.g(), live_col.b(), 130),
                 ),
             );
             let tag_rect = Rect::from_min_size(
                 pos2(
-                    price_axis_rect.left() + 2.0,
-                    (ly - 9.5).clamp(price_axis_rect.top() + 2.0, price_axis_rect.bottom() - 20.0),
+                    price_axis_rect.left() + 3.0,
+                    (ly - 8.5).clamp(price_axis_rect.top() + 2.0, price_axis_rect.bottom() - 18.0),
                 ),
-                egui::vec2(price_axis_w - 5.0, 19.0),
+                egui::vec2(price_axis_w - 6.0, 17.0),
             );
-            painter.rect_filled(tag_rect, 4.0, live_col);
+            painter.rect_filled(tag_rect, 3.5, live_col);
             painter.text(
                 tag_rect.center(),
                 Align2::CENTER_CENTER,
                 format_price(last_p),
-                font_mono(10.5),
+                font_mono(10.0),
                 Color32::WHITE,
             );
         }
     }
 
-    // Helper closure for anchor snapping
     let pos_to_anchor = |pos: Pos2| -> AnchorPoint {
         let bar_f = cam_left_bar
             + ((pos.x - plot_rect.left()) as f64 / (plot_rect.width().max(1.0) as f64))
@@ -641,7 +682,7 @@ pub fn render_chart_workspace(
         }
     };
 
-    // 8. Render Committed Drawings (Human + AI)
+    // 8. Committed Drawings (Human + AI) + Live Rubber-Band Preview
     for obj in drawings {
         if !obj.visible {
             continue;
@@ -665,7 +706,6 @@ pub fn render_chart_workspace(
         );
     }
 
-    // 9. Render Live Rubber-Band Drawing Preview while moving mouse!
     if let (Some(first), Some(tool), Some(hpos)) =
         (pending_anchor, preview_tool, plot_resp.hover_pos())
     {
@@ -684,17 +724,16 @@ pub fn render_chart_workspace(
         );
     }
 
-    // 10. Optional Lower RSI(14) Sub-Pane
+    // 9. Optional Lower RSI(14) Sub-Pane
     if let Some(rr) = rsi_rect {
         let rsi_painter = ui.painter_at(rr);
         let rsi_y = |v: f64| -> f32 {
             rr.bottom() - ((v.clamp(0.0, 100.0) / 100.0) as f32) * (rr.height() - 8.0) - 4.0
         };
-        // Shaded 30..70 channel
         let band = Rect::from_min_max(pos2(rr.left(), rsi_y(70.0)), pos2(rr.right(), rsi_y(30.0)));
-        rsi_painter.rect_filled(band, 0.0, pal.indigo_soft.gamma_multiply(0.32));
+        rsi_painter.rect_filled(band, 0.0, pal.indigo_soft.gamma_multiply(0.35));
         for lvl in [30.0, 50.0, 70.0] {
-            let y = rsi_y(lvl);
+            let y = snap_px(rsi_y(lvl), ppp);
             paint_dashed_hline(
                 &rsi_painter,
                 rr.left(),
@@ -705,7 +744,7 @@ pub fn render_chart_workspace(
                 Stroke::new(1.0_f32, pal.border_subtle),
             );
             painter.text(
-                pos2(price_axis_rect.left() + 8.0, y),
+                pos2(price_axis_rect.left() + 7.0, y),
                 Align2::LEFT_CENTER,
                 format!("{lvl:.0}"),
                 font_mono(9.5),
@@ -724,48 +763,42 @@ pub fn render_chart_workspace(
         if pts.len() >= 2 {
             rsi_painter.add(egui::Shape::line(
                 pts,
-                Stroke::new(1.6_f32, pal.indigo_bright),
+                Stroke::new(1.45_f32, pal.indigo_bright),
             ));
         }
         let rsi_lbl = match last_rsi {
-            Some(v) => format!("RSI (14)  {v:.1}"),
-            None => "RSI (14)".into(),
+            Some(v) => format!("RSI 14  {v:.1}"),
+            None => "RSI 14".into(),
         };
         rsi_painter.text(
-            pos2(rr.left() + 12.0, rr.top() + 6.0),
+            pos2(rr.left() + 14.0, rr.top() + 5.0),
             Align2::LEFT_TOP,
             rsi_lbl,
-            font_mono(11.0),
+            font_mono(10.5),
             pal.indigo_bright,
         );
+        let ry = snap_px(rr.top(), ppp);
         painter.line_segment(
-            [
-                pos2(full_rect.left(), rr.top()),
-                pos2(full_rect.right(), rr.top()),
-            ],
+            [pos2(full_rect.left(), ry), pos2(full_rect.right(), ry)],
             Stroke::new(1.0_f32, pal.border_subtle),
         );
     }
 
-    // Structural gutter borders & AUTO badge
+    // Structural pixel-snapped gutter borders & AUTO badge
+    let ax_x = snap_px(price_axis_rect.left(), ppp);
+    let tx_y = snap_px(time_axis_rect.top(), ppp);
     painter.line_segment(
-        [
-            pos2(price_axis_rect.left(), full_rect.top()),
-            pos2(price_axis_rect.left(), full_rect.bottom()),
-        ],
+        [pos2(ax_x, full_rect.top()), pos2(ax_x, full_rect.bottom())],
         Stroke::new(1.0_f32, pal.border_subtle),
     );
     painter.line_segment(
-        [
-            pos2(full_rect.left(), time_axis_rect.top()),
-            pos2(full_rect.right(), time_axis_rect.top()),
-        ],
+        [pos2(full_rect.left(), tx_y), pos2(full_rect.right(), tx_y)],
         Stroke::new(1.0_f32, pal.border_subtle),
     );
 
     let auto_rect = Rect::from_center_size(
         pos2(corner_rect.center().x, time_axis_rect.center().y),
-        egui::vec2(46.0, 17.0),
+        egui::vec2(40.0, 15.0),
     );
     let auto_resp = ui.interact(auto_rect, ui.id().with("auto_y_btn"), egui::Sense::click());
     if auto_resp.clicked() {
@@ -774,52 +807,46 @@ pub fn render_chart_workspace(
             camera.auto_fit_y(candles);
         }
     }
-    painter.rect_filled(
-        auto_rect,
-        4.0,
-        if *auto_y {
-            pal.indigo_soft
-        } else {
-            pal.bg_dock
-        },
-    );
+    if *auto_y || auto_resp.hovered() {
+        painter.rect_filled(auto_rect, 3.0, pal.bg_pill_active);
+    }
     painter.text(
         auto_rect.center(),
         Align2::CENTER_CENTER,
         "AUTO",
-        font_mono(9.5),
+        font_mono(9.0),
         if *auto_y {
-            pal.indigo_bright
+            pal.ink_primary
         } else {
             pal.ink_muted
         },
     );
 
-    // 11. Crosshair + Axis Tags + Floating Top-Left OHLCV & Indicator Legend
+    // 10. Crosshair + Axis Tags + Single Clean TradingView Top-Left Legend
     let mut inspected_idx = candles.len().saturating_sub(1);
     if let Some(hpos) = plot_resp.hover_pos() {
         let cross_col = Color32::from_rgba_unmultiplied(
             pal.ink_secondary.r(),
             pal.ink_secondary.g(),
             pal.ink_secondary.b(),
-            110,
+            95,
         );
+        let hy = snap_px(hpos.y, ppp);
         paint_dashed_hline(
             &plot_painter,
             plot_rect.left(),
             plot_rect.right(),
-            hpos.y,
-            4.0_f32,
-            4.0_f32,
+            hy,
+            3.5_f32,
+            3.5_f32,
             Stroke::new(1.0_f32, cross_col),
         );
 
         let anchor = pos_to_anchor(hpos);
         let idx = (ts_to_bar(anchor.timestamp_ns) as usize).min(candles.len().saturating_sub(1));
         inspected_idx = idx;
-        let snap_x = bar_to_x(idx as f64);
+        let snap_x = snap_px(bar_to_x(idx as f64), ppp);
 
-        // Vertical crosshair line across main + RSI pane
         let v_bot = rsi_rect.map(|r| r.bottom()).unwrap_or(plot_rect.bottom());
         painter.line_segment(
             [pos2(snap_x, plot_rect.top()), pos2(snap_x, v_bot)],
@@ -830,55 +857,54 @@ pub fn render_chart_workspace(
             let snap_y = price_to_y(anchor.price.to_f64());
             plot_painter.circle_stroke(
                 pos2(snap_x, snap_y),
-                4.0,
-                Stroke::new(1.4_f32, pal.indigo_bright),
+                3.5,
+                Stroke::new(1.3_f32, pal.indigo_bright),
             );
         }
 
-        // Crosshair Y-axis price pill
         let t = ((plot_rect.bottom() - hpos.y) / plot_rect.height().max(1.0)) as f64;
         let hover_price = cam_min_price + t * span;
         let y_pill = Rect::from_min_size(
             pos2(
-                price_axis_rect.left() + 2.0,
-                (hpos.y - 9.5).clamp(price_axis_rect.top() + 2.0, price_axis_rect.bottom() - 20.0),
+                price_axis_rect.left() + 3.0,
+                (hpos.y - 8.5).clamp(price_axis_rect.top() + 2.0, price_axis_rect.bottom() - 18.0),
             ),
-            egui::vec2(price_axis_w - 5.0, 19.0),
+            egui::vec2(price_axis_w - 6.0, 17.0),
         );
-        painter.rect_filled(y_pill, 4.0, pal.ink_primary);
+        painter.rect_filled(y_pill, 3.5, pal.bg_pill_active);
+        painter.rect_stroke(y_pill, 3.5, Stroke::new(1.0_f32, pal.border_strong));
         painter.text(
             y_pill.center(),
             Align2::CENTER_CENTER,
             format_price(hover_price),
-            font_mono(10.5),
-            pal.bg_canvas,
+            font_mono(10.0),
+            pal.ink_primary,
         );
 
-        // Crosshair X-axis time pill
         let time_txt = format_axis_time(candles[idx].timestamp_ns, hud_info.timeframe, true);
-        let tx_w = 136.0_f32;
+        let tx_w = 126.0_f32;
         let x_pill = Rect::from_min_size(
             pos2(
                 (snap_x - tx_w * 0.5).clamp(
                     time_axis_rect.left() + 2.0,
                     time_axis_rect.right() - tx_w - 2.0,
                 ),
-                time_axis_rect.top() + 3.0,
+                time_axis_rect.top() + 2.5,
             ),
-            egui::vec2(tx_w, 19.0),
+            egui::vec2(tx_w, 17.0),
         );
-        painter.rect_filled(x_pill, 4.0, pal.ink_primary);
+        painter.rect_filled(x_pill, 3.5, pal.bg_pill_active);
+        painter.rect_stroke(x_pill, 3.5, Stroke::new(1.0_f32, pal.border_strong));
         painter.text(
             x_pill.center(),
             Align2::CENTER_CENTER,
             time_txt,
-            font_mono(10.0),
-            pal.bg_canvas,
+            font_mono(9.5),
+            pal.ink_primary,
         );
     }
 
-    // Floating Top-Left Legend Card
-    paint_chart_legend(
+    paint_tradingview_header(
         &plot_painter,
         pal,
         plot_rect,
@@ -897,7 +923,7 @@ pub fn render_chart_workspace(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_chart_legend(
+fn paint_tradingview_header(
     painter: &Painter,
     pal: &CandelPalette,
     plot_rect: Rect,
@@ -918,79 +944,130 @@ fn paint_chart_legend(
     } else {
         0.0
     };
-    let bar_col = if c.is_bullish() { pal.bull } else { pal.bear };
+    let val_col = if c.is_bullish() { pal.bull } else { pal.bear };
 
     let x0 = plot_rect.left() + 14.0;
-    let y0 = plot_rect.top() + 12.0;
-
-    let _ = (
-        hud.ticker,
-        hud.name,
-        hud.timeframe,
-        hud.source_label,
-        hud.is_live,
-        hud.is_loading,
-    );
-
-    // Row 1: Hovered / Active Bar OHLC + Change + Volume
-    let ohlc = format!(
-        "O {}   H {}   L {}   C {}   {:+.2} ({:+.2}%)   Vol {}",
-        format_price(o),
-        format_price(h),
-        format_price(l),
-        format_price(cl),
-        chg,
-        chg_pct,
-        format_volume(c.volume.to_f64())
-    );
-    painter.text(
-        pos2(x0, y0),
-        Align2::LEFT_TOP,
-        ohlc,
-        font_mono(11.0),
-        bar_col,
-    );
-
-    // Row 2: Active indicator values at inspected bar
+    let y0 = plot_rect.top() + 10.0;
     let mut cx = x0;
-    let iy = y0 + 18.0;
+
+    // 1. Instrument Title · Timeframe · Exchange + Live Dot
+    let display_name = if hud.name.is_empty() {
+        hud.ticker
+    } else {
+        hud.name
+    };
+    let g_name = painter.layout_no_wrap(
+        display_name.to_owned(),
+        font_semibold(12.5),
+        pal.ink_primary,
+    );
+    let nw = g_name.size().x;
+    painter.galley(pos2(cx, y0), g_name, pal.ink_primary);
+    cx += nw + 6.0;
+
+    let meta_txt = format!("· {} · {}", hud.timeframe.label(), hud.source_label);
+    let g_meta = painter.layout_no_wrap(meta_txt, font_regular(11.5), pal.ink_muted);
+    let mw = g_meta.size().x;
+    painter.galley(pos2(cx, y0 + 0.5), g_meta, pal.ink_muted);
+    cx += mw + 9.0;
+
+    let dot_col = if hud.is_loading {
+        pal.amber
+    } else if hud.is_live {
+        pal.bull
+    } else {
+        pal.ink_muted
+    };
+    painter.circle_filled(pos2(cx, y0 + 7.5), 3.0, dot_col);
+    cx += 12.0;
+
+    // 2. Two-tone OHLCV inline (muted key + colored tabular value, exact TradingView standard)
+    for (k, v) in [
+        ("O ", format_price(o)),
+        ("H ", format_price(h)),
+        ("L ", format_price(l)),
+        ("C ", format_price(cl)),
+    ] {
+        let gk = painter.layout_no_wrap(k.to_owned(), font_mono(10.5), pal.ink_muted);
+        let kw = gk.size().x;
+        painter.galley(pos2(cx, y0 + 1.5), gk, pal.ink_muted);
+        cx += kw;
+
+        let gv = painter.layout_no_wrap(format!("{v}  "), font_mono(10.5), val_col);
+        let vw = gv.size().x;
+        painter.galley(pos2(cx, y0 + 1.5), gv, val_col);
+        cx += vw;
+    }
+
+    let delta_str = format!("{chg:+.2} ({chg_pct:+.2}%)   ");
+    let gd = painter.layout_no_wrap(delta_str, font_mono(10.5), val_col);
+    let dw = gd.size().x;
+    painter.galley(pos2(cx, y0 + 1.5), gd, val_col);
+    cx += dw;
+
+    let gvk = painter.layout_no_wrap("Vol ".to_owned(), font_mono(10.5), pal.ink_muted);
+    let vkw = gvk.size().x;
+    painter.galley(pos2(cx, y0 + 1.5), gvk, pal.ink_muted);
+    cx += vkw;
+    let gvv = painter.layout_no_wrap(
+        format_volume(c.volume.to_f64()),
+        font_mono(10.5),
+        pal.ink_secondary,
+    );
+    painter.galley(pos2(cx, y0 + 1.5), gvv, pal.ink_secondary);
+
+    // 3. Second row: Compact active indicator values
+    let mut ix = x0;
+    let iy = y0 + 19.0;
     if flags.show_ema20 {
         if let Some(Some(v)) = ind.ema20.get(idx) {
-            let txt = format!("EMA 20  {}   ", format_price(*v));
-            let g = painter.layout_no_wrap(txt.clone(), font_mono(10.5), pal.amber);
+            let g = painter.layout_no_wrap(
+                format!("EMA 20  {}    ", format_price(*v)),
+                font_mono(10.0),
+                pal.amber,
+            );
             let w = g.size().x;
-            painter.galley(pos2(cx, iy), g, pal.amber);
-            cx += w;
+            painter.galley(pos2(ix, iy), g, pal.amber);
+            ix += w;
         }
     }
     if flags.show_ema50 {
         if let Some(Some(v)) = ind.ema50.get(idx) {
             let col = Color32::from_rgb(249, 115, 22);
-            let txt = format!("EMA 50  {}   ", format_price(*v));
-            let g = painter.layout_no_wrap(txt, font_mono(10.5), col);
+            let g = painter.layout_no_wrap(
+                format!("EMA 50  {}    ", format_price(*v)),
+                font_mono(10.0),
+                col,
+            );
             let w = g.size().x;
-            painter.galley(pos2(cx, iy), g, col);
-            cx += w;
+            painter.galley(pos2(ix, iy), g, col);
+            ix += w;
         }
     }
     if flags.show_vwap {
         if let Some(Some(vp)) = ind.vwap.get(idx) {
-            let txt = format!("VWAP  {}   ", format_price(vp.vwap));
-            let g = painter.layout_no_wrap(txt, font_mono(10.5), pal.cyan);
+            let g = painter.layout_no_wrap(
+                format!("VWAP  {}    ", format_price(vp.vwap)),
+                font_mono(10.0),
+                pal.cyan,
+            );
             let w = g.size().x;
-            painter.galley(pos2(cx, iy), g, pal.cyan);
-            cx += w;
+            painter.galley(pos2(ix, iy), g, pal.cyan);
+            ix += w;
         }
     }
     if flags.show_bb {
         if let Some(Some(bp)) = ind.bb20.get(idx) {
-            let txt = format!(
-                "BB 20  {} / {}",
-                format_price(bp.upper),
-                format_price(bp.lower)
+            let g = painter.layout_no_wrap(
+                format!(
+                    "BB 20  {} / {}",
+                    format_price(bp.upper),
+                    format_price(bp.lower)
+                ),
+                font_mono(10.0),
+                pal.indigo_bright,
             );
-            let g = painter.layout_no_wrap(txt, font_mono(10.5), pal.indigo_bright);
-            painter.galley(pos2(cx, iy), g, pal.indigo_bright);
+            painter.galley(pos2(ix, iy), g, pal.indigo_bright);
         }
     }
 }
@@ -1014,18 +1091,17 @@ fn paint_drawing_tool(
                 let y = price_to_y(a.price.to_f64());
                 painter.line_segment(
                     [pos2(plot_rect.left(), y), pos2(plot_rect.right(), y)],
-                    Stroke::new(1.5_f32, accent),
+                    Stroke::new(1.4_f32, accent),
                 );
                 if let Some(lbl) = label {
-                    let pill_txt = format!(" {lbl} ");
-                    let g = painter.layout_no_wrap(pill_txt, font_mono(10.0), accent);
+                    let g = painter.layout_no_wrap(format!(" {lbl} "), font_mono(9.5), accent);
                     let bg = Rect::from_min_size(
-                        pos2(plot_rect.left() + 12.0, y - g.size().y - 5.0),
-                        g.size() + egui::vec2(6.0, 3.0),
+                        pos2(plot_rect.left() + 12.0, y - g.size().y - 4.0),
+                        g.size() + egui::vec2(6.0, 2.0),
                     );
-                    painter.rect_filled(bg, 4.0, pal.bg_chrome);
-                    painter.rect_stroke(bg, 4.0, Stroke::new(1.0_f32, accent));
-                    painter.galley(pos2(bg.left() + 3.0, bg.top() + 1.5), g, accent);
+                    painter.rect_filled(bg, 3.0, pal.bg_chrome);
+                    painter.rect_stroke(bg, 3.0, Stroke::new(1.0_f32, accent));
+                    painter.galley(pos2(bg.left() + 3.0, bg.top() + 1.0), g, accent);
                 }
             }
         }
@@ -1038,9 +1114,11 @@ fn paint_drawing_tool(
                 bar_to_x(ts_to_bar(anchors[1].timestamp_ns)),
                 price_to_y(anchors[1].price.to_f64()),
             );
-            painter.line_segment([p1, p2], Stroke::new(1.9_f32, accent));
-            painter.circle_filled(p1, 3.2, accent);
-            painter.circle_filled(p2, 3.2, accent);
+            painter.line_segment([p1, p2], Stroke::new(1.7_f32, accent));
+            painter.circle_filled(p1, 2.8, pal.bg_canvas);
+            painter.circle_stroke(p1, 2.8, Stroke::new(1.4_f32, accent));
+            painter.circle_filled(p2, 2.8, pal.bg_canvas);
+            painter.circle_stroke(p2, 2.8, Stroke::new(1.4_f32, accent));
         }
         DrawingTool::Rectangle if anchors.len() >= 2 => {
             let p1 = pos2(
@@ -1054,16 +1132,16 @@ fn paint_drawing_tool(
             let box_rect = Rect::from_two_pos(p1, p2);
             painter.rect_filled(
                 box_rect,
-                3.0,
-                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 28),
+                2.5,
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 22),
             );
-            painter.rect_stroke(box_rect, 3.0, Stroke::new(1.3_f32, accent));
+            painter.rect_stroke(box_rect, 2.5, Stroke::new(1.2_f32, accent));
             if let Some(lbl) = label {
                 painter.text(
                     pos2(box_rect.left() + 6.0, box_rect.top() + 4.0),
                     Align2::LEFT_TOP,
                     lbl,
-                    font_mono(10.0),
+                    font_mono(9.5),
                     accent,
                 );
             }
@@ -1075,7 +1153,6 @@ fn paint_drawing_tool(
             let xr = x1.max(x2).max(xl + 110.0);
             let fibs = compute_fib_levels(anchors[0].price, anchors[1].price, levels);
 
-            // Subtle golden pocket (0.5..0.618) highlight
             if let (Some(f50), Some(f618)) = (
                 fibs.iter().find(|l| (l.ratio - 0.5).abs() < 0.01),
                 fibs.iter().find(|l| (l.ratio - 0.618).abs() < 0.01),
@@ -1087,18 +1164,18 @@ fn paint_drawing_tool(
                 painter.rect_filled(
                     gp,
                     0.0,
-                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 26),
+                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 20),
                 );
             }
 
             for lvl in fibs {
                 let y = price_to_y(lvl.price.to_f64());
-                painter.line_segment([pos2(xl, y), pos2(xr, y)], Stroke::new(1.1_f32, accent));
+                painter.line_segment([pos2(xl, y), pos2(xr, y)], Stroke::new(1.05_f32, accent));
                 painter.text(
                     pos2(xl + 5.0, y - 2.0),
                     Align2::LEFT_BOTTOM,
                     format!("{:.3}  ({})", lvl.ratio, format_price(lvl.price.to_f64())),
-                    font_mono(10.0),
+                    font_mono(9.5),
                     accent,
                 );
             }
@@ -1124,13 +1201,13 @@ fn paint_drawing_tool(
 
             let tp_rect = Rect::from_two_pos(pos2(x1, ye), pos2(x2, ytp));
             let sl_rect = Rect::from_two_pos(pos2(x1, ye), pos2(x2, ysl));
-            painter.rect_filled(tp_rect, 3.0, pal.bull_soft);
-            painter.rect_stroke(tp_rect, 3.0, Stroke::new(1.0_f32, pal.bull));
-            painter.rect_filled(sl_rect, 3.0, pal.bear_soft);
-            painter.rect_stroke(sl_rect, 3.0, Stroke::new(1.0_f32, pal.bear));
+            painter.rect_filled(tp_rect, 2.5, pal.bull_soft);
+            painter.rect_stroke(tp_rect, 2.5, Stroke::new(1.0_f32, pal.bull));
+            painter.rect_filled(sl_rect, 2.5, pal.bear_soft);
+            painter.rect_stroke(sl_rect, 2.5, Stroke::new(1.0_f32, pal.bear));
             painter.line_segment(
                 [pos2(x1, ye), pos2(x2, ye)],
-                Stroke::new(1.6_f32, pal.ink_primary),
+                Stroke::new(1.4_f32, pal.ink_primary),
             );
 
             let rr = compute_risk_reward(*entry, *stop_loss, *take_profit, is_long);
@@ -1141,15 +1218,15 @@ fn paint_drawing_tool(
                 rr.reward_pct,
                 rr.risk_pct
             );
-            let g = painter.layout_no_wrap(badge, font_mono(10.0), pal.ink_primary);
+            let g = painter.layout_no_wrap(badge, font_mono(9.5), pal.ink_primary);
             let pill = Rect::from_min_size(
-                pos2(x1 + 6.0, ye - g.size().y - 5.0),
-                g.size() + egui::vec2(10.0, 4.0),
+                pos2(x1 + 6.0, ye - g.size().y - 4.0),
+                g.size() + egui::vec2(8.0, 3.0),
             );
-            painter.rect_filled(pill, 4.0, pal.bg_chrome);
-            painter.rect_stroke(pill, 4.0, Stroke::new(1.0_f32, pal.border_strong));
+            painter.rect_filled(pill, 3.5, pal.bg_chrome);
+            painter.rect_stroke(pill, 3.5, Stroke::new(1.0_f32, pal.border_strong));
             painter.galley(
-                pos2(pill.left() + 5.0, pill.top() + 2.0),
+                pos2(pill.left() + 4.0, pill.top() + 1.5),
                 g,
                 pal.ink_primary,
             );

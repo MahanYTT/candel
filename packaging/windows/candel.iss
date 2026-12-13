@@ -2,7 +2,7 @@
 ; Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.7.0"
+  #define MyAppVersion "0.8.0"
 #endif
 
 [Setup]

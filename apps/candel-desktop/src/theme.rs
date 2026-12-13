@@ -4,13 +4,16 @@
 use eframe::egui::{
     self,
     epaint::{Rounding, Shadow, Stroke},
-    Color32, FontData, FontDefinitions, FontFamily, FontId, RichText, TextStyle, Visuals,
+    Color32, ColorImage, FontData, FontDefinitions, FontFamily, FontId, RichText, TextStyle,
+    TextureHandle, TextureOptions, Visuals,
 };
 
 const INTER_REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 const INTER_SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
 const JETBRAINS_MONO_TTF: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf");
 const APP_ICON_64_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
+const BRAND_DARK_112X88: &[u8] = include_bytes!("../assets/brand_dark_112x88.rgba");
+const BRAND_LIGHT_112X88: &[u8] = include_bytes!("../assets/brand_light_112x88.rgba");
 
 pub const SEMIBOLD_FAMILY: &str = "inter_semibold";
 
@@ -20,6 +23,36 @@ pub fn load_app_icon() -> egui::IconData {
         width: 64,
         height: 64,
     }
+}
+
+pub struct BrandTextures {
+    pub dark: TextureHandle,
+    pub light: TextureHandle,
+}
+
+impl BrandTextures {
+    pub fn load(ctx: &egui::Context) -> Self {
+        let dark_img = ColorImage::from_rgba_unmultiplied([112, 88], BRAND_DARK_112X88);
+        let light_img = ColorImage::from_rgba_unmultiplied([112, 88], BRAND_LIGHT_112X88);
+        Self {
+            dark: ctx.load_texture("candel_brand_dark", dark_img, TextureOptions::LINEAR),
+            light: ctx.load_texture("candel_brand_light", light_img, TextureOptions::LINEAR),
+        }
+    }
+
+    pub fn for_mode(&self, mode: ThemeMode) -> &TextureHandle {
+        match mode {
+            ThemeMode::Dark => &self.dark,
+            ThemeMode::Light => &self.light,
+        }
+    }
+}
+
+/// Snaps a logical coordinate to the nearest physical half-pixel center so 1px strokes render razor-sharp.
+#[inline]
+pub fn snap_px(val: f32, pixels_per_point: f32) -> f32 {
+    let ppp = pixels_per_point.max(1.0);
+    ((val * ppp).floor() + 0.5) / ppp
 }
 
 pub fn font_semibold(size: f32) -> FontId {
@@ -34,7 +67,14 @@ pub fn font_mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 
-pub fn install_fonts(ctx: &egui::Context) {
+pub fn configure_rendering_and_fonts(ctx: &egui::Context) {
+    // Enable vector edge feathering + smooth vector circles (disable low-res atlas bitmap discs)
+    ctx.tessellation_options_mut(|opts| {
+        opts.feathering = true;
+        opts.feathering_size_in_pixels = 1.0_f32;
+        opts.prerasterized_discs = false;
+    });
+
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
         "inter_regular".to_owned(),
@@ -74,11 +114,12 @@ pub struct CandelPalette {
     pub mode: ThemeMode,
     pub bg_canvas: Color32,
     pub bg_chrome: Color32,
-    pub bg_dock: Color32,
-    pub bg_card: Color32,
+    pub bg_surface: Color32,
+    pub bg_pill_active: Color32,
     pub bg_hover: Color32,
     pub border_subtle: Color32,
     pub border_strong: Color32,
+    pub border_window: Color32,
     pub grid_line: Color32,
     pub ink_primary: Color32,
     pub ink_secondary: Color32,
@@ -99,47 +140,49 @@ impl CandelPalette {
         match mode {
             ThemeMode::Dark => Self {
                 mode,
-                bg_canvas: Color32::from_rgb(10, 13, 19),
-                bg_chrome: Color32::from_rgb(14, 18, 26),
-                bg_dock: Color32::from_rgb(20, 25, 36),
-                bg_card: Color32::from_rgb(18, 22, 32),
-                bg_hover: Color32::from_rgb(28, 35, 50),
-                border_subtle: Color32::from_rgba_unmultiplied(255, 255, 255, 18),
-                border_strong: Color32::from_rgba_unmultiplied(255, 255, 255, 36),
-                grid_line: Color32::from_rgba_unmultiplied(148, 163, 184, 17),
-                ink_primary: Color32::from_rgb(244, 245, 248),
-                ink_secondary: Color32::from_rgb(156, 165, 184),
-                ink_muted: Color32::from_rgb(104, 114, 136),
+                bg_canvas: Color32::from_rgb(10, 12, 16),
+                bg_chrome: Color32::from_rgb(14, 17, 23),
+                bg_surface: Color32::from_rgb(19, 23, 32),
+                bg_pill_active: Color32::from_rgb(30, 36, 50),
+                bg_hover: Color32::from_rgb(24, 29, 40),
+                border_subtle: Color32::from_rgba_unmultiplied(255, 255, 255, 15),
+                border_strong: Color32::from_rgba_unmultiplied(255, 255, 255, 30),
+                border_window: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+                grid_line: Color32::from_rgba_unmultiplied(148, 163, 184, 13),
+                ink_primary: Color32::from_rgb(242, 244, 248),
+                ink_secondary: Color32::from_rgb(154, 163, 181),
+                ink_muted: Color32::from_rgb(98, 107, 127),
                 indigo: Color32::from_rgb(79, 70, 229),
                 indigo_bright: Color32::from_rgb(99, 102, 241),
-                indigo_soft: Color32::from_rgba_unmultiplied(99, 102, 241, 42),
+                indigo_soft: Color32::from_rgba_unmultiplied(99, 102, 241, 30),
                 bull: Color32::from_rgb(16, 185, 129),
-                bull_soft: Color32::from_rgba_unmultiplied(16, 185, 129, 36),
-                bear: Color32::from_rgb(239, 68, 68),
-                bear_soft: Color32::from_rgba_unmultiplied(239, 68, 68, 36),
+                bull_soft: Color32::from_rgba_unmultiplied(16, 185, 129, 28),
+                bear: Color32::from_rgb(244, 63, 94),
+                bear_soft: Color32::from_rgba_unmultiplied(244, 63, 94, 28),
                 amber: Color32::from_rgb(245, 158, 11),
                 cyan: Color32::from_rgb(56, 189, 248),
             },
             ThemeMode::Light => Self {
                 mode,
                 bg_canvas: Color32::from_rgb(255, 255, 255),
-                bg_chrome: Color32::from_rgb(245, 246, 249),
-                bg_dock: Color32::from_rgb(236, 238, 244),
-                bg_card: Color32::from_rgb(255, 255, 255),
-                bg_hover: Color32::from_rgb(226, 230, 239),
-                border_subtle: Color32::from_rgba_unmultiplied(9, 13, 22, 22),
-                border_strong: Color32::from_rgba_unmultiplied(9, 13, 22, 42),
-                grid_line: Color32::from_rgba_unmultiplied(15, 23, 42, 16),
-                ink_primary: Color32::from_rgb(9, 13, 22),
-                ink_secondary: Color32::from_rgb(74, 83, 102),
-                ink_muted: Color32::from_rgb(122, 131, 150),
+                bg_chrome: Color32::from_rgb(246, 247, 250),
+                bg_surface: Color32::from_rgb(239, 241, 246),
+                bg_pill_active: Color32::from_rgb(226, 230, 239),
+                bg_hover: Color32::from_rgb(233, 236, 243),
+                border_subtle: Color32::from_rgba_unmultiplied(15, 23, 42, 18),
+                border_strong: Color32::from_rgba_unmultiplied(15, 23, 42, 34),
+                border_window: Color32::from_rgba_unmultiplied(15, 23, 42, 38),
+                grid_line: Color32::from_rgba_unmultiplied(15, 23, 42, 13),
+                ink_primary: Color32::from_rgb(11, 15, 24),
+                ink_secondary: Color32::from_rgb(76, 85, 104),
+                ink_muted: Color32::from_rgb(124, 133, 152),
                 indigo: Color32::from_rgb(79, 70, 229),
                 indigo_bright: Color32::from_rgb(79, 70, 229),
-                indigo_soft: Color32::from_rgba_unmultiplied(79, 70, 229, 28),
+                indigo_soft: Color32::from_rgba_unmultiplied(79, 70, 229, 22),
                 bull: Color32::from_rgb(22, 163, 74),
-                bull_soft: Color32::from_rgba_unmultiplied(22, 163, 74, 28),
-                bear: Color32::from_rgb(220, 38, 38),
-                bear_soft: Color32::from_rgba_unmultiplied(220, 38, 38, 28),
+                bull_soft: Color32::from_rgba_unmultiplied(22, 163, 74, 24),
+                bear: Color32::from_rgb(225, 29, 72),
+                bear_soft: Color32::from_rgba_unmultiplied(225, 29, 72, 24),
                 amber: Color32::from_rgb(217, 119, 6),
                 cyan: Color32::from_rgb(2, 132, 199),
             },
@@ -150,23 +193,29 @@ impl CandelPalette {
         let mut style = (*ctx.style()).clone();
         style
             .text_styles
-            .insert(TextStyle::Small, font_regular(11.5));
+            .insert(TextStyle::Small, font_regular(11.0));
         style
             .text_styles
-            .insert(TextStyle::Body, font_regular(13.0));
+            .insert(TextStyle::Body, font_regular(12.0));
         style
             .text_styles
-            .insert(TextStyle::Button, font_semibold(12.5));
+            .insert(TextStyle::Button, font_semibold(11.5));
         style
             .text_styles
-            .insert(TextStyle::Monospace, font_mono(12.0));
+            .insert(TextStyle::Monospace, font_mono(11.5));
         style
             .text_styles
-            .insert(TextStyle::Heading, font_semibold(15.0));
+            .insert(TextStyle::Heading, font_semibold(13.5));
 
-        style.spacing.item_spacing = egui::vec2(6.0, 6.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
-        style.spacing.window_margin = egui::Margin::same(12.0_f32);
+        style.spacing.item_spacing = egui::vec2(5.0, 5.0);
+        style.spacing.button_padding = egui::vec2(8.0, 4.0);
+        style.spacing.window_margin = egui::Margin::same(10.0_f32);
+        style.spacing.scroll = egui::style::ScrollStyle {
+            bar_width: 5.0,
+            bar_inner_margin: 2.0,
+            bar_outer_margin: 1.0,
+            ..egui::style::ScrollStyle::solid()
+        };
 
         let mut vis = match self.mode {
             ThemeMode::Dark => Visuals::dark(),
@@ -175,43 +224,43 @@ impl CandelPalette {
 
         vis.panel_fill = self.bg_chrome;
         vis.window_fill = self.bg_chrome;
-        vis.extreme_bg_color = self.bg_canvas;
-        vis.faint_bg_color = self.bg_dock;
+        vis.extreme_bg_color = self.bg_surface;
+        vis.faint_bg_color = self.bg_surface;
         vis.override_text_color = Some(self.ink_primary);
-        vis.window_rounding = Rounding::same(12.0_f32);
-        vis.menu_rounding = Rounding::same(10.0_f32);
+        vis.window_rounding = Rounding::same(10.0_f32);
+        vis.menu_rounding = Rounding::same(8.0_f32);
         vis.window_stroke = Stroke::new(1.0_f32, self.border_strong);
         vis.window_shadow = Shadow {
-            offset: egui::vec2(0.0_f32, 8.0_f32),
-            blur: 24.0_f32,
+            offset: egui::vec2(0.0_f32, 10.0_f32),
+            blur: 28.0_f32,
             spread: 0.0_f32,
-            color: Color32::from_black_alpha(90),
+            color: Color32::from_black_alpha(110),
         };
 
-        let r8 = Rounding::same(8.0_f32);
-        vis.widgets.noninteractive.bg_fill = self.bg_card;
-        vis.widgets.noninteractive.weak_bg_fill = self.bg_card;
+        let r6 = Rounding::same(6.0_f32);
+        vis.widgets.noninteractive.bg_fill = self.bg_surface;
+        vis.widgets.noninteractive.weak_bg_fill = self.bg_surface;
         vis.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, self.border_subtle);
         vis.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, self.ink_secondary);
-        vis.widgets.noninteractive.rounding = r8;
+        vis.widgets.noninteractive.rounding = r6;
 
-        vis.widgets.inactive.bg_fill = self.bg_dock;
-        vis.widgets.inactive.weak_bg_fill = self.bg_dock;
+        vis.widgets.inactive.bg_fill = self.bg_surface;
+        vis.widgets.inactive.weak_bg_fill = self.bg_surface;
         vis.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, self.border_subtle);
         vis.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, self.ink_primary);
-        vis.widgets.inactive.rounding = r8;
+        vis.widgets.inactive.rounding = r6;
 
         vis.widgets.hovered.bg_fill = self.bg_hover;
         vis.widgets.hovered.weak_bg_fill = self.bg_hover;
         vis.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, self.border_strong);
         vis.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, self.ink_primary);
-        vis.widgets.hovered.rounding = r8;
+        vis.widgets.hovered.rounding = r6;
 
-        vis.widgets.active.bg_fill = self.indigo;
-        vis.widgets.active.weak_bg_fill = self.indigo;
-        vis.widgets.active.bg_stroke = Stroke::new(1.0_f32, self.indigo_bright);
-        vis.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-        vis.widgets.active.rounding = r8;
+        vis.widgets.active.bg_fill = self.bg_pill_active;
+        vis.widgets.active.weak_bg_fill = self.bg_pill_active;
+        vis.widgets.active.bg_stroke = Stroke::new(1.0_f32, self.border_strong);
+        vis.widgets.active.fg_stroke = Stroke::new(1.0_f32, self.ink_primary);
+        vis.widgets.active.rounding = r6;
 
         vis.selection.bg_fill = self.indigo_soft;
         vis.selection.stroke = Stroke::new(1.0_f32, self.indigo_bright);
@@ -221,8 +270,8 @@ impl CandelPalette {
     }
 }
 
-/// Flat matte squircle segmented button matching `candel.app` `.hb-dock` / `.seg-btn`.
-pub fn seg_button(
+/// Borderless ghost navigation pill (23px tall) — active state uses a calm neutral surface pill, zero neon outlines.
+pub fn ghost_tab_pill(
     ui: &mut egui::Ui,
     pal: &CandelPalette,
     label: &str,
@@ -230,131 +279,86 @@ pub fn seg_button(
     mono: bool,
 ) -> egui::Response {
     let font = if mono {
-        font_mono(11.5)
+        font_mono(11.0)
     } else if active {
-        font_semibold(12.0)
-    } else {
-        font_regular(12.0)
-    };
-    let text_col = if active {
-        match pal.mode {
-            ThemeMode::Dark => Color32::WHITE,
-            ThemeMode::Light => pal.indigo,
-        }
-    } else {
-        pal.ink_secondary
-    };
-
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), text_col);
-    let desired = egui::vec2(galley.size().x + 16.0, 26.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
-
-    if ui.is_rect_visible(rect) {
-        let fill = if active {
-            pal.indigo_soft
-        } else if resp.hovered() {
-            pal.bg_hover
-        } else {
-            Color32::TRANSPARENT
-        };
-        if fill != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, 6.0, fill);
-        }
-        if active {
-            ui.painter()
-                .rect_stroke(rect, 6.0, Stroke::new(1.0_f32, pal.indigo_bright));
-        }
-        let final_col = if resp.hovered() && !active {
-            pal.ink_primary
-        } else {
-            text_col
-        };
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            label,
-            font,
-            final_col,
-        );
-    }
-    resp
-}
-
-/// Indicator / layer pill chip with colored status dot (replaces raw checkboxes).
-pub fn indicator_chip(
-    ui: &mut egui::Ui,
-    pal: &CandelPalette,
-    label: &str,
-    active: &mut bool,
-    dot_color: Color32,
-) -> bool {
-    let font = if *active {
         font_semibold(11.5)
     } else {
         font_regular(11.5)
     };
-    let text_col = if *active {
+    let fg = if active {
         pal.ink_primary
     } else {
-        pal.ink_muted
+        pal.ink_secondary
     };
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), text_col);
-    let desired = egui::vec2(galley.size().x + 24.0, 25.0);
+        .layout_no_wrap(label.to_owned(), font.clone(), fg);
+    let desired = egui::vec2(galley.size().x + 13.0, 23.0);
     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
-    let mut changed = false;
-    if resp.clicked() {
-        *active = !*active;
-        changed = true;
-    }
 
     if ui.is_rect_visible(rect) {
-        let fill = if *active {
-            Color32::from_rgba_unmultiplied(dot_color.r(), dot_color.g(), dot_color.b(), 26)
+        if active {
+            ui.painter().rect_filled(rect, 5.0, pal.bg_pill_active);
         } else if resp.hovered() {
-            pal.bg_hover
+            ui.painter().rect_filled(rect, 5.0, pal.bg_hover);
+        }
+        let col = if resp.hovered() || active {
+            pal.ink_primary
         } else {
-            pal.bg_dock
+            pal.ink_secondary
         };
-        let border = if *active {
-            Color32::from_rgba_unmultiplied(dot_color.r(), dot_color.g(), dot_color.b(), 110)
-        } else {
-            pal.border_subtle
-        };
-        ui.painter().rect_filled(rect, 7.0, fill);
         ui.painter()
-            .rect_stroke(rect, 7.0, Stroke::new(1.0_f32, border));
-
-        let dot_pos = egui::pos2(rect.left() + 9.0, rect.center().y);
-        let dot_c = if *active { dot_color } else { pal.ink_muted };
-        ui.painter().circle_filled(dot_pos, 3.0, dot_c);
-        ui.painter().text(
-            egui::pos2(rect.left() + 16.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            font,
-            if resp.hovered() {
-                pal.ink_primary
-            } else {
-                text_col
-            },
-        );
+            .text(rect.center(), egui::Align2::CENTER_CENTER, label, font, col);
     }
-    changed
+    resp
 }
 
-/// Primary Candel Indigo CTA pill button or subtle secondary pill button.
-pub fn pill_action_button(
+/// Flush Linear/TradingView-style underline panel tab (28px tall, 2px bottom accent bar when active).
+pub fn underline_panel_tab(
+    ui: &mut egui::Ui,
+    pal: &CandelPalette,
+    label: &str,
+    active: bool,
+    width: f32,
+) -> egui::Response {
+    let font = if active {
+        font_semibold(11.5)
+    } else {
+        font_regular(11.5)
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 28.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() && !active {
+            ui.painter()
+                .rect_filled(rect.shrink(1.0), 4.0, pal.bg_hover);
+        }
+        let col = if active || resp.hovered() {
+            pal.ink_primary
+        } else {
+            pal.ink_muted
+        };
+        ui.painter()
+            .text(rect.center(), egui::Align2::CENTER_CENTER, label, font, col);
+        if active {
+            let bar = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + 6.0, rect.bottom() - 2.0),
+                egui::pos2(rect.right() - 6.0, rect.bottom()),
+            );
+            ui.painter().rect_filled(bar, 1.0, pal.indigo_bright);
+        }
+    }
+    resp
+}
+
+/// Compact 24px action button (Primary Indigo CTA or subtle surface button).
+pub fn compact_button(
     ui: &mut egui::Ui,
     pal: &CandelPalette,
     label: &str,
     primary: bool,
     enabled: bool,
 ) -> egui::Response {
-    let font = font_semibold(12.0);
+    let font = font_semibold(11.5);
     let fg = if !enabled {
         pal.ink_muted
     } else if primary {
@@ -365,7 +369,7 @@ pub fn pill_action_button(
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font.clone(), fg);
-    let desired = egui::vec2(galley.size().x + 22.0, 28.0);
+    let desired = egui::vec2(galley.size().x + 16.0, 24.0);
     let sense = if enabled {
         egui::Sense::click()
     } else {
@@ -375,7 +379,7 @@ pub fn pill_action_button(
 
     if ui.is_rect_visible(rect) {
         let fill = if !enabled {
-            pal.bg_dock
+            pal.bg_surface
         } else if primary {
             if resp.hovered() {
                 pal.indigo_bright
@@ -383,38 +387,40 @@ pub fn pill_action_button(
                 pal.indigo
             }
         } else if resp.hovered() {
-            pal.bg_hover
+            pal.bg_pill_active
         } else {
-            pal.bg_dock
+            pal.bg_surface
         };
-        let border = if primary && enabled {
-            pal.indigo_bright
-        } else {
-            pal.border_subtle
-        };
-        ui.painter().rect_filled(rect, 8.0, fill);
-        ui.painter()
-            .rect_stroke(rect, 8.0, Stroke::new(1.0_f32, border));
+        ui.painter().rect_filled(rect, 6.0, fill);
+        if !primary {
+            ui.painter()
+                .rect_stroke(rect, 6.0, Stroke::new(1.0_f32, pal.border_subtle));
+        }
         ui.painter()
             .text(rect.center(), egui::Align2::CENTER_CENTER, label, font, fg);
     }
     resp
 }
 
-pub fn card_frame(pal: &CandelPalette) -> egui::Frame {
-    egui::Frame::none()
-        .fill(pal.bg_card)
-        .stroke(Stroke::new(1.0_f32, pal.border_subtle))
-        .rounding(Rounding::same(10.0_f32))
-        .inner_margin(egui::Margin::same(10.0_f32))
+/// Subtle 14px vertical hairline divider for the top command bar.
+pub fn v_divider(ui: &mut egui::Ui, pal: &CandelPalette) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(7.0, 16.0), egui::Sense::hover());
+    let x = snap_px(r.center().x, ui.ctx().pixels_per_point());
+    ui.painter().line_segment(
+        [
+            egui::pos2(x, r.top() + 1.0),
+            egui::pos2(x, r.bottom() - 1.0),
+        ],
+        Stroke::new(1.0_f32, pal.border_subtle),
+    );
 }
 
-pub fn dock_frame(pal: &CandelPalette) -> egui::Frame {
+pub fn surface_card(pal: &CandelPalette) -> egui::Frame {
     egui::Frame::none()
-        .fill(pal.bg_dock)
+        .fill(pal.bg_surface)
         .stroke(Stroke::new(1.0_f32, pal.border_subtle))
         .rounding(Rounding::same(8.0_f32))
-        .inner_margin(egui::Margin::symmetric(3.0_f32, 2.0_f32))
+        .inner_margin(egui::Margin::same(9.0_f32))
 }
 
 pub fn muted_text(pal: &CandelPalette, s: impl Into<String>, size: f32) -> RichText {
