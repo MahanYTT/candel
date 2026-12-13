@@ -1580,3 +1580,147 @@ pre {
     transform: scale(1) translateY(0);
   }
 }
+
+/* ============================================================================
+   v1.0.0 ADDITIONS: MULTI-CHART SPLIT GRID, OBJECT TREE & PAPER TRADING DESK
+   ============================================================================ */
+.chart-grid {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  gap: 1px;
+  background: var(--border-subtle);
+}
+.chart-grid.grid-1x1 {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
+}
+.chart-grid.grid-2x1 {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr;
+}
+.chart-grid.grid-2x2 {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+}
+
+.aux-pane {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-chart);
+  overflow: hidden;
+  display: none;
+}
+.chart-grid.grid-2x1 .aux-pane[data-pane="1"],
+.chart-grid.grid-2x2 .aux-pane {
+  display: block;
+}
+.pane-focus-ring {
+  box-shadow: inset 0 0 0 1.5px rgba(180, 197, 255, 0.52);
+}
+.aux-pane canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+.aux-pane-header {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2.5px 8px;
+  border-radius: 7px;
+  background: rgba(10, 10, 13, 0.68);
+  backdrop-filter: blur(8px);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+[data-theme="light"] .aux-pane-header {
+  background: rgba(255, 255, 255, 0.84);
+}
+.aux-tf-pill {
+  border: none;
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--fill-strong);
+  color: var(--accent-pill);
+  cursor: pointer;
+}
+
+/* Object Tree Rows */
+.obj-tree-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.obj-tree-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--fill-subtle);
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-size: 11.5px;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.obj-tree-row:hover {
+  background: var(--fill);
+}
+.obj-tree-row.is-selected {
+  background: rgba(180, 197, 255, 0.14);
+  border-color: rgba(180, 197, 255, 0.3);
+}
+
+/* Paper Trading Order Ticket & Layout */
+.paper-layout {
+  display: grid;
+  grid-template-columns: 290px 1fr;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.paper-ticket {
+  border-right: 1px solid var(--border-subtle);
+  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+}
+.paper-ticket-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+.btn-buy {
+  background: var(--tv-up);
+  color: #ffffff;
+  font-weight: 600;
+}
+.btn-buy:hover {
+  background: var(--tv-up-bright);
+  color: #ffffff;
+}
+.btn-sell {
+  background: var(--tv-down);
+  color: #ffffff;
+  font-weight: 600;
+}
+.btn-sell:hover {
+  background: var(--tv-down-bright);
+  color: #ffffff;
+}

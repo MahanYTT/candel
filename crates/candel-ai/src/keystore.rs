@@ -29,6 +29,11 @@ impl EnvKeyStore {
             AiProvider::Gemini => &["CANDEL_GEMINI_API_KEY", "GEMINI_API_KEY"],
             AiProvider::OpenRouter => &["CANDEL_OPENROUTER_API_KEY", "OPENROUTER_API_KEY"],
             AiProvider::Ollama => &["CANDEL_OLLAMA_API_KEY", "OLLAMA_API_KEY"],
+            AiProvider::OpenAiCompat => &[
+                "CANDEL_OPENAI_COMPAT_API_KEY",
+                "OPENAI_COMPAT_API_KEY",
+                "VLLM_API_KEY",
+            ],
         }
     }
 }

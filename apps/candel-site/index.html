@@ -65,7 +65,7 @@
       <div class="wrap">
         <h1>Your charts, AI and backtests in one terminal.</h1>
         <p class="hero-sub">
-          Live Stocks, ETFs &amp; Crypto charting in native Rust, a 4-agent AI council that draws directly on your chart, and deterministic backtesting.
+          Candel v1.0 — Multi-chart Stocks, ETFs &amp; Crypto desk in a ~4.8 MB native Rust shell, VPVR &amp; Anchored VWAP, live Paper Trading with draggable brackets, and multimodal Vision AI.
         </p>
         <div class="hero-actions">
           <a class="btn btn-dark" id="hero-dl-btn" data-smart-dl href="https://github.com/MahanYTT/candel/releases/latest/download/Candel-Setup-windows-x86_64.exe">Download for Windows</a>
@@ -161,6 +161,7 @@
                 <button class="prov-pill active" data-prov="openai">OpenAI</button>
                 <button class="prov-pill" data-prov="anthropic">Anthropic</button>
                 <button class="prov-pill" data-prov="gemini">Gemini</button>
+                <button class="prov-pill" data-prov="vllm">vLLM :8000</button>
                 <button class="prov-pill" data-prov="ollama">Ollama</button>
                 <button class="prov-pill" data-prov="offline">Offline</button>
               </div>
@@ -181,7 +182,7 @@
             </div>
             <div>
               <div class="tile-caption">Bring any model, or run fully offline.</div>
-              <div class="tile-sub">Connect OpenAI, Anthropic, Gemini, OpenRouter, or local Ollama with your own key.</div>
+              <div class="tile-sub">Connect OpenAI, Anthropic, Gemini, OpenRouter, Ollama, or any local OpenAI-compatible server (vLLM, llama.cpp, proxies) with 1-click /v1/models auto-discovery and live Chart Vision PNGs.</div>
             </div>
           </div>
 
@@ -257,8 +258,8 @@
             <p>No tracking, no accounts required, and your API keys stay on your machine.</p>
           </div>
           <div class="spec-cell">
-            <h3>Native GPU canvas</h3>
-            <p>Native Metal, Vulkan, and DX12 rendering via wgpu with zero browser tab lag.</p>
+            <h3>4.8 MB native shell &amp; 2×2 grid</h3>
+            <p>Frameless native OS desktop shell with synced 1×1, 2×1, and 2×2 multi-chart layouts and disk-persisted workspaces.</p>
           </div>
           <div class="spec-cell">
             <h3>Fixed-point market math</h3>
@@ -269,8 +270,8 @@
             <p>Every drawing and indicator runs through one typed, undoable Rust command bus.</p>
           </div>
           <div class="spec-cell">
-            <h3>Zero-lookahead replay</h3>
-            <p>Step bar-by-bar with strict cursor isolation and blind AI setup critiques.</p>
+            <h3>VPVR, AVWAP &amp; Paper Desk</h3>
+            <p>Institutional Volume Profile (POC &amp; 70% Value Area), click-to-anchor VWAP, and live paper trading with draggable TP/SL lines.</p>
           </div>
           <div class="spec-cell">
             <h3>Open source &amp; verifiable</h3>
@@ -329,7 +330,7 @@ cargo run --release -p candel-desktop</code></pre>
             </button>
             <div class="faq-body">
               <div class="faq-inner">
-                <p>OpenAI, Anthropic, Google Gemini, OpenRouter, and local Ollama models, plus a built-in zero-cost offline structure analyzer.</p>
+                <p>OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama, and any custom OpenAI-compatible endpoint (vLLM, llama.cpp, LM Studio, local proxies) with 1-click /v1/models auto-discovery and multimodal Chart Vision snapshots, plus a zero-cost offline Rust quant engine.</p>
               </div>
             </div>
           </div>

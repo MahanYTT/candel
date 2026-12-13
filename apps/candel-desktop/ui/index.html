@@ -77,6 +77,14 @@
           <span>Indicators</span>
         </button>
 
+        <!-- Visible Range Volume Profile (VPVR) Quick Toggle -->
+        <button class="tb-btn is-active" id="vpvrToggleBtn" title="Toggle Visible Range Volume Profile (POC & 70% Value Area)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+            <path d="M20 5h-9M20 10H7M20 15h-6M20 19h-11"/>
+          </svg>
+          <span>VPVR</span>
+        </button>
+
         <!-- Create Price Alert -->
         <button class="tb-btn" id="quickAlertBtn" title="Add Price Alert (Alt+A)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -98,6 +106,14 @@
       <div class="topbar-drag-spacer" data-drag-region></div>
 
       <div class="topbar-right">
+        <!-- Multi-Chart Split Layout Switcher (1x1 / 2x1 / 2x2) -->
+        <button class="tb-btn" id="layoutMenuBtn" title="Multi-Chart Split Grid (1×1 / 2×1 / 2×2)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M12 3v18"/>
+          </svg>
+          <span id="layoutLabel" class="mono">1×1</span>
+        </button>
+
         <!-- Inline AI Copilot Command Trigger (Ctrl+J) -->
         <button class="tb-btn is-expressive" id="inlineAiToggleBtn" title="Inline Chart AI Command Bar (Ctrl+J)">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -123,11 +139,11 @@
 
         <!-- Version / Auto-Updater Trigger -->
         <button class="tb-btn mono" id="updaterBtn" title="Check for Updates">
-          <span id="versionLabel">v0.9.0</span>
+          <span id="versionLabel">v1.0.0</span>
         </button>
 
-        <!-- AI Provider Settings (BYOK) -->
-        <button class="tb-btn icon-only" id="aiSettingsBtn" title="AI Provider & API Key Settings (BYOK / Ollama)">
+        <!-- AI Provider Settings (BYOK / vLLM / Ollama) -->
+        <button class="tb-btn icon-only" id="aiSettingsBtn" title="AI Provider, Vision & /v1/models Settings">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -209,12 +225,6 @@
           </svg>
         </button>
 
-        <button class="tool-btn" data-tool="vertical_line" title="Vertical Time Line">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-            <path d="M12 3v18"/><circle cx="12" cy="12" r="2.2"/>
-          </svg>
-        </button>
-
         <button class="tool-btn" data-tool="parallel_channel" title="Parallel Trend Channel">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
             <path d="M4 15L19 5M5 20L20 10"/><circle cx="4" cy="15" r="1.7"/><circle cx="19" cy="5" r="1.7"/>
@@ -226,6 +236,18 @@
         <button class="tool-btn" data-tool="fib_retracement" title="Fibonacci Retracement (Alt+F)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
             <path d="M3 5h18M3 10h18M3 15h18M3 19h18"/><path d="M5 19L19 5" stroke-dasharray="2 2"/>
+          </svg>
+        </button>
+
+        <button class="tool-btn" data-tool="anchored_vwap" title="Click-to-Anchor VWAP (AVWAP)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round">
+            <circle cx="5" cy="17" r="2.3"/><path d="M7 16c3-6 7-8 13-9"/>
+          </svg>
+        </button>
+
+        <button class="tool-btn" data-tool="frvp" title="Fixed-Range Volume Profile (Drag Range)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="1.7" stroke-linecap="round">
+            <path d="M5 4v16M19 4v16M5 8h9M5 12h13M5 16h7"/>
           </svg>
         </button>
 
@@ -292,114 +314,146 @@
         </button>
       </aside>
 
-      <!-- CENTER COLUMN: MAIN MULTI-PANE CHART + COLLAPSIBLE BOTTOM DOCK -->
+      <!-- CENTER COLUMN: MULTI-CHART GRID ISLAND + COLLAPSIBLE BOTTOM DOCK -->
       <div class="center-column">
         <section class="island chart-island">
-          <div class="chart-stage" id="chartStage">
-            <canvas id="chartCanvas"></canvas>
+          <div class="chart-grid grid-1x1" id="chartGrid">
+            <!-- PANE 0: Primary Interactive Multi-Pane TradingView Stage -->
+            <div class="chart-stage" id="chartStage" data-pane="0">
+              <canvas id="chartCanvas"></canvas>
 
-            <!-- TradingView Top-Left Interactive Legend -->
-            <div class="tv-legend">
-              <div class="tv-legend-main">
-                <span class="tv-symbol-title" id="legendSymbolBtn">
-                  <span id="liveDot" class="live-dot"></span>
-                  <span id="legendTitleText">NVDA · NVIDIA Corp. · 15m · YAHOO</span>
-                </span>
-                <div class="tv-ohlc-row mono" id="legendOhlc"></div>
+              <!-- TradingView Top-Left Interactive Legend -->
+              <div class="tv-legend">
+                <div class="tv-legend-main">
+                  <span class="tv-symbol-title" id="legendSymbolBtn">
+                    <span id="liveDot" class="live-dot"></span>
+                    <span id="legendTitleText">NVDA · NVIDIA Corp. · 15m · YAHOO</span>
+                  </span>
+                  <div class="tv-ohlc-row mono" id="legendOhlc"></div>
+                </div>
+                <div class="tv-ind-list" id="legendIndicators"></div>
               </div>
-              <div class="tv-ind-list" id="legendIndicators"></div>
-            </div>
 
-            <!-- Crosshair Y-Axis "+" Quick Action Button -->
-            <button class="crosshair-plus-btn" id="crosshairPlusBtn" title="Quick Actions at Crosshair Price">+</button>
+              <!-- Crosshair Y-Axis "+" Quick Action Button -->
+              <button class="crosshair-plus-btn" id="crosshairPlusBtn" title="Quick Actions at Crosshair Price">+</button>
 
-            <!-- Floating Glass Selected Object Property Bar -->
-            <div class="floating-obj-bar" id="floatingObjBar">
-              <span id="objBarType" style="font-size:11px;font-weight:600;padding:0 5px;color:var(--text-secondary);">Object</span>
-              <div class="v-sep"></div>
-              <button class="swatch-btn" data-color="#b4c5ff" style="background:#b4c5ff"></button>
-              <button class="swatch-btn" data-color="#14b897" style="background:#14b897"></button>
-              <button class="swatch-btn" data-color="#f23645" style="background:#f23645"></button>
-              <button class="swatch-btn" data-color="#f59e0b" style="background:#f59e0b"></button>
-              <button class="swatch-btn" data-color="#38bdf8" style="background:#38bdf8"></button>
-              <button class="swatch-btn" data-color="#ffffff" style="background:#ffffff"></button>
-              <div class="v-sep"></div>
-              <button class="tb-btn" id="objWidthBtn" title="Cycle Line Width">2px</button>
-              <button class="tb-btn" id="objDashBtn" title="Toggle Solid / Dashed">Solid</button>
-              <button class="tb-btn" id="objLabelBtn" title="Edit Text / Label">Label</button>
-              <button class="tb-btn" id="objPromoteBtn" title="Promote AI Drawing to Human Layer" style="display:none;color:var(--accent-pill);">Keep</button>
-              <button class="tb-btn" id="objLockBtn" title="Lock / Unlock">Unlock</button>
-              <button class="tb-btn icon-only" id="objDeleteBtn" title="Delete (Del)" style="color:var(--tv-down-bright);">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                  <path d="M4 7h16M6 7l1 13h10l1-13M9 7V4h6v3"/>
-                </svg>
-              </button>
-            </div>
-
-            <!-- Inline Chart AI Command Bar (Ctrl+J) -->
-            <div class="inline-ai-bar" id="inlineAiBar">
-              <div class="inline-ai-input-row">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#b4c5ff" stroke-width="2" stroke-linecap="round">
-                  <path d="M12 3l2.1 5.1L19.2 10.2l-5.1 2.1L12 17.4l-2.1-5.1L4.8 10.2l5.1-2.1L12 3z"/>
-                </svg>
-                <input
-                  type="text"
-                  id="inlineAiInput"
-                  class="inline-ai-input"
-                  placeholder="Ask Candel AI to map structure, plot Fibs, build an R:R setup, or analyze regime..."
-                />
-                <button class="tb-btn is-expressive" id="inlineAiRunBtn">Run</button>
-                <button class="tb-btn icon-only" id="inlineAiCloseBtn" title="Close (Esc)">✕</button>
+              <!-- Floating Glass Selected Object Property Bar -->
+              <div class="floating-obj-bar" id="floatingObjBar">
+                <span id="objBarType" style="font-size:11px;font-weight:600;padding:0 5px;color:var(--text-secondary);">Object</span>
+                <div class="v-sep"></div>
+                <button class="swatch-btn" data-color="#b4c5ff" style="background:#b4c5ff"></button>
+                <button class="swatch-btn" data-color="#14b897" style="background:#14b897"></button>
+                <button class="swatch-btn" data-color="#f23645" style="background:#f23645"></button>
+                <button class="swatch-btn" data-color="#f59e0b" style="background:#f59e0b"></button>
+                <button class="swatch-btn" data-color="#38bdf8" style="background:#38bdf8"></button>
+                <button class="swatch-btn" data-color="#ffffff" style="background:#ffffff"></button>
+                <div class="v-sep"></div>
+                <button class="tb-btn" id="objWidthBtn" title="Cycle Line Width">2px</button>
+                <button class="tb-btn" id="objDashBtn" title="Toggle Solid / Dashed">Solid</button>
+                <button class="tb-btn" id="objLabelBtn" title="Edit Text / Label">Label</button>
+                <button class="tb-btn" id="objPromoteBtn" title="Promote AI Drawing to Human Layer" style="display:none;color:var(--accent-pill);">Keep</button>
+                <button class="tb-btn" id="objLockBtn" title="Lock / Unlock">Unlock</button>
+                <button class="tb-btn icon-only" id="objDeleteBtn" title="Delete (Del)" style="color:var(--tv-down-bright);">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                    <path d="M4 7h16M6 7l1 13h10l1-13M9 7V4h6v3"/>
+                  </svg>
+                </button>
               </div>
-              <div class="inline-ai-chips">
-                <button class="ai-chip" data-ai-prompt="Map institutional support, resistance & order blocks">Order Blocks & S/R</button>
-                <button class="ai-chip" data-ai-prompt="Plot swing Fibonacci retracement with golden pocket">Swing Fib</button>
-                <button class="ai-chip" data-ai-prompt="Build an ATR-calibrated 2.5R Long Position setup">Long 2.5R Setup</button>
-                <button class="ai-chip" data-ai-prompt="Build an ATR-calibrated 2.4R Short Position setup">Short 2.4R Setup</button>
-                <button class="ai-chip" data-ai-prompt="Fit a 50-bar parallel trend channel">Trend Channel</button>
-                <button class="ai-chip" data-ai-council="true">4-Agent Council Verdict</button>
-                <button class="ai-chip" data-ai-prompt="Clear all AI layers">Clear AI</button>
+
+              <!-- Inline Chart AI Command Bar (Ctrl+J) -->
+              <div class="inline-ai-bar" id="inlineAiBar">
+                <div class="inline-ai-input-row">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#b4c5ff" stroke-width="2" stroke-linecap="round">
+                    <path d="M12 3l2.1 5.1L19.2 10.2l-5.1 2.1L12 17.4l-2.1-5.1L4.8 10.2l5.1-2.1L12 3z"/>
+                  </svg>
+                  <input
+                    type="text"
+                    id="inlineAiInput"
+                    class="inline-ai-input"
+                    placeholder="Ask Candel AI (with live Vision + OHLCV) to map structure, AVWAP, Fibs, or R:R..."
+                  />
+                  <button class="tb-btn is-expressive" id="inlineAiRunBtn">Run</button>
+                  <button class="tb-btn icon-only" id="inlineAiCloseBtn" title="Close (Esc)">✕</button>
+                </div>
+                <div class="inline-ai-chips">
+                  <button class="ai-chip" data-ai-prompt="Map institutional support, resistance & order blocks">Order Blocks & S/R</button>
+                  <button class="ai-chip" data-ai-prompt="Anchor VWAP to the major swing low">Swing AVWAP</button>
+                  <button class="ai-chip" data-ai-prompt="Plot swing Fibonacci retracement with golden pocket">Swing Fib</button>
+                  <button class="ai-chip" data-ai-prompt="Build an ATR-calibrated 2.5R Long Position setup">Long 2.5R Setup</button>
+                  <button class="ai-chip" data-ai-prompt="Build an ATR-calibrated 2.4R Short Position setup">Short 2.4R Setup</button>
+                  <button class="ai-chip" data-ai-council="true">4-Agent Council Verdict</button>
+                  <button class="ai-chip" data-ai-prompt="Clear all AI layers">Clear AI</button>
+                </div>
+              </div>
+
+              <!-- Floating Bar Replay Transport Bar -->
+              <div class="replay-bar" id="replayBar">
+                <span style="font-size:11px;font-weight:700;color:var(--accent-pill);padding-right:4px;">REPLAY</span>
+                <button class="tb-btn" id="replayPlayBtn">▶ Play</button>
+                <button class="tb-btn" id="replayStepBtn">Step +1</button>
+                <button class="tb-btn mono" id="replaySpeedBtn">1x</button>
+                <div class="v-sep"></div>
+                <button class="tb-btn" id="replayBuyBtn" style="color:var(--tv-up-bright);font-weight:600;">Buy Mkt</button>
+                <button class="tb-btn" id="replaySellBtn" style="color:var(--tv-down-bright);font-weight:600;">Sell Mkt</button>
+                <button class="tb-btn" id="replayFlatBtn">Flatten</button>
+                <div class="v-sep"></div>
+                <span class="mono" id="replayStatsText" style="font-size:11px;color:var(--text-secondary);">Eq $10,000.00</span>
+                <button class="tb-btn icon-only" id="replayExitBtn" title="Exit Bar Replay">✕</button>
+              </div>
+
+              <!-- Jump to Latest Bar Button -->
+              <button class="jump-latest-btn" id="jumpLatestBtn" title="Scroll to Real-Time Bar">»</button>
+
+              <!-- Bottom-Right Price Scale Mode Controls (%, log, auto) -->
+              <div class="chart-scale-controls">
+                <button class="scale-pill" id="scalePctBtn" title="Percentage Scale (%)">%</button>
+                <button class="scale-pill" id="scaleLogBtn" title="Logarithmic Scale (L)">log</button>
+                <button class="scale-pill is-active" id="scaleAutoBtn" title="Auto-Fit Price Scale (Alt+R)">auto</button>
               </div>
             </div>
 
-            <!-- Floating Bar Replay Transport Bar -->
-            <div class="replay-bar" id="replayBar">
-              <span style="font-size:11px;font-weight:700;color:var(--accent-pill);padding-right:4px;">REPLAY</span>
-              <button class="tb-btn" id="replayPlayBtn">▶ Play</button>
-              <button class="tb-btn" id="replayStepBtn">Step +1</button>
-              <button class="tb-btn mono" id="replaySpeedBtn">1x</button>
-              <div class="v-sep"></div>
-              <button class="tb-btn" id="replayBuyBtn" style="color:var(--tv-up-bright);font-weight:600;">Buy Mkt</button>
-              <button class="tb-btn" id="replaySellBtn" style="color:var(--tv-down-bright);font-weight:600;">Sell Mkt</button>
-              <button class="tb-btn" id="replayFlatBtn">Flatten</button>
-              <div class="v-sep"></div>
-              <span class="mono" id="replayStatsText" style="font-size:11px;color:var(--text-secondary);">Eq $10,000.00</span>
-              <button class="tb-btn icon-only" id="replayExitBtn" title="Exit Bar Replay">✕</button>
+            <!-- AUXILIARY MULTI-CHART SPLIT PANES (2x1 & 2x2) -->
+            <div class="aux-pane" data-pane="1">
+              <div class="aux-pane-header">
+                <span id="auxSym1">NVDA</span>
+                <button class="aux-tf-pill mono" data-aux-tf="1">1h</button>
+                <button class="aux-tf-pill" data-aux-promote="1" title="Swap into Main Pane">⇄</button>
+              </div>
+              <canvas id="auxCanvas1"></canvas>
             </div>
 
-            <!-- Jump to Latest Bar Button -->
-            <button class="jump-latest-btn" id="jumpLatestBtn" title="Scroll to Real-Time Bar">»</button>
+            <div class="aux-pane" data-pane="2">
+              <div class="aux-pane-header">
+                <span id="auxSym2">BTCUSDT</span>
+                <button class="aux-tf-pill mono" data-aux-tf="2">15m</button>
+                <button class="aux-tf-pill" data-aux-promote="2" title="Swap into Main Pane">⇄</button>
+              </div>
+              <canvas id="auxCanvas2"></canvas>
+            </div>
 
-            <!-- Bottom-Right Price Scale Mode Controls (%, log, auto) -->
-            <div class="chart-scale-controls">
-              <button class="scale-pill" id="scalePctBtn" title="Percentage Scale (%)">%</button>
-              <button class="scale-pill" id="scaleLogBtn" title="Logarithmic Scale (L)">log</button>
-              <button class="scale-pill is-active" id="scaleAutoBtn" title="Auto-Fit Price Scale (Alt+R)">auto</button>
+            <div class="aux-pane" data-pane="3">
+              <div class="aux-pane-header">
+                <span id="auxSym3">SPY</span>
+                <button class="aux-tf-pill mono" data-aux-tf="3">1D</button>
+                <button class="aux-tf-pill" data-aux-promote="3" title="Swap into Main Pane">⇄</button>
+              </div>
+              <canvas id="auxCanvas3"></canvas>
             </div>
           </div>
         </section>
 
-        <!-- COLLAPSIBLE BOTTOM DOCK ISLAND (TradingView Pine/Strategy/Screener/Alerts) -->
+        <!-- COLLAPSIBLE BOTTOM DOCK ISLAND (Paper Trading | Script | Strategy Tester | Screener | Alerts) -->
         <section class="island dock-island" id="bottomDock">
           <div class="dock-header">
             <div class="dock-tabs">
+              <button class="dock-tab" data-dock="paper">Paper Trading <span id="paperPosBadge" class="mono" style="opacity:0.75;"></span></button>
               <button class="dock-tab" data-dock="script">Candel Script</button>
               <button class="dock-tab" data-dock="tester">Strategy Tester</button>
               <button class="dock-tab" data-dock="screener">Market Screener</button>
               <button class="dock-tab" data-dock="alerts">Alerts <span id="alertsCountBadge" class="mono" style="opacity:0.7;">(0)</span></button>
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
-              <span id="statusFooterText" style="font-size:11px;color:var(--text-tertiary);">Ready · Press Ctrl+J for Inline Chart AI · Ctrl+K for Symbol Search</span>
+              <span id="statusFooterText" style="font-size:11px;color:var(--text-tertiary);">Ready · Workspace Auto-Saved · Ctrl+J Inline Chart AI</span>
               <button class="tb-btn icon-only" id="dockToggleBtn" title="Expand / Collapse Dock">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
                   <path d="M18 15l-6-6-6 6"/>
@@ -409,8 +463,64 @@
           </div>
 
           <div class="dock-body">
-            <!-- 1. Candel Script Editor -->
-            <div class="dock-pane is-active" id="dock-script">
+            <!-- 1. LIVE PAPER TRADING DESK + DRAGGABLE CHART BRACKETS + AI TRADE COACH -->
+            <div class="dock-pane is-active" id="dock-paper">
+              <div class="paper-layout">
+                <div class="paper-ticket">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span style="font-size:11.5px;font-weight:600;" id="paperTicketSymbol">Order Ticket · NVDA</span>
+                    <select id="paperOrderType" class="text-input" style="height:24px;max-width:95px;font-size:11px;">
+                      <option value="market">Market</option>
+                      <option value="limit">Limit</option>
+                    </select>
+                  </div>
+                  <div class="paper-ticket-grid">
+                    <input type="number" step="any" id="paperLimitInput" class="text-input mono" style="height:26px;font-size:11.5px;" placeholder="Limit Price (Mkt)" disabled />
+                    <input type="number" step="0.1" id="paperRiskPctInput" class="text-input mono" style="height:26px;font-size:11.5px;" value="1.0" title="Account Risk % (used when SL is set)" placeholder="Risk %" />
+                  </div>
+                  <div class="paper-ticket-grid">
+                    <input type="number" step="any" id="paperSlInput" class="text-input mono" style="height:26px;font-size:11.5px;" placeholder="Stop-Loss (drag)" />
+                    <input type="number" step="any" id="paperTpInput" class="text-input mono" style="height:26px;font-size:11.5px;" placeholder="Take-Profit (drag)" />
+                  </div>
+                  <div class="paper-ticket-grid" style="margin-top:2px;">
+                    <button class="tb-btn btn-buy" id="paperBuyBtn" style="height:29px;">Buy / Long</button>
+                    <button class="tb-btn btn-sell" id="paperSellBtn" style="height:29px;">Sell / Short</button>
+                  </div>
+                  <div style="display:flex;gap:5px;margin-top:2px;">
+                    <button class="tb-btn" id="paperAutoBracketBtn" style="flex:1;height:25px;background:var(--fill);font-size:11px;">Auto 2.5R ATR</button>
+                    <button class="tb-btn" id="paperCoachBtn" style="flex:1;height:25px;background:var(--fill);color:var(--accent-pill);font-size:11px;">✦ AI Coach</button>
+                  </div>
+                </div>
+
+                <div class="tester-layout" style="padding:8px 10px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <div style="display:flex;align-items:center;gap:14px;font-size:11.5px;" class="mono">
+                      <span>Equity: <b id="paperEqVal">$100,000.00</b></span>
+                      <span>uPnL: <b id="paperUpnlVal">$0.00</b></span>
+                      <span>Realized: <b id="paperRpnlVal">$0.00</b></span>
+                      <span>Win Rate: <b id="paperWrVal">0.0%</b></span>
+                      <span>Avg R: <b id="paperAvgRVal">—</b></span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:4px;">
+                      <button class="tb-btn is-active" data-ptab="positions" style="height:23px;font-size:11px;">Positions & Working</button>
+                      <button class="tb-btn" data-ptab="history" style="height:23px;font-size:11px;">Trade Journal</button>
+                      <button class="tb-btn" id="paperResetBtn" style="height:23px;font-size:11px;">Reset</button>
+                    </div>
+                  </div>
+                  <div class="data-table-wrap" style="flex:1 1 auto;">
+                    <table class="data-table">
+                      <thead id="paperTableHead">
+                        <tr><th>Symbol</th><th>Side</th><th>Qty</th><th>Entry / Limit</th><th>Stop-Loss</th><th>Take-Profit</th><th>uPnL</th><th></th></tr>
+                      </thead>
+                      <tbody id="paperTableBody"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 2. Candel Script Editor -->
+            <div class="dock-pane" id="dock-script">
               <div class="script-pane-layout">
                 <div class="script-toolbar">
                   <div style="font-size:11px;font-weight:600;color:var(--text-secondary);">Preset Strategies</div>
@@ -428,7 +538,7 @@
               </div>
             </div>
 
-            <!-- 2. Strategy Tester -->
+            <!-- 3. Strategy Tester -->
             <div class="dock-pane" id="dock-tester">
               <div class="tester-layout">
                 <div class="kpi-strip" id="testerKpis">
@@ -455,7 +565,7 @@
               </div>
             </div>
 
-            <!-- 3. Multi-Asset Market Screener -->
+            <!-- 4. Multi-Asset Market Screener -->
             <div class="dock-pane" id="dock-screener">
               <div class="tester-layout">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -481,7 +591,7 @@
               </div>
             </div>
 
-            <!-- 4. Price Alerts -->
+            <!-- 5. Price Alerts -->
             <div class="dock-pane" id="dock-alerts">
               <div class="tester-layout">
                 <div style="display:flex;align-items:center;gap:8px;">
@@ -507,13 +617,14 @@
         </section>
       </div>
 
-      <!-- RIGHT SIDEBAR ISLAND: Watchlist + Key Stats | AI Copilot | 4-Agent Council -->
+      <!-- RIGHT SIDEBAR ISLAND: Watchlist | AI Copilot | Council (4) | Object Tree -->
       <aside class="island sidebar-island" id="rightSidebar">
         <div class="sidebar-header">
           <div class="seg-control" id="sidebarTabs">
-            <button class="seg-btn is-active" data-side="watchlist">Watchlist</button>
-            <button class="seg-btn" data-side="copilot">AI Copilot</button>
-            <button class="seg-btn" data-side="council">Council (4)</button>
+            <button class="seg-btn is-active" data-side="watchlist">Markets</button>
+            <button class="seg-btn" data-side="copilot">AI</button>
+            <button class="seg-btn" data-side="council">Council</button>
+            <button class="seg-btn" data-side="objects">Objects</button>
           </div>
         </div>
 
@@ -578,7 +689,7 @@
               <button class="ma-switch is-on" data-layer="AI: Structure"><span class="ma-switch-thumb"></span></button>
             </div>
             <div class="layer-toggle-row">
-              <span>AI: Liquidity (Order Blocks & S/R)</span>
+              <span>AI: Liquidity (Order Blocks & AVWAP)</span>
               <button class="ma-switch is-on" data-layer="AI: Liquidity"><span class="ma-switch-thumb"></span></button>
             </div>
             <div class="layer-toggle-row">
@@ -592,9 +703,9 @@
           <div class="ai-composer">
             <div class="inline-ai-chips">
               <button class="ai-chip" data-side-prompt="Map key order blocks and VWAP levels">Order Blocks</button>
+              <button class="ai-chip" data-side-prompt="Anchor VWAP to swing low">AVWAP</button>
               <button class="ai-chip" data-side-prompt="Plot swing Fibonacci retracement">Fib</button>
               <button class="ai-chip" data-side-prompt="Plan a 2.5R Long setup">Long R:R</button>
-              <button class="ai-chip" data-side-prompt="Plan a 2.4R Short setup">Short R:R</button>
             </div>
             <div class="input-row">
               <input type="text" id="copilotInput" class="text-input" placeholder="Ask about structure, levels, setups..." />
@@ -607,7 +718,7 @@
         <div class="sidebar-pane" id="side-council">
           <div style="padding:10px;border-bottom:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:7px;">
             <div style="font-size:11.5px;color:var(--text-secondary);">
-              Convenes 4 independent agents (<b>Structure</b>, <b>Orderflow</b>, <b>Macro Volatility</b>, and <b>Devil's Advocate</b>) on live OHLCV & drawings.
+              Convenes 4 independent agents (<b>Structure</b>, <b>Orderflow</b>, <b>Macro Volatility</b>, and <b>Devil's Advocate</b>) on live OHLCV, drawings & Vision PNG.
             </div>
             <button class="tb-btn is-expressive" id="conveneCouncilBtn" style="width:100%;height:32px;">Convene 4-Agent Market Council</button>
           </div>
@@ -617,12 +728,21 @@
             </div>
           </div>
         </div>
+
+        <!-- PANE 4: TradingView Object Tree & Disk Workspace Manager -->
+        <div class="sidebar-pane" id="side-objects">
+          <div style="padding:9px 10px;border-bottom:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:11.5px;font-weight:600;" id="objTreeHeader">Object Tree · NVDA</span>
+            <span style="font-size:10.5px;color:var(--tv-up-bright);">● Disk Auto-Save</span>
+          </div>
+          <div class="obj-tree-list" id="objectTreeList"></div>
+        </div>
       </aside>
     </div>
   </div>
 
   <!-- ======================================================================
-       FLOATING GLASS MENUS (Chart Type Dropdown & Right-Click Context Menu)
+       FLOATING GLASS MENUS (Chart Type, Multi-Chart Layout & Context Menu)
        ====================================================================== -->
   <div class="glass-menu" id="chartTypeMenu">
     <button class="menu-item is-selected" data-ctype="candles"><span class="menu-item-left">Candles</span></button>
@@ -636,6 +756,15 @@
     <button class="menu-item" data-ctype="baseline"><span class="menu-item-left">Baseline</span></button>
     <div class="menu-sep"></div>
     <button class="menu-item" data-ctype="renko"><span class="menu-item-left">Renko (ATR)</span></button>
+  </div>
+
+  <div class="glass-menu" id="layoutMenu">
+    <button class="menu-item is-selected" data-layout="1x1"><span class="menu-item-left">1×1 Single Chart</span></button>
+    <button class="menu-item" data-layout="2x1"><span class="menu-item-left">2×1 Dual Split (Multi-Timeframe)</span></button>
+    <button class="menu-item" data-layout="2x2"><span class="menu-item-left">2×2 Quad Desk</span></button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" id="toggleSyncSymbolBtn"><span class="menu-item-left">✓ Sync Symbol Across Panes</span></button>
+    <button class="menu-item" id="toggleSyncCrosshairBtn"><span class="menu-item-left">✓ Sync Crosshair Timestamp</span></button>
   </div>
 
   <div class="glass-menu" id="chartContextMenu"></div>
@@ -691,32 +820,48 @@
     </div>
   </div>
 
-  <!-- 4. BYOK AI Provider & Key Settings Modal -->
+  <!-- 4. BYOK AI Provider, /v1/models Auto-Discovery & Multimodal Vision Modal -->
   <div class="modal-backdrop" id="aiSettingsModal">
-    <div class="glass-dialog" style="width:460px;">
+    <div class="glass-dialog" style="width:490px;">
       <div class="dialog-header">
-        <span class="dialog-title">AI Copilot & Council Settings (BYOK)</span>
+        <span class="dialog-title">AI Copilot, Vision & Endpoint Settings</span>
         <button class="tb-btn icon-only" data-close-modal="aiSettingsModal">✕</button>
       </div>
       <div class="dialog-body">
         <div style="font-size:12px;color:var(--text-secondary);">
-          Candel runs its deterministic Rust Quantitative Structure Engine out-of-the-box with zero API cost, or connects directly to your own LLM key / local Ollama daemon. Keys stay strictly on your machine.
+          Run Candel's built-in Rust Quant Engine offline with zero API cost, or connect any cloud BYOK key or local OpenAI-compatible server (vLLM, llama.cpp, Ollama, local proxies).
         </div>
+
         <label style="font-size:11.5px;color:var(--text-tertiary);">AI Provider</label>
         <select id="aiProviderSelect" class="text-input" style="height:32px;">
           <option value="offline">Built-In Rust Quant Engine (Offline / Instant)</option>
+          <option value="openai_compat">OpenAI-Compatible (vLLM / llama.cpp / Local Proxy — :8000/v1)</option>
+          <option value="ollama">Ollama (Local Daemon — :11434)</option>
           <option value="openai">OpenAI (GPT-4o / o3-mini)</option>
           <option value="anthropic">Anthropic (Claude Sonnet)</option>
           <option value="gemini">Google Gemini</option>
           <option value="openrouter">OpenRouter</option>
-          <option value="ollama">Ollama (Local LLM — http://127.0.0.1:11434)</option>
         </select>
-        <label style="font-size:11.5px;color:var(--text-tertiary);">Model Override (optional)</label>
-        <input type="text" id="aiModelInput" class="text-input" placeholder="Leave blank for provider default" />
-        <label style="font-size:11.5px;color:var(--text-tertiary);">API Key (stored locally)</label>
-        <input type="password" id="aiKeyInput" class="text-input mono" placeholder="sk-... / AIza..." />
-        <label style="font-size:11.5px;color:var(--text-tertiary);">Custom Base URL (optional, e.g. Ollama)</label>
-        <input type="text" id="aiBaseUrlInput" class="text-input mono" placeholder="http://127.0.0.1:11434" />
+
+        <label style="font-size:11.5px;color:var(--text-tertiary);">Base URL (e.g. http://127.0.0.1:8000/v1 or http://127.0.0.1:11434)</label>
+        <input type="text" id="aiBaseUrlInput" class="text-input mono" placeholder="Leave blank for provider default (or http://127.0.0.1:8000/v1)" />
+
+        <label style="font-size:11.5px;color:var(--text-tertiary);">API Key (optional for local vLLM / Ollama; stored locally)</label>
+        <input type="password" id="aiKeyInput" class="text-input mono" placeholder="sk-... / AIza... (leave empty if unchanged or local)" />
+
+        <label style="font-size:11.5px;color:var(--text-tertiary);">Model Name (type or auto-discover from /v1/models)</label>
+        <div class="input-row">
+          <input type="text" id="aiModelInput" list="discoveredModelsList" class="text-input mono" placeholder="Leave blank for provider default" />
+          <button class="tb-btn" id="discoverModelsBtn" style="height:30px;background:var(--fill);">Detect Models</button>
+        </div>
+        <datalist id="discoveredModelsList"></datalist>
+        <div id="discoverModelsStatus" style="font-size:11px;color:var(--text-tertiary);display:none;"></div>
+
+        <div class="layer-toggle-row" style="padding-top:4px;">
+          <span>Multimodal Live Chart Vision (Send PNG snapshot on Ctrl+J)</span>
+          <button class="ma-switch is-on" id="aiVisionSwitch"><span class="ma-switch-thumb"></span></button>
+        </div>
+
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
           <button class="tb-btn" data-close-modal="aiSettingsModal">Cancel</button>
           <button class="tb-btn is-expressive" id="saveAiSettingsBtn" style="height:32px;padding:0 14px;">Save Settings</button>

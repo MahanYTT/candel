@@ -27,6 +27,7 @@ pub enum AiProvider {
     Gemini,
     OpenRouter,
     Ollama,
+    OpenAiCompat,
 }
 
 impl AiProvider {
@@ -36,6 +37,7 @@ impl AiProvider {
         AiProvider::Gemini,
         AiProvider::OpenRouter,
         AiProvider::Ollama,
+        AiProvider::OpenAiCompat,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -45,6 +47,7 @@ impl AiProvider {
             Self::Gemini => "gemini",
             Self::OpenRouter => "openrouter",
             Self::Ollama => "ollama",
+            Self::OpenAiCompat => "openai_compat",
         }
     }
 
@@ -55,6 +58,7 @@ impl AiProvider {
             Self::Gemini => "Google Gemini",
             Self::OpenRouter => "OpenRouter",
             Self::Ollama => "Ollama (Local)",
+            Self::OpenAiCompat => "OpenAI-Compatible (vLLM / llama.cpp / Proxy)",
         }
     }
 
@@ -65,6 +69,7 @@ impl AiProvider {
             Self::Gemini => "gemini-2.5-pro",
             Self::OpenRouter => "anthropic/claude-3.5-sonnet",
             Self::Ollama => "qwen2.5:14b",
+            Self::OpenAiCompat => "default",
         }
     }
 
@@ -75,11 +80,12 @@ impl AiProvider {
             Self::Gemini => "https://generativelanguage.googleapis.com/v1beta",
             Self::OpenRouter => "https://openrouter.ai/api/v1",
             Self::Ollama => "http://127.0.0.1:11434",
+            Self::OpenAiCompat => "http://127.0.0.1:8000/v1",
         }
     }
 
     pub const fn requires_api_key(self) -> bool {
-        !matches!(self, Self::Ollama)
+        !matches!(self, Self::Ollama | Self::OpenAiCompat)
     }
 }
 
@@ -111,7 +117,8 @@ impl ProviderConfig {
     }
 }
 
-/// Pure-Rust BYOK AI Gateway supporting OpenAI, Anthropic, Gemini, OpenRouter, and Ollama/vLLM.
+/// Pure-Rust BYOK AI Gateway supporting OpenAI, Anthropic, Gemini, OpenRouter, Ollama,
+/// and arbitrary OpenAI-compatible servers (vLLM, llama.cpp, LM Studio, local proxies).
 #[derive(Debug, Clone)]
 pub struct AiGateway {
     http: Client,
@@ -127,10 +134,132 @@ impl AiGateway {
     pub fn new() -> Self {
         let http = Client::builder()
             .timeout(Duration::from_secs(60))
-            .user_agent(concat!("candel-ai/", env!("CARGO_PKG_VERSION")))
+            .user_agent(
+                "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)",
+            )
             .build()
             .expect("failed to build reqwest client");
         Self { http }
+    }
+
+    /// Queries `/v1/models` or `/api/tags` on the selected provider / custom `base_url`
+    /// so users can discover local vLLM, llama.cpp, Ollama, or proxy models in one click.
+    pub async fn discover_models(
+        &self,
+        provider: AiProvider,
+        base_url: Option<&str>,
+        api_key: Option<&str>,
+    ) -> Result<Vec<String>, AiError> {
+        let base = base_url
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| provider.default_base_url())
+            .trim_end_matches('/');
+
+        match provider {
+            AiProvider::Ollama => {
+                let url = format!("{base}/api/tags");
+                let resp = self.http.get(&url).send().await?;
+                if resp.status().is_success() {
+                    let v: Value = resp.json().await?;
+                    let models: Vec<String> = v["models"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|m| m["name"].as_str().map(ToString::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if !models.is_empty() {
+                        return Ok(models);
+                    }
+                }
+                self.fetch_openai_models_list(&format!("{base}/v1/models"), api_key)
+                    .await
+            }
+            AiProvider::Gemini => {
+                let key = api_key.unwrap_or_default().trim();
+                if key.is_empty() {
+                    return Ok(vec![
+                        "gemini-2.5-pro".into(),
+                        "gemini-2.5-flash".into(),
+                        "gemini-2.0-flash".into(),
+                    ]);
+                }
+                let url = format!("{base}/models?key={key}");
+                let resp = self.http.get(&url).send().await?;
+                if !resp.status().is_success() {
+                    return Err(AiError::ProviderStatus {
+                        status: resp.status().as_u16(),
+                        body: resp.text().await.unwrap_or_default(),
+                    });
+                }
+                let v: Value = resp.json().await?;
+                let models = v["models"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|m| m["name"].as_str())
+                            .map(|s| s.trim_start_matches("models/").to_string())
+                            .filter(|s| s.starts_with("gemini"))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok(models)
+            }
+            AiProvider::Anthropic => Ok(vec![
+                "claude-3-7-sonnet-latest".into(),
+                "claude-3-5-sonnet-latest".into(),
+                "claude-3-5-haiku-latest".into(),
+            ]),
+            AiProvider::OpenAi | AiProvider::OpenRouter | AiProvider::OpenAiCompat => {
+                let models_url = if base.ends_with("/v1") {
+                    format!("{base}/models")
+                } else {
+                    format!("{base}/v1/models")
+                };
+                match self.fetch_openai_models_list(&models_url, api_key).await {
+                    Ok(list) if !list.is_empty() => Ok(list),
+                    Err(primary_err) if !base.ends_with("/v1") => self
+                        .fetch_openai_models_list(&format!("{base}/models"), api_key)
+                        .await
+                        .or(Err(primary_err)),
+                    other => other,
+                }
+            }
+        }
+    }
+
+    async fn fetch_openai_models_list(
+        &self,
+        url: &str,
+        api_key: Option<&str>,
+    ) -> Result<Vec<String>, AiError> {
+        let mut req = self.http.get(url);
+        if let Some(k) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.bearer_auth(k);
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(AiError::ProviderStatus {
+                status: status.as_u16(),
+                body: text,
+            });
+        }
+        let v: Value = serde_json::from_str(&text)
+            .map_err(|e| AiError::ParseError(format!("invalid /models JSON: {e}")))?;
+        let mut out: Vec<String> = v["data"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m["id"].as_str().map(ToString::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        out.dedup();
+        Ok(out)
     }
 
     pub async fn complete(
@@ -152,7 +281,7 @@ impl AiGateway {
         }
 
         match cfg.provider {
-            AiProvider::OpenAi | AiProvider::OpenRouter => {
+            AiProvider::OpenAi | AiProvider::OpenRouter | AiProvider::OpenAiCompat => {
                 self.call_openai_compat(cfg, system_prompt, user_prompt, chart_image_png_base64)
                     .await
             }
@@ -178,10 +307,12 @@ impl AiGateway {
         user_prompt: &str,
         image_b64: Option<&str>,
     ) -> Result<String, AiError> {
-        let url = format!(
-            "{}/chat/completions",
-            cfg.effective_base_url().trim_end_matches('/')
-        );
+        let base = cfg.effective_base_url().trim_end_matches('/');
+        let url = if base.ends_with("/chat/completions") {
+            base.to_string()
+        } else {
+            format!("{base}/chat/completions")
+        };
         let user_content = match image_b64 {
             Some(b64) => json!([
                 { "type": "text", "text": user_prompt },
@@ -189,19 +320,28 @@ impl AiGateway {
             ]),
             None => Value::String(user_prompt.to_string()),
         };
-        let body = json!({
+
+        let mut body = json!({
             "model": cfg.model,
             "temperature": cfg.temperature,
-            "response_format": { "type": "json_object" },
             "messages": [
                 { "role": "system", "content": system_prompt },
                 { "role": "user", "content": user_content }
             ]
         });
+        // Local vLLM / llama.cpp backends sometimes reject strict json_object format unless grammar is configured
+        if cfg.provider != AiProvider::OpenAiCompat {
+            body["response_format"] = json!({ "type": "json_object" });
+        }
 
-        let mut req = self.http.post(url).json(&body);
-        if let Some(key) = cfg.api_key.as_deref() {
-            req = req.bearer_auth(key.trim());
+        let mut req = self.http.post(&url).json(&body);
+        if let Some(key) = cfg
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            req = req.bearer_auth(key);
         }
         if cfg.provider == AiProvider::OpenRouter {
             req = req

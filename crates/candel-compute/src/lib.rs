@@ -3,6 +3,7 @@
 
 pub mod geometry;
 pub mod indicators;
+pub mod profile;
 pub mod transforms;
 
 pub use geometry::{
@@ -12,4 +13,5 @@ pub use indicators::{
     Adx, AdxPoint, Atr, BollingerBands, BollingerPoint, Ema, Macd, MacdPoint, Obv, Rma, Rsi, Sma,
     Stochastic, StochasticPoint, Supertrend, SupertrendPoint, Vwap, VwapPoint, Wma,
 };
+pub use profile::{compute_volume_profile, VolumeProfileBin, VolumeProfileResult};
 pub use transforms::{to_heikin_ashi, to_kagi, to_line_break, to_renko, KagiSegment};

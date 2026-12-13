@@ -6,7 +6,8 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Incremental O(1) streaming indicators, Heikin Ashi / Renko / Kagi / Line Break transforms, and drawing geometry for Candel."
+description = "Incremental O(1) streaming indicators, Volume Profile (VPVR/FRVP), Heikin Ashi / Renko / Kagi / Line Break transforms, and drawing geometry for Candel."
 
 [dependencies]
 candel-core = { path = "../candel-core" }
+serde.workspace = true

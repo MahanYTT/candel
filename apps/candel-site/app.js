@@ -238,6 +238,15 @@
       ctx.fillRect(x - bw / 2, y1, bw, Math.max(1.4, y2 - y1));
     }
 
+    // VPVR right-aligned volume profile preview
+    for (let bIdx = 0; bIdx < 18; bIdx++) {
+      const py = padT + (ch / 18) * bIdx;
+      const distMid = Math.abs(bIdx - 8.5) / 9;
+      const bw = Math.max(8, (1 - distMid * 0.78) * 68);
+      ctx.fillStyle = bIdx === 8 ? "rgba(245,158,11,0.34)" : "rgba(20,184,151,0.16)";
+      ctx.fillRect(cw - bw, py + 1, bw, Math.max(2, ch / 18 - 2));
+    }
+
     // Last price line & pill
     const last = bars[n - 1];
     const ly = toY(last.c);

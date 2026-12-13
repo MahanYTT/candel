@@ -1,4 +1,4 @@
-/* Candel Desktop Frontend Engine — TradingView Pro Canvas + Native AI + MA Music Polish */
+/* Candel v1.0.0 Desktop Frontend Engine — TradingView Pro Canvas + Multi-Chart + VPVR + Paper Broker + Multimodal AI */
 (() => {
   "use strict";
 
@@ -29,26 +29,19 @@
       svg.innerHTML =
         '<rect x="2" y="2" width="10" height="10" rx="2" stroke="currentColor" stroke-width="1.5"/>';
     }
-    requestRender();
+    resizeCanvas();
   };
 
-  // Borderless 8-edge resize + titlebar drag
   document.addEventListener("mousemove", (e) => {
-    if (
-      e.clientX < 7 ||
-      e.clientY < 7 ||
-      e.clientX > window.innerWidth - 7 ||
-      e.clientY > window.innerHeight - 7
-    ) {
-      postIpc(`mousemove:${Math.round(e.clientX)},${Math.round(e.clientY)}`);
-    } else if (state.borderCursorActive) {
-      postIpc(`mousemove:${Math.round(e.clientX)},${Math.round(e.clientY)}`);
-    }
-    state.borderCursorActive =
+    const nearEdge =
       e.clientX < 7 ||
       e.clientY < 7 ||
       e.clientX > window.innerWidth - 7 ||
       e.clientY > window.innerHeight - 7;
+    if (nearEdge || state.borderCursorActive) {
+      postIpc(`mousemove:${Math.round(e.clientX)},${Math.round(e.clientY)}`);
+    }
+    state.borderCursorActive = nearEdge;
   });
 
   document.addEventListener("mousedown", (e) => {
@@ -63,11 +56,8 @@
       return;
     }
     if (e.target && e.target.hasAttribute("data-drag-region")) {
-      if (e.detail === 2) {
-        postIpc("maximize");
-      } else {
-        postIpc("drag_window");
-      }
+      if (e.detail === 2) postIpc("maximize");
+      else postIpc("drag_window");
     }
   });
 
@@ -131,6 +121,8 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     { kind: "atr", name: "ATR — Average True Range", pane: "sub", period: 14, color: "#fb923c", desc: "Wilder True Range volatility" },
   ];
 
+  const AUX_TF_CYCLE = ["5m", "15m", "1h", "4h", "1D"];
+
   const state = {
     theme: "dark",
     borderCursorActive: false,
@@ -142,22 +134,43 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     tf: "15m",
     tfSeconds: 900,
     chartType: "candles",
+    vpvrEnabled: true,
     compareSymbol: null,
     compareData: null,
     sourceLabel: "LOADING...",
     isLiveSource: true,
 
+    // Multi-Chart Split Layout State
+    layoutMode: "1x1", // "1x1" | "2x1" | "2x2"
+    syncSymbol: true,
+    syncCrosshair: true,
+    syncedTimestampMs: null,
+    auxPanes: [
+      { id: 1, symbol: "NASDAQ:NVDA", tf: "1h", bars: [], ema20: [], ema50: [], vpvr: null },
+      { id: 2, symbol: "BINANCE:BTCUSDT", tf: "15m", bars: [], ema20: [], ema50: [], vpvr: null },
+      { id: 3, symbol: "AMEX:SPY", tf: "1D", bars: [], ema20: [], ema50: [], vpvr: null },
+    ],
+
     bars: [],
     displayBars: [],
     computedIndicators: {},
+    vpvrData: null,
+    anchoredVwaps: {},
+    frvpProfiles: {},
     keyStats: null,
     watchlist: [],
     watchlistFilter: "ALL",
     symbolModalFilter: "ALL",
-    symbolModalMode: "switch", // "switch" | "compare"
+    symbolModalMode: "switch",
     alerts: [],
 
-    // Active indicators (TradingView multi-instance list)
+    // Live Paper Trading Broker State
+    paper: {
+      account: { positions: [], working_orders: [], closed_trades: [] },
+      summary: { equity: 100000, unrealized_pnl: 0, realized_pnl: 0, win_rate_pct: 0, total_closed: 0, avg_r_multiple: null },
+    },
+    paperViewTab: "positions", // "positions" | "history"
+
     indicators: [
       { id: "vol_main", kind: "volume", label: "Vol", pane: "main", period: 1, color: "#089981", visible: true },
       { id: "ema_20", kind: "ema", label: "EMA 20", pane: "main", period: 20, color: "#f59e0b", visible: true },
@@ -166,30 +179,23 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       { id: "rsi_14", kind: "rsi", label: "RSI 14", pane: "sub", period: 14, color: "#a78bfa", visible: true },
     ],
 
-    // CommandBus state synced from Rust
-    chartState: {
-      drawings: {},
-      hidden_layers: [],
-    },
+    chartState: { drawings: {}, hidden_layers: [] },
     allDrawingsHidden: false,
     magnetMode: false,
 
-    // Script & Backtest overlays
     scriptPlots: [],
     scriptSignals: [],
     backtestTrades: [],
     equityCurve: [],
 
-    // Viewport & Camera Physics (TradingView coordinates)
     barSpacing: 10.5,
-    rightOffsetBars: 10, // positive = empty space to right of latest bar
-    scaleMode: "linear", // "linear" | "log" | "percent"
+    rightOffsetBars: 10,
+    scaleMode: "linear",
     autoFitY: true,
     manualPriceMin: 0,
     manualPriceMax: 100,
-    subPaneHeight: 125,
+    subPaneHeight: 122,
 
-    // Pointer & Interaction state
     activeTool: "cursor",
     mouseX: -1,
     mouseY: -1,
@@ -197,31 +203,31 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     hoveredBarIdx: -1,
     crosshairPrice: null,
 
-    // Active drag modes
-    dragMode: null, // "pan" | "scale_y" | "scale_x" | "splitter" | "draw_create" | "obj_move" | "obj_handle" | "measure"
+    // Active drag modes (includes "paper_line" for draggable on-chart TP/SL/Limit brackets!)
+    dragMode: null,
     dragStart: null,
     draftDrawing: null,
     measureRect: null,
     hoveredDrawingId: null,
     hoveredHandleIdx: -1,
     selectedDrawingId: null,
+    hoveredPaperLine: null,
 
-    // Bar Replay state
     replaySelectingBar: false,
     replaySnapshot: null,
     replayTimer: null,
-    replaySpeedIdx: 1, // [0.5, 1, 2, 5]
+    replaySpeedIdx: 1,
 
-    // AI & Updater state
-    aiSettings: { provider: null, model: null, base_url: null, has_saved_key: false },
+    aiSettings: { provider: null, model: null, base_url: null, has_saved_key: false, vision_enabled: true },
     updaterStatus: null,
     rafPending: false,
+    prefsTimer: null,
   };
 
   const REPLAY_SPEEDS = [0.5, 1, 2, 5];
 
   // ==========================================================================
-  // 3. HTTP & WEBSOCKET ENGINE CLIENT
+  // 3. HTTP, PERSISTENCE & WEBSOCKET ENGINE CLIENT
   // ==========================================================================
   async function apiGet(path) {
     const res = await fetch(path);
@@ -239,6 +245,55 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     return res.json();
   }
 
+  function scheduleSavePrefs() {
+    if (state.prefsTimer) clearTimeout(state.prefsTimer);
+    state.prefsTimer = setTimeout(() => {
+      apiPost("/api/workspace/prefs", {
+        theme: state.theme,
+        active_symbol: state.symbol,
+        tf: state.tf,
+        chartType: state.chartType,
+        vpvrEnabled: state.vpvrEnabled,
+        layoutMode: state.layoutMode,
+        syncSymbol: state.syncSymbol,
+        syncCrosshair: state.syncCrosshair,
+        auxPanes: state.auxPanes.map((p) => ({ id: p.id, symbol: p.symbol, tf: p.tf })),
+        indicators: state.indicators,
+      }).catch(() => {});
+    }, 350);
+  }
+
+  function applyRestoredPrefs(prefs) {
+    if (!prefs || typeof prefs !== "object") return;
+    if (prefs.theme === "light" || prefs.theme === "dark") {
+      state.theme = prefs.theme;
+      document.documentElement.setAttribute("data-theme", state.theme);
+    }
+    if (typeof prefs.tf === "string" && prefs.tf) state.tf = prefs.tf;
+    if (typeof prefs.chartType === "string" && prefs.chartType) state.chartType = prefs.chartType;
+    if (typeof prefs.vpvrEnabled === "boolean") {
+      state.vpvrEnabled = prefs.vpvrEnabled;
+      document.getElementById("vpvrToggleBtn").classList.toggle("is-active", state.vpvrEnabled);
+    }
+    if (typeof prefs.syncSymbol === "boolean") state.syncSymbol = prefs.syncSymbol;
+    if (typeof prefs.syncCrosshair === "boolean") state.syncCrosshair = prefs.syncCrosshair;
+    if (Array.isArray(prefs.indicators) && prefs.indicators.length > 0) {
+      state.indicators = prefs.indicators;
+    }
+    if (Array.isArray(prefs.auxPanes)) {
+      prefs.auxPanes.forEach((saved, idx) => {
+        if (state.auxPanes[idx] && saved.symbol && saved.tf) {
+          state.auxPanes[idx].symbol = saved.symbol;
+          state.auxPanes[idx].tf = saved.tf;
+        }
+      });
+    }
+    if (["1x1", "2x1", "2x2"].includes(prefs.layoutMode)) {
+      setLayoutMode(prefs.layoutMode, false);
+    }
+    syncLayoutMenuLabels();
+  }
+
   function connectWebSocket() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(`${proto}//${location.host}/api/ws`);
@@ -249,12 +304,16 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
           handleLiveTick(msg);
         } else if (msg.event === "quote" && msg.item) {
           const idx = state.watchlist.findIndex((w) => w.symbol_key === msg.item.symbol_key);
-          if (idx >= 0) {
-            state.watchlist[idx] = msg.item;
-          } else {
-            state.watchlist.push(msg.item);
-          }
+          if (idx >= 0) state.watchlist[idx] = msg.item;
+          else state.watchlist.push(msg.item);
           renderWatchlist();
+        } else if (msg.event === "paper_update" && msg.paper) {
+          state.paper = msg.paper;
+          if (Array.isArray(msg.fills)) {
+            msg.fills.forEach((f) => showToast(f, "info"));
+          }
+          renderPaperDesk();
+          requestRender();
         } else if (msg.event === "alert_triggered" && msg.alert) {
           showToast(`Alert Triggered: ${msg.alert.symbol_key} ${msg.alert.condition} ${formatPrice(msg.alert.target_price)}`, "warn");
           refreshAlerts();
@@ -273,13 +332,10 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         }
       } catch (_) {}
     };
-    ws.onclose = () => {
-      setTimeout(connectWebSocket, 2500);
-    };
+    ws.onclose = () => setTimeout(connectWebSocket, 2500);
   }
 
   function handleLiveTick(msg) {
-    // Update watchlist price live
     const wl = state.watchlist.find((w) => w.ticker === msg.ticker);
     if (wl) {
       const openBase = wl.price - wl.change;
@@ -291,7 +347,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       renderWatchlist();
     }
 
-    // If active chart matches & not in Bar Replay, update latest bar in real time!
     if (state.ticker.replace(/[-/]/g, "") === msg.ticker && !state.replaySnapshot && state.bars.length > 0) {
       const last = state.bars[state.bars.length - 1];
       const dispLast = state.displayBars[state.displayBars.length - 1];
@@ -323,7 +378,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   }
 
   // ==========================================================================
-  // 4. BOOTSTRAP & CHART DATA LOADING
+  // 4. BOOTSTRAP, PRIMARY DATA & AUX MULTI-CHART PANES
   // ==========================================================================
   async function initApp() {
     bindUiEvents();
@@ -342,22 +397,23 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       state.chartState = boot.chart_state || { drawings: {}, hidden_layers: [] };
       state.aiSettings = boot.ai_settings || state.aiSettings;
       state.updaterStatus = boot.updater;
+      if (boot.paper) state.paper = boot.paper;
+      if (boot.active_symbol) state.symbol = boot.active_symbol;
 
-      if (boot.chart_state && boot.chart_state.symbol) {
-        state.exchange = boot.chart_state.symbol.exchange;
-        state.ticker = boot.chart_state.symbol.ticker;
-        state.symbol = `${state.exchange}:${state.ticker}`;
-      }
-
+      applyRestoredPrefs(boot.ui_prefs);
       updateAiBadge();
       renderWatchlist();
       renderAlertsTable();
+      renderPaperDesk();
+      renderObjectTree();
       addWelcomeCopilotCard();
 
       await loadChartData(false);
+      if (state.layoutMode !== "1x1") {
+        await loadAuxPanes();
+      }
       connectWebSocket();
 
-      // Live 1-second bar countdown timer tick
       setInterval(() => {
         if (state.bars.length > 0 && !state.replaySnapshot) {
           requestRender();
@@ -391,6 +447,8 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         chart_type: state.chartType,
         compare_symbol: state.compareSymbol,
         indicators: reqIndicators,
+        include_vpvr: state.vpvrEnabled,
+        is_primary_pane: true,
         force_refresh: forceRefresh,
       });
 
@@ -406,11 +464,19 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       state.bars = data.bars || [];
       state.displayBars = data.display_bars || state.bars;
       state.computedIndicators = data.indicators || {};
+      state.vpvrData = data.vpvr || null;
+      state.anchoredVwaps = data.anchored_vwaps || {};
+      state.frvpProfiles = data.frvp_profiles || {};
       state.keyStats = data.key_stats;
       state.compareData = data.compare || null;
       state.replaySnapshot = data.replay || null;
-      if (data.chart_state) {
-        state.chartState = data.chart_state;
+      if (data.chart_state) state.chartState = data.chart_state;
+
+      if (state.syncSymbol) {
+        state.auxPanes[0].symbol = state.symbol;
+        if (state.auxPanes[0].tf === state.tf) {
+          state.auxPanes[0].tf = state.tf === "15m" ? "1h" : "15m";
+        }
       }
 
       if (resetCamera) {
@@ -423,14 +489,54 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       renderKeyStats();
       renderWatchlist();
       renderLegend();
+      renderObjectTree();
+      renderPaperDesk();
       syncLayerSwitches();
       syncReplayUi();
+      scheduleSavePrefs();
       requestRender();
-      setStatus(`${state.symbol} · ${state.bars.length} bars loaded via ${state.sourceLabel}`);
+
+      if (state.layoutMode !== "1x1") {
+        loadAuxPanes();
+      }
+      setStatus(`${state.symbol} · ${state.bars.length} bars via ${state.sourceLabel} · Disk Workspace Synced`);
     } catch (err) {
       setStatus(`Data error: ${err.message}`);
       showToast(`Failed to load ${state.symbol}: ${err.message}`, "error");
     }
+  }
+
+  async function loadAuxPanes() {
+    const count = state.layoutMode === "2x1" ? 1 : state.layoutMode === "2x2" ? 3 : 0;
+    for (let i = 0; i < count; i++) {
+      const p = state.auxPanes[i];
+      if (state.syncSymbol && i === 0) {
+        p.symbol = state.symbol;
+      }
+      try {
+        const d = await apiPost("/api/chart-data", {
+          symbol: p.symbol,
+          tf: p.tf,
+          limit: 160,
+          chart_type: "candles",
+          include_vpvr: state.vpvrEnabled,
+          is_primary_pane: false,
+          indicators: [
+            { id: "e20", kind: "ema", period: 20 },
+            { id: "e50", kind: "ema", period: 50 },
+          ],
+        });
+        p.symbol = d.symbol_key;
+        p.ticker = d.ticker;
+        p.bars = d.bars || [];
+        p.ema20 = (d.indicators.e20 && d.indicators.e20.values) || [];
+        p.ema50 = (d.indicators.e50 && d.indicators.e50.values) || [];
+        p.vpvr = d.vpvr || null;
+        document.getElementById(`auxSym${p.id}`).textContent = `${d.ticker}`;
+        document.querySelector(`[data-aux-tf="${p.id}"]`).textContent = d.tf;
+      } catch (_) {}
+    }
+    renderAuxPanes();
   }
 
   function syncHeaderBadges() {
@@ -445,6 +551,9 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     document.getElementById("legendTitleText").textContent =
       `${state.ticker} · ${state.instrumentName} · ${state.tf} · ${state.sourceLabel}${compSuffix}`;
 
+    document.getElementById("paperTicketSymbol").textContent = `Order Ticket · ${state.ticker}`;
+    document.getElementById("objTreeHeader").textContent = `Object Tree · ${state.ticker}`;
+
     document.querySelectorAll("#tfStrip .tf-btn").forEach((b) => {
       b.classList.toggle("is-active", b.dataset.tf.toLowerCase() === state.tf.toLowerCase());
     });
@@ -456,7 +565,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   }
 
   // ==========================================================================
-  // 5. TRADINGVIEW MULTI-PANE CANVAS RENDERING ENGINE
+  // 5. TRADINGVIEW MULTI-PANE CANVAS RENDERING ENGINE (+ VPVR, AVWAP, PAPER)
   // ==========================================================================
   const canvas = document.getElementById("chartCanvas");
   const ctx = canvas.getContext("2d");
@@ -468,6 +577,15 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     const rect = stage.getBoundingClientRect();
     canvas.width = Math.max(1, Math.floor(rect.width * dpr));
     canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+
+    [1, 2, 3].forEach((id) => {
+      const ac = document.getElementById(`auxCanvas${id}`);
+      if (ac && ac.parentElement && ac.parentElement.offsetWidth > 10) {
+        const ar = ac.parentElement.getBoundingClientRect();
+        ac.width = Math.max(1, Math.floor(ar.width * dpr));
+        ac.height = Math.max(1, Math.floor(ar.height * dpr));
+      }
+    });
     requestRender();
   }
 
@@ -477,6 +595,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     requestAnimationFrame(() => {
       state.rafPending = false;
       renderChart();
+      if (state.layoutMode !== "1x1") renderAuxPanes();
     });
   }
 
@@ -491,10 +610,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     const subPanes = [];
     if (activeSubs.length > 0) {
       const maxAllowed = Math.floor(totalPlotH * 0.52);
-      const eachH = Math.min(
-        Math.max(76, state.subPaneHeight),
-        Math.floor(maxAllowed / activeSubs.length)
-      );
+      const eachH = Math.min(Math.max(74, state.subPaneHeight), Math.floor(maxAllowed / activeSubs.length));
       subTotalH = eachH * activeSubs.length;
       const mainH = totalPlotH - subTotalH;
       activeSubs.forEach((ind, idx) => {
@@ -542,7 +658,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     };
   }
 
-  // Bar Index <-> Screen X conversions
   function barIndexToX(idx, totalBars, plotW) {
     const lastIdx = Math.max(0, totalBars - 1);
     const rightAnchorX = plotW - state.rightOffsetBars * state.barSpacing;
@@ -558,14 +673,9 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   function timestampNsToBarFloat(tsNs, bars) {
     if (!bars.length) return 0;
     const stepNs = Math.max(1, state.tfSeconds * 1_000_000_000);
-    if (tsNs <= bars[0].t_ns) {
-      return (tsNs - bars[0].t_ns) / stepNs;
-    }
+    if (tsNs <= bars[0].t_ns) return (tsNs - bars[0].t_ns) / stepNs;
     const last = bars[bars.length - 1];
-    if (tsNs >= last.t_ns) {
-      return bars.length - 1 + (tsNs - last.t_ns) / stepNs;
-    }
-    // Binary search exact bar
+    if (tsNs >= last.t_ns) return bars.length - 1 + (tsNs - last.t_ns) / stepNs;
     let lo = 0;
     let hi = bars.length - 1;
     while (lo <= hi) {
@@ -583,9 +693,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   function barFloatToTimestampNs(barF, bars) {
     if (!bars.length) return Date.now() * 1_000_000;
     const stepNs = Math.max(1, state.tfSeconds * 1_000_000_000);
-    if (barF < 0) {
-      return Math.round(bars[0].t_ns + barF * stepNs);
-    }
+    if (barF < 0) return Math.round(bars[0].t_ns + barF * stepNs);
     if (barF >= bars.length - 1) {
       return Math.round(bars[bars.length - 1].t_ns + (barF - (bars.length - 1)) * stepNs);
     }
@@ -614,7 +722,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       if (b.h > maxP) maxP = b.h;
     }
 
-    // Include visible main-pane indicators in auto-fit bounds
     for (const ind of state.indicators) {
       if (!ind.visible || ind.pane !== "main" || ind.kind === "volume") continue;
       const comp = state.computedIndicators[ind.id];
@@ -687,15 +794,11 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     const layout = getLayout(width, height);
     const bars = state.displayBars.length ? state.displayBars : state.bars;
 
-    // Clear canvas
     ctx.fillStyle = colors.bg;
     ctx.fillRect(0, 0, width, height);
 
-    // Toggle "Jump to Latest" button visibility
     const jumpBtn = document.getElementById("jumpLatestBtn");
-    if (jumpBtn) {
-      jumpBtn.classList.toggle("is-visible", state.rightOffsetBars < -4);
-    }
+    if (jumpBtn) jumpBtn.classList.toggle("is-visible", state.rightOffsetBars < -4);
 
     if (!bars.length) {
       ctx.fillStyle = colors.textMuted;
@@ -709,9 +812,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     const bounds = computeVisiblePriceBounds(bars, layout);
     const priceTicks = generateNiceTicks(bounds.minP, bounds.maxP, Math.max(4, Math.floor(layout.mainH / 54)));
 
-    // ------------------------------------------------------------------------
-    // A. GRID LINES (Horizontal Price + Vertical Time)
-    // ------------------------------------------------------------------------
+    // A. GRID
     ctx.strokeStyle = colors.grid;
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -738,22 +839,25 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     }
     ctx.stroke();
 
-    // ------------------------------------------------------------------------
-    // B. MAIN PANE CLIPPING REGION: Volume, Candlesticks, Overlays, Drawings
-    // ------------------------------------------------------------------------
+    // B. MAIN PANE CLIPPING REGION
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, layout.mainTop, layout.plotW, layout.mainH);
     ctx.clip();
 
-    // 1. Volume Histogram (bottom 18% of main pane)
+    // 1. Right-Aligned Visible Range Volume Profile (VPVR — POC + 70% Value Area)
+    if (state.vpvrEnabled && state.vpvrData && state.vpvrData.bins) {
+      drawVolumeProfileOverlay(ctx, state.vpvrData, bounds, layout, layout.plotW, Math.min(138, layout.plotW * 0.2), true);
+    }
+
+    // 2. Volume Histogram
     const volInd = state.indicators.find((i) => i.kind === "volume" && i.visible);
     if (volInd) {
       let maxVol = 1;
       for (let i = visStart; i <= visEnd; i++) {
         if (bars[i] && bars[i].v > maxVol) maxVol = bars[i].v;
       }
-      const volMaxH = layout.mainH * 0.17;
+      const volMaxH = layout.mainH * 0.16;
       const colW = Math.max(1, state.barSpacing * 0.68);
       for (let i = visStart; i <= visEnd; i++) {
         const b = bars[i];
@@ -765,10 +869,10 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       }
     }
 
-    // 2. Main Price Series (9 TradingView chart styles)
+    // 3. Main Price Series
     drawPriceSeries(bars, visStart, visEnd, bounds, layout, colors);
 
-    // 3. Compare Symbol Overlay (% normalized to left visible bar)
+    // 4. Compare Symbol Overlay
     if (state.compareData && state.compareData.values && state.compareData.values.length) {
       const cVals = state.compareData.values;
       const baseC = cVals[visStart] || cVals.find((v) => v != null) || 1;
@@ -793,21 +897,23 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       ctx.stroke();
     }
 
-    // 4. Main-Pane Technical Indicators (Rust-computed)
+    // 5. Main-Pane Technical Indicators
     drawMainIndicators(bars, visStart, visEnd, bounds, layout);
 
-    // 5. Custom Candel Script Plots & Backtest Trade Markers
+    // 6. Candel Script Plots & Backtest Signals
     drawScriptOverlays(bars, visStart, visEnd, bounds, layout, colors);
 
-    // 6. Active Price Alert Lines
+    // 7. Active Price Alert Lines
     drawAlertLines(bounds, layout, colors);
 
-    // 7. Interactive User & AI Drawings + Selection Handles
+    // 8. Live Paper Positions & Draggable TP / SL / Limit Order Lines
+    drawPaperTradingLines(bounds, layout, colors);
+
+    // 9. Interactive User & AI Drawings (including Anchored VWAP & FRVP!)
     if (!state.allDrawingsHidden) {
       drawAllObjects(bars, bounds, layout, colors);
     }
 
-    // 8. Active Draft Drawing or Shift+Drag Measure Ruler
     if (state.draftDrawing) {
       drawSingleObject(state.draftDrawing, bars, bounds, layout, colors, false, true);
     }
@@ -815,7 +921,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       drawMeasureBox(state.measureRect, bars, bounds, layout, colors);
     }
 
-    // 9. Bar Replay Scissor Selector Overlay
+    // 10. Bar Replay Scissor Selector
     if (state.replaySelectingBar && state.mouseInside && state.hoveredBarIdx >= 0) {
       const sx = Math.round(barIndexToX(state.hoveredBarIdx, bars.length, layout.plotW)) + 0.5;
       ctx.fillStyle = "rgba(180, 197, 255, 0.09)";
@@ -826,11 +932,10 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       ctx.moveTo(sx, 0);
       ctx.lineTo(sx, layout.mainH);
       ctx.stroke();
-
       drawBadgePill(ctx, sx + 8, 52, "✂ Click to Start Replay Here", colors.accent, colors.accentFg);
     }
 
-    // 10. Current Live Price Dotted Hairline
+    // 11. Current Live Price Dotted Hairline
     const lastBar = bars[bars.length - 1];
     const lastY = Math.round(priceToY(lastBar.c, bounds, layout.mainTop, layout.mainH)) + 0.5;
     const isLastUp = lastBar.c >= lastBar.o;
@@ -846,9 +951,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
 
     ctx.restore(); // end main pane clip
 
-    // ------------------------------------------------------------------------
-    // C. RIGHT PRICE AXIS BACKGROUND + BORDER (Before Sub-Panes so sub-pane Y ticks & pills render on top!)
-    // ------------------------------------------------------------------------
+    // C. RIGHT PRICE AXIS BACKGROUND (before sub-panes so sub-pane axis ticks/badges render cleanly on top!)
     ctx.fillStyle = colors.axisBg;
     ctx.fillRect(layout.plotW, 0, layout.priceAxisW, layout.timeTop);
     ctx.strokeStyle = colors.border;
@@ -858,13 +961,12 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     ctx.lineTo(layout.plotW + 0.5, height);
     ctx.stroke();
 
-    // ------------------------------------------------------------------------
-    // D. OSCILLATOR SUB-PANES (RSI, MACD, Stochastic, ADX, ATR) + SPLITTERS & Y-PILLS
-    // ------------------------------------------------------------------------
+    // D. OSCILLATOR SUB-PANES
     for (const sp of layout.subPanes) {
       drawSubPane(sp, bars, visStart, visEnd, layout, colors);
     }
 
+    // E. MAIN PRICE AXIS TICKS + LIVE PRICE BADGE & COUNTDOWN
     ctx.fillStyle = colors.textSec;
     ctx.font = '500 10.5px "JetBrains Mono", monospace';
     ctx.textAlign = "left";
@@ -874,12 +976,11 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       if (y < 10 || y > layout.mainBottom - 12) continue;
       const lbl =
         state.scaleMode === "percent" && bounds.basePrice > 0
-          ? `${(((tick - bounds.basePrice) / bounds.basePrice) * 100 >= 0 ? "+" : "")}${(((tick - bounds.basePrice) / bounds.basePrice) * 100).toFixed(2)}%`
+          ? `${((tick - bounds.basePrice) / bounds.basePrice) * 100 >= 0 ? "+" : ""}${(((tick - bounds.basePrice) / bounds.basePrice) * 100).toFixed(2)}%`
           : formatPrice(tick);
       ctx.fillText(lbl, layout.plotW + 7, y);
     }
 
-    // Live Price Pill + Countdown Timer on Y-Axis
     if (lastY >= 8 && lastY <= layout.mainBottom - 8) {
       const pillBg = isLastUp ? colors.up : colors.down;
       const countdown = computeBarCountdown(lastBar.t_ms, state.tfSeconds);
@@ -899,9 +1000,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       }
     }
 
-    // ------------------------------------------------------------------------
-    // E. BOTTOM TIME AXIS
-    // ------------------------------------------------------------------------
+    // F. BOTTOM TIME AXIS
     ctx.fillStyle = colors.axisBg;
     ctx.fillRect(0, layout.timeTop, width, layout.timeAxisH);
     ctx.strokeStyle = colors.border;
@@ -919,9 +1018,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       ctx.fillText(formatAxisTime(tt.t_ms, state.tfSeconds), tt.x, layout.timeTop + layout.timeAxisH * 0.5);
     }
 
-    // ------------------------------------------------------------------------
-    // F. CROSSHAIR + X/Y PILLS + "+" QUICK-ACTION BUTTON
-    // ------------------------------------------------------------------------
+    // G. CROSSHAIR + "+" QUICK-ACTION BUTTON + MULTI-PANE SYNC
     const plusBtn = document.getElementById("crosshairPlusBtn");
     if (
       state.mouseInside &&
@@ -933,6 +1030,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       const rawIdx = Math.round(xToBarFloat(state.mouseX, bars.length, layout.plotW));
       const clampedIdx = Math.max(0, Math.min(bars.length - 1, rawIdx));
       state.hoveredBarIdx = clampedIdx;
+      state.syncedTimestampMs = bars[clampedIdx].t_ms;
       const snapX = Math.round(barIndexToX(clampedIdx, bars.length, layout.plotW)) + 0.5;
       const snapY = Math.round(state.mouseY) + 0.5;
 
@@ -948,7 +1046,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       ctx.stroke();
       ctx.restore();
 
-      // Time Pill on X-axis
       const tText = formatFullTimestamp(bars[clampedIdx].t_ms);
       const tw = Math.max(108, tText.length * 6.4 + 16);
       const tx = Math.max(4, Math.min(layout.plotW - tw - 4, snapX - tw * 0.5));
@@ -960,7 +1057,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       ctx.textAlign = "center";
       ctx.fillText(tText, tx + tw * 0.5, layout.timeTop + 13);
 
-      // Price Pill on Y-axis (if inside main pane)
       if (state.mouseY <= layout.mainBottom) {
         const hPrice = yToPrice(state.mouseY, bounds, layout.mainTop, layout.mainH);
         state.crosshairPrice = hPrice;
@@ -980,14 +1076,307 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       } else if (plusBtn) {
         plusBtn.style.display = "none";
       }
-
       updateLegendValues(clampedIdx);
     } else {
+      state.syncedTimestampMs = null;
       if (plusBtn) plusBtn.style.display = "none";
       updateLegendValues(bars.length - 1);
     }
 
     ctx.restore();
+  }
+
+  // Draw Right-Aligned VPVR or Localized Fixed-Range Volume Profile
+  function drawVolumeProfileOverlay(c, vp, bounds, layout, anchorX, maxBarWidth, rightAligned) {
+    if (!vp || !vp.bins || vp.max_bin_volume <= 0) return;
+    c.save();
+    for (const bin of vp.bins) {
+      const yTop = priceToY(bin.price_high, bounds, layout.mainTop, layout.mainH);
+      const yBot = priceToY(bin.price_low, bounds, layout.mainTop, layout.mainH);
+      const h = Math.max(1.2, Math.abs(yBot - yTop) - 0.7);
+      const y = Math.min(yTop, yBot);
+      const totalW = (bin.total_volume / vp.max_bin_volume) * maxBarWidth;
+      const buyW = bin.total_volume > 0 ? totalW * (bin.buy_volume / bin.total_volume) : 0;
+      const sellW = Math.max(0, totalW - buyW);
+      const alpha = bin.is_poc ? 0.46 : bin.in_value_area ? 0.25 : 0.11;
+
+      if (rightAligned) {
+        c.fillStyle = `rgba(8, 153, 129, ${alpha})`;
+        c.fillRect(anchorX - totalW, y, buyW, h);
+        c.fillStyle = `rgba(242, 54, 69, ${alpha})`;
+        c.fillRect(anchorX - sellW, y, sellW, h);
+      } else {
+        c.fillStyle = `rgba(8, 153, 129, ${alpha + 0.08})`;
+        c.fillRect(anchorX, y, buyW, h);
+        c.fillStyle = `rgba(242, 54, 69, ${alpha + 0.08})`;
+        c.fillRect(anchorX + buyW, y, sellW, h);
+      }
+    }
+
+    // POC Line (Point of Control)
+    const yPoc = Math.round(priceToY(vp.poc_price, bounds, layout.mainTop, layout.mainH)) + 0.5;
+    c.strokeStyle = "rgba(245, 158, 11, 0.78)";
+    c.lineWidth = 1.3;
+    c.beginPath();
+    if (rightAligned) {
+      c.moveTo(anchorX - maxBarWidth - 10, yPoc);
+      c.lineTo(anchorX, yPoc);
+    } else {
+      c.moveTo(anchorX, yPoc);
+      c.lineTo(anchorX + maxBarWidth * 1.25, yPoc);
+    }
+    c.stroke();
+    c.restore();
+  }
+
+  // Draw Live Paper Positions & Draggable TP / SL / Working Limit Lines on Chart
+  function drawPaperTradingLines(bounds, layout, colors) {
+    const acct = state.paper && state.paper.account;
+    if (!acct) return;
+
+    // 1. Working Limit Orders on this symbol
+    for (const ord of acct.working_orders || []) {
+      if (ord.symbol_key !== state.symbol) continue;
+      const y = Math.round(priceToY(ord.limit_price, bounds, layout.mainTop, layout.mainH)) + 0.5;
+      if (y < 0 || y > layout.mainBottom) continue;
+      const col = ord.side === "long" ? "#38bdf8" : "#f472b6";
+      ctx.save();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(layout.plotW, y);
+      ctx.stroke();
+      drawBadgePill(
+        ctx,
+        layout.plotW - 210,
+        y - 9.5,
+        `⇅ LIMIT ${ord.side.toUpperCase()} ${ord.quantity.toFixed(2)} @ ${formatPrice(ord.limit_price)}`,
+        col,
+        "#0b101b"
+      );
+      ctx.restore();
+    }
+
+    // 2. Open Positions + Draggable SL / TP Brackets on this symbol
+    for (const pos of acct.positions || []) {
+      if (pos.symbol_key !== state.symbol) continue;
+      const yEntry = Math.round(priceToY(pos.entry_price, bounds, layout.mainTop, layout.mainH)) + 0.5;
+      const isUp = pos.unrealized_pnl >= 0;
+      const sideCol = pos.side === "long" ? colors.upBright : colors.downBright;
+
+      if (yEntry >= 0 && yEntry <= layout.mainBottom) {
+        ctx.save();
+        ctx.strokeStyle = sideCol;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, yEntry);
+        ctx.lineTo(layout.plotW, yEntry);
+        ctx.stroke();
+        drawBadgePill(
+          ctx,
+          layout.plotW - 238,
+          yEntry - 9.5,
+          `${pos.side.toUpperCase()} ${pos.quantity.toFixed(2)} @ ${formatPrice(pos.entry_price)} | ${isUp ? "+" : ""}$${pos.unrealized_pnl.toFixed(2)}`,
+          sideCol,
+          "#0b101b"
+        );
+        ctx.restore();
+      }
+
+      if (pos.take_profit) {
+        const yTp = Math.round(priceToY(pos.take_profit, bounds, layout.mainTop, layout.mainH)) + 0.5;
+        if (yTp >= 0 && yTp <= layout.mainBottom) {
+          ctx.save();
+          ctx.strokeStyle = "#14b897";
+          ctx.lineWidth = 1.25;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(0, yTp);
+          ctx.lineTo(layout.plotW, yTp);
+          ctx.stroke();
+          drawBadgePill(ctx, layout.plotW - 170, yTp - 9.5, `⇅ TP ${formatPrice(pos.take_profit)}`, "#089981", "#ffffff");
+          ctx.restore();
+        }
+      }
+
+      if (pos.stop_loss) {
+        const ySl = Math.round(priceToY(pos.stop_loss, bounds, layout.mainTop, layout.mainH)) + 0.5;
+        if (ySl >= 0 && ySl <= layout.mainBottom) {
+          ctx.save();
+          ctx.strokeStyle = "#f23645";
+          ctx.lineWidth = 1.25;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(0, ySl);
+          ctx.lineTo(layout.plotW, ySl);
+          ctx.stroke();
+          drawBadgePill(ctx, layout.plotW - 170, ySl - 9.5, `⇅ SL ${formatPrice(pos.stop_loss)}`, "#f23645", "#ffffff");
+          ctx.restore();
+        }
+      }
+    }
+  }
+
+  function hitTestPaperLine(my, bounds, layout) {
+    const acct = state.paper && state.paper.account;
+    if (!acct) return null;
+    for (const pos of acct.positions || []) {
+      if (pos.symbol_key !== state.symbol) continue;
+      if (pos.take_profit) {
+        const yTp = priceToY(pos.take_profit, bounds, layout.mainTop, layout.mainH);
+        if (Math.abs(my - yTp) <= 6.5) {
+          return { id: pos.id, isWorking: false, field: "tp", pos };
+        }
+      }
+      if (pos.stop_loss) {
+        const ySl = priceToY(pos.stop_loss, bounds, layout.mainTop, layout.mainH);
+        if (Math.abs(my - ySl) <= 6.5) {
+          return { id: pos.id, isWorking: false, field: "sl", pos };
+        }
+      }
+    }
+    for (const ord of acct.working_orders || []) {
+      if (ord.symbol_key !== state.symbol) continue;
+      const yLim = priceToY(ord.limit_price, bounds, layout.mainTop, layout.mainH);
+      if (Math.abs(my - yLim) <= 6.5) {
+        return { id: ord.id, isWorking: true, field: "limit", ord };
+      }
+    }
+    return null;
+  }
+
+  // Render Auxiliary Multi-Chart Split Panes (2x1 & 2x2) with Crosshair Timestamp Sync
+  function renderAuxPanes() {
+    const count = state.layoutMode === "2x1" ? 1 : state.layoutMode === "2x2" ? 3 : 0;
+    const colors = getThemeColors();
+    const dpr = window.devicePixelRatio || 1;
+
+    for (let i = 0; i < count; i++) {
+      const pane = state.auxPanes[i];
+      const ac = document.getElementById(`auxCanvas${pane.id}`);
+      if (!ac || !pane.bars || !pane.bars.length) continue;
+      const w = ac.width / dpr;
+      const h = ac.height / dpr;
+      if (w < 40 || h < 40) continue;
+
+      const c = ac.getContext("2d");
+      c.save();
+      c.scale(dpr, dpr);
+      c.fillStyle = colors.bg;
+      c.fillRect(0, 0, w, h);
+
+      const axisW = 64;
+      const plotW = Math.max(40, w - axisW);
+      const plotH = Math.max(40, h - 20);
+      const bars = pane.bars;
+      const visCount = Math.min(bars.length, Math.max(30, Math.floor(plotW / 7)));
+      const sliceStart = bars.length - visCount;
+      const spacing = (plotW - 18) / Math.max(1, visCount);
+
+      let minP = Infinity;
+      let maxP = -Infinity;
+      for (let k = sliceStart; k < bars.length; k++) {
+        if (bars[k].l < minP) minP = bars[k].l;
+        if (bars[k].h > maxP) maxP = bars[k].h;
+      }
+      const span = Math.max(1e-6, maxP - minP);
+      minP -= span * 0.1;
+      maxP += span * 0.1;
+      const mapX = (idx) => 8 + (idx - sliceStart) * spacing;
+      const mapY = (p) => plotH * (1 - (p - minP) / (maxP - minP));
+
+      // Subtle VPVR in Aux Pane
+      if (state.vpvrEnabled && pane.vpvr && pane.vpvr.bins) {
+        drawVolumeProfileOverlay(c, pane.vpvr, { minP, maxP }, { mainTop: 0, mainH: plotH }, plotW, Math.min(72, plotW * 0.2), true);
+      }
+
+      // Candlesticks
+      const bw = Math.max(1.5, spacing * 0.68);
+      for (let k = sliceStart; k < bars.length; k++) {
+        const b = bars[k];
+        const x = Math.round(mapX(k)) + 0.5;
+        const yO = mapY(b.o);
+        const yC = mapY(b.c);
+        const yH = mapY(b.h);
+        const yL = mapY(b.l);
+        const col = b.c >= b.o ? colors.up : colors.down;
+        c.strokeStyle = col;
+        c.lineWidth = 1;
+        c.beginPath();
+        c.moveTo(x, yH);
+        c.lineTo(x, yL);
+        c.stroke();
+        c.fillStyle = col;
+        c.fillRect(x - bw * 0.5, Math.min(yO, yC), bw, Math.max(1.2, Math.abs(yC - yO)));
+      }
+
+      // EMA 20 & EMA 50
+      const strokeAux = (arr, col) => {
+        c.strokeStyle = col;
+        c.lineWidth = 1.3;
+        c.beginPath();
+        let st = false;
+        for (let k = sliceStart; k < bars.length; k++) {
+          const v = arr[k];
+          if (v == null) continue;
+          const x = mapX(k);
+          const y = mapY(v);
+          if (!st) {
+            c.moveTo(x, y);
+            st = true;
+          } else c.lineTo(x, y);
+        }
+        c.stroke();
+      };
+      strokeAux(pane.ema20, "#f59e0b");
+      strokeAux(pane.ema50, "#38bdf8");
+
+      // Synced Crosshair Timestamp Hairline
+      if (state.syncCrosshair && state.syncedTimestampMs != null) {
+        let bestIdx = sliceStart;
+        let bestDiff = Infinity;
+        for (let k = sliceStart; k < bars.length; k++) {
+          const d = Math.abs(bars[k].t_ms - state.syncedTimestampMs);
+          if (d < bestDiff) {
+            bestDiff = d;
+            bestIdx = k;
+          }
+        }
+        const sx = Math.round(mapX(bestIdx)) + 0.5;
+        c.save();
+        c.strokeStyle = colors.crosshair;
+        c.setLineDash([4, 4]);
+        c.beginPath();
+        c.moveTo(sx, 0);
+        c.lineTo(sx, plotH);
+        c.stroke();
+        c.restore();
+      }
+
+      // Right mini Price Axis
+      c.fillStyle = colors.axisBg;
+      c.fillRect(plotW, 0, axisW, h);
+      c.strokeStyle = colors.border;
+      c.beginPath();
+      c.moveTo(plotW + 0.5, 0);
+      c.lineTo(plotW + 0.5, h);
+      c.stroke();
+
+      const last = bars[bars.length - 1];
+      const ly = Math.max(10, Math.min(plotH - 10, mapY(last.c)));
+      roundRect(c, plotW + 2, ly - 8.5, axisW - 4, 17, 4);
+      c.fillStyle = last.c >= last.o ? colors.up : colors.down;
+      c.fill();
+      c.fillStyle = "#ffffff";
+      c.font = '600 9.5px "JetBrains Mono", monospace';
+      c.textAlign = "left";
+      c.textBaseline = "middle";
+      c.fillText(formatPrice(last.c), plotW + 5, ly);
+
+      c.restore();
+    }
   }
 
   function drawPriceSeries(bars, visStart, visEnd, bounds, layout, colors) {
@@ -1049,7 +1438,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       return;
     }
 
-    // Candlestick / Hollow Candles / OHLC Bars / Heikin Ashi / Renko
     for (let i = visStart; i <= visEnd; i++) {
       const b = bars[i];
       if (!b) continue;
@@ -1075,7 +1463,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         continue;
       }
 
-      // Wick
       ctx.strokeStyle = col;
       ctx.lineWidth = 1.15;
       ctx.beginPath();
@@ -1107,7 +1494,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       if (comp.kind === "line") {
         strokeValueArray(comp.values, bars.length, visStart, visEnd, bounds, layout, ind.color, 1.6);
       } else if (comp.kind === "bands") {
-        // Shaded Bollinger channel
         ctx.save();
         ctx.beginPath();
         let started = false;
@@ -1140,7 +1526,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         strokeValueArray(comp.middle, bars.length, visStart, visEnd, bounds, layout, ind.color, 1.3);
         strokeValueArray(comp.lower, bars.length, visStart, visEnd, bounds, layout, hexWithAlpha(ind.color, 0.7), 1.2);
       } else if (comp.kind === "vwap") {
-        // Break lines cleanly across daily session resets when jump is sharp
         strokeSessionVwap(comp.vwap, bars, visStart, visEnd, bounds, layout, ind.color, 1.75);
       } else if (comp.kind === "supertrend") {
         for (let i = Math.max(1, visStart); i <= visEnd; i++) {
@@ -1267,13 +1652,12 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   }
 
   // ==========================================================================
-  // 6. OSCILLATOR SUB-PANES (RSI, MACD, STOCH, ADX, ATR)
+  // 6. OSCILLATOR SUB-PANES
   // ==========================================================================
   function drawSubPane(sp, bars, visStart, visEnd, layout, colors) {
     const { ind, top, height, bottom } = sp;
     const comp = state.computedIndicators[ind.id];
 
-    // Splitter border line
     ctx.strokeStyle = colors.border;
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -1281,7 +1665,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     ctx.lineTo(layout.width, top + 0.5);
     ctx.stroke();
 
-    // Pane title label
     ctx.fillStyle = colors.textMuted;
     ctx.font = '600 10.5px "Inter", sans-serif';
     ctx.textAlign = "left";
@@ -1388,7 +1771,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       return;
     }
 
-    // Generic dynamic sub-pane (ADX, ATR, OBV)
     const primaryArr = comp.kind === "adx" ? comp.adx : comp.values;
     if (primaryArr) {
       let minV = Infinity;
@@ -1412,7 +1794,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       }
     }
     ctx.restore();
-    void bottom;
   }
 
   function strokeMappedSubSeries(arr, totalBars, visStart, visEnd, plotW, mapY, color, width) {
@@ -1440,7 +1821,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   }
 
   // ==========================================================================
-  // 7. AUTHENTIC TRADINGVIEW INTERACTIVE DRAWINGS & HIT-TESTING
+  // 7. INTERACTIVE DRAWINGS (INCLUDING ANCHORED VWAP & FIXED-RANGE PROFILE)
   // ==========================================================================
   function getVisibleDrawings() {
     const map = (state.chartState && state.chartState.drawings) || {};
@@ -1518,6 +1899,44 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     const badgePrefix = isAi ? "✦ " : "";
 
     switch (t.tool) {
+      case "anchored_vwap": {
+        const series = state.anchoredVwaps[obj.id];
+        const visStart = Math.max(0, Math.floor(xToBarFloat(0, bars.length, layout.plotW)));
+        const visEnd = Math.min(bars.length - 1, Math.ceil(xToBarFloat(layout.plotW, bars.length, layout.plotW)));
+        if (series && series.vwap) {
+          strokeValueArray(series.vwap, bars.length, visStart, visEnd, bounds, layout, stroke, width + 0.3);
+          strokeValueArray(series.upper_1, bars.length, visStart, visEnd, bounds, layout, hexWithAlpha(stroke, 0.5), 1.1);
+          strokeValueArray(series.lower_1, bars.length, visStart, visEnd, bounds, layout, hexWithAlpha(stroke, 0.5), 1.1);
+        }
+        ctx.beginPath();
+        ctx.arc(pts[0].x, pts[0].y, 4.2, 0, Math.PI * 2);
+        ctx.fillStyle = stroke;
+        ctx.fill();
+        drawBadgePill(ctx, pts[0].x + 6, pts[0].y - 22, `${badgePrefix}${style.label || "AVWAP"}`, stroke, "#0b101b");
+        break;
+      }
+      case "fixed_range_volume_profile": {
+        if (pts.length < 2) break;
+        const rx = Math.min(pts[0].x, pts[1].x);
+        const rw = Math.max(12, Math.abs(pts[1].x - pts[0].x));
+        ctx.fillStyle = "rgba(245, 158, 11, 0.05)";
+        ctx.fillRect(rx, 0, rw, layout.mainBottom);
+        ctx.strokeStyle = "rgba(245, 158, 11, 0.45)";
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(rx, 0);
+        ctx.lineTo(rx, layout.mainBottom);
+        ctx.moveTo(rx + rw, 0);
+        ctx.lineTo(rx + rw, layout.mainBottom);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const prof = state.frvpProfiles[obj.id];
+        if (prof) {
+          drawVolumeProfileOverlay(ctx, prof, bounds, layout, rx, rw * 0.78, false);
+          drawBadgePill(ctx, rx + 6, 44, `FRVP POC ${formatPrice(prof.poc_price)}`, "#f59e0b", "#0b101b");
+        }
+        break;
+      }
       case "horizontal_line": {
         const y = Math.round(pts[0].y) + 0.5;
         ctx.beginPath();
@@ -1601,7 +2020,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         ctx.lineTo(endX, endY + dy);
         ctx.stroke();
 
-        // Midline
         ctx.setLineDash([4, 4]);
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -1634,7 +2052,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         const pStart = pts[0].price;
         const pEnd = pts[1].price;
 
-        // Shaded Golden Pocket (0.5 - 0.618)
         const gp5 = pEnd - (pEnd - pStart) * 0.5;
         const gp6 = pEnd - (pEnd - pStart) * 0.618;
         const y5 = priceToY(gp5, bounds, layout.mainTop, layout.mainH);
@@ -1642,7 +2059,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         ctx.fillStyle = hexWithAlpha("#f59e0b", 0.13);
         ctx.fillRect(x1, Math.min(y5, y6), x2 - x1, Math.abs(y6 - y5));
 
-        // Diagonal anchor guide
         ctx.save();
         ctx.setLineDash([3, 3]);
         ctx.strokeStyle = hexWithAlpha(stroke, 0.5);
@@ -1680,20 +2096,17 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         const yTp = Math.round(priceToY(tpP, bounds, layout.mainTop, layout.mainH)) + 0.5;
         const ySl = Math.round(priceToY(slP, bounds, layout.mainTop, layout.mainH)) + 0.5;
 
-        // Profit Zone (TradingView emerald)
         ctx.fillStyle = "rgba(8, 153, 129, 0.20)";
         ctx.fillRect(x1, Math.min(yEntry, yTp), x2 - x1, Math.abs(yTp - yEntry));
         ctx.strokeStyle = "rgba(20, 184, 151, 0.75)";
         ctx.lineWidth = 1.2;
         ctx.strokeRect(x1, Math.min(yEntry, yTp), x2 - x1, Math.abs(yTp - yEntry));
 
-        // Stop Zone (TradingView crimson)
         ctx.fillStyle = "rgba(242, 54, 69, 0.20)";
         ctx.fillRect(x1, Math.min(yEntry, ySl), x2 - x1, Math.abs(ySl - yEntry));
         ctx.strokeStyle = "rgba(242, 54, 69, 0.75)";
         ctx.strokeRect(x1, Math.min(yEntry, ySl), x2 - x1, Math.abs(ySl - yEntry));
 
-        // Entry Divider Line
         ctx.strokeStyle = "#ffffff";
         ctx.lineWidth = 1.6;
         ctx.beginPath();
@@ -1707,14 +2120,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         const tpPct = entryP > 0 ? ((reward / entryP) * 100).toFixed(2) : "0.00";
         const slPct = entryP > 0 ? ((risk / entryP) * 100).toFixed(2) : "0.00";
 
-        drawBadgePill(
-          ctx,
-          x1 + 6,
-          yEntry - 10,
-          `${badgePrefix}${isLong ? "LONG" : "SHORT"} · ${rr}R`,
-          isLong ? "#14b897" : "#f23645",
-          "#ffffff"
-        );
+        drawBadgePill(ctx, x1 + 6, yEntry - 10, `${badgePrefix}${isLong ? "LONG" : "SHORT"} · ${rr}R`, isLong ? "#14b897" : "#f23645", "#ffffff");
         drawBadgePill(ctx, x1 + 6, isLong ? yTp + 4 : yTp - 20, `TP ${formatPrice(tpP)} (+${tpPct}%)`, "#089981", "#ffffff");
         drawBadgePill(ctx, x1 + 6, isLong ? ySl - 20 : ySl + 4, `SL ${formatPrice(slP)} (-${slPct}%)`, "#f23645", "#ffffff");
         break;
@@ -1737,7 +2143,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     ctx.restore();
   }
 
-  function drawMeasureBox(rect, bars, bounds, layout, colors) {
+  function drawMeasureBox(rect, bars, bounds, layout) {
     const x1 = barIndexToX(rect.b1, bars.length, layout.plotW);
     const x2 = barIndexToX(rect.b2, bars.length, layout.plotW);
     const y1 = priceToY(rect.p1, bounds, layout.mainTop, layout.mainH);
@@ -1761,14 +2167,12 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     const summary = `${dp >= 0 ? "+" : ""}${formatPrice(dp)} (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%) · ${barCount} bars`;
     drawBadgePill(ctx, rx + Math.max(0, rw * 0.5 - 95), ry - 26, summary, isUp ? "#3b82f6" : "#f23645", "#ffffff");
     ctx.restore();
-    void colors;
   }
 
   function hitTestDrawings(mx, my, bars, bounds, layout) {
     if (state.allDrawingsHidden) return { obj: null, handleIdx: -1 };
     const list = getVisibleDrawings();
 
-    // 1. Check selected object's handles first (8.5px radius)
     if (state.selectedDrawingId) {
       const sel = list.find((o) => o.id === state.selectedDrawingId);
       if (sel) {
@@ -1781,7 +2185,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       }
     }
 
-    // 2. Check object bodies in reverse draw order (top-most first)
     for (let k = list.length - 1; k >= 0; k--) {
       const obj = list[k];
       const handles = getObjectScreenHandles(obj, bars, bounds, layout);
@@ -1798,6 +2201,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       }));
       if (!pts.length) continue;
 
+      if (t === "anchored_vwap" && Math.hypot(mx - pts[0].x, my - pts[0].y) <= 14) return { obj, handleIdx: 0 };
       if (t === "horizontal_line" && Math.abs(my - pts[0].y) <= 6) return { obj, handleIdx: -1 };
       if (t === "horizontal_ray" && mx >= pts[0].x - 6 && Math.abs(my - pts[0].y) <= 6) return { obj, handleIdx: -1 };
       if (t === "vertical_line" && Math.abs(mx - pts[0].x) <= 6) return { obj, handleIdx: -1 };
@@ -1811,31 +2215,24 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         const maxX = Math.max(handles[0].x, handles[1].x);
         const minY = Math.min(handles[2].y, handles[3].y);
         const maxY = Math.max(handles[2].y, handles[3].y);
-        if (mx >= minX && mx <= maxX && my >= minY && my <= maxY) {
-          return { obj, handleIdx: -1 };
-        }
+        if (mx >= minX && mx <= maxX && my >= minY && my <= maxY) return { obj, handleIdx: -1 };
       }
       if (pts.length >= 2) {
-        if (t === "rectangle" || t === "fib_retracement" || t === "parallel_channel") {
+        if (t === "rectangle" || t === "fib_retracement" || t === "parallel_channel" || t === "fixed_range_volume_profile") {
           const minX = Math.min(pts[0].x, pts[1].x) - 4;
           const maxX = (obj.tool.extend_right ? layout.plotW : Math.max(pts[0].x, pts[1].x)) + 4;
-          const minY = Math.min(pts[0].y, pts[1].y) - 6;
-          const maxY = Math.max(pts[0].y, pts[1].y) + (t === "parallel_channel" ? 48 : 6);
-          if (mx >= minX && mx <= maxX && my >= minY && my <= maxY) {
-            return { obj, handleIdx: -1 };
-          }
+          const minY = t === "fixed_range_volume_profile" ? 0 : Math.min(pts[0].y, pts[1].y) - 6;
+          const maxY = t === "fixed_range_volume_profile" ? layout.mainBottom : Math.max(pts[0].y, pts[1].y) + (t === "parallel_channel" ? 48 : 6);
+          if (mx >= minX && mx <= maxX && my >= minY && my <= maxY) return { obj, handleIdx: -1 };
         }
-        if (distToSegment(mx, my, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= 6.5) {
-          return { obj, handleIdx: -1 };
-        }
+        if (distToSegment(mx, my, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= 6.5) return { obj, handleIdx: -1 };
       }
     }
-
     return { obj: null, handleIdx: -1 };
   }
 
   // ==========================================================================
-  // 8. CANVAS POINTER, ZOOM, AXIS DRAG & DRAWING CREATION EVENTS
+  // 8. CANVAS POINTER, DRAGGABLE PAPER BRACKETS & DRAWING CREATION
   // ==========================================================================
   function snapPoint(mx, my, bars, bounds, layout) {
     const barF = xToBarFloat(mx, bars.length, layout.plotW);
@@ -1843,7 +2240,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     let price = yToPrice(my, bounds, layout.mainTop, layout.mainH);
     let tsNs = barFloatToTimestampNs(Math.round(barF), bars);
 
-    if (state.magnetMode && bars[barIdx]) {
+    if ((state.magnetMode || state.activeTool === "anchored_vwap") && bars[barIdx]) {
       const b = bars[barIdx];
       const candidates = [b.o, b.h, b.l, b.c];
       let best = b.c;
@@ -1872,6 +2269,15 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     let stroke = "#b4c5ff";
 
     switch (toolName) {
+      case "anchored_vwap":
+        tool = { tool: "anchored_vwap", std_bands: [1.0] };
+        anchors = [baseAnchor];
+        stroke = "#38bdf8";
+        break;
+      case "frvp":
+        tool = { tool: "fixed_range_volume_profile", row_size: 28 };
+        stroke = "#f59e0b";
+        break;
       case "horizontal_line":
         tool = { tool: "horizontal_line" };
         anchors = [baseAnchor];
@@ -1968,6 +2374,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
 
     canvas.addEventListener("mouseleave", () => {
       state.mouseInside = false;
+      state.syncedTimestampMs = null;
       requestRender();
     });
 
@@ -1977,12 +2384,10 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       const my = e.clientY - rect.top;
       const layout = getLayout(rect.width, rect.height);
       if (mx >= layout.plotW) {
-        // TradingView double-click Y-axis -> Auto-fit price scale
         state.autoFitY = true;
         document.getElementById("scaleAutoBtn").classList.add("is-active");
         requestRender();
       } else if (my >= layout.timeTop) {
-        // TradingView double-click X-axis -> Reset horizontal spacing & offset
         state.barSpacing = 10.5;
         state.rightOffsetBars = 10;
         requestRender();
@@ -2002,9 +2407,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       const hit = hitTestDrawings(mx, my, bars, bounds, layout);
       const price = yToPrice(Math.min(my, layout.mainBottom), bounds, layout.mainTop, layout.mainH);
       const barIdx = Math.max(0, Math.min(bars.length - 1, Math.round(xToBarFloat(mx, bars.length, layout.plotW))));
-      if (hit.obj) {
-        selectDrawing(hit.obj.id);
-      }
+      if (hit.obj) selectDrawing(hit.obj.id);
       openChartContextMenu(e.clientX, e.clientY, price, barIdx, hit.obj);
     });
 
@@ -2019,7 +2422,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       if (!bars.length) return;
       const bounds = computeVisiblePriceBounds(bars, layout);
 
-      // 1. Bar Replay Scissor Click
       if (state.replaySelectingBar && mx < layout.plotW && my < layout.mainBottom) {
         const idx = Math.max(15, Math.min(bars.length - 2, Math.round(xToBarFloat(mx, bars.length, layout.plotW))));
         state.replaySelectingBar = false;
@@ -2028,7 +2430,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         return;
       }
 
-      // 2. Sub-pane Horizontal Splitter Drag
       for (const sp of layout.subPanes) {
         if (Math.abs(my - sp.top) <= 5 && mx < layout.plotW) {
           state.dragMode = "splitter";
@@ -2037,7 +2438,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         }
       }
 
-      // 3. Right Price Axis Drag (Manual Y-Scale Zoom)
       if (mx >= layout.plotW && my < layout.mainBottom) {
         state.autoFitY = false;
         document.getElementById("scaleAutoBtn").classList.remove("is-active");
@@ -2046,14 +2446,12 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         return;
       }
 
-      // 4. Bottom Time Axis Drag (Horizontal Bar Spacing Zoom)
       if (my >= layout.timeTop && mx < layout.plotW) {
         state.dragMode = "scale_x";
         state.dragStart = { mx, spacing: state.barSpacing };
         return;
       }
 
-      // 5. Shift + Drag Ruler / Measure Tool
       if ((e.shiftKey || state.activeTool === "measure") && mx < layout.plotW && my < layout.mainBottom) {
         const snap = snapPoint(mx, my, bars, bounds, layout);
         state.dragMode = "measure";
@@ -2062,13 +2460,33 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         return;
       }
 
-      // 6. Active Drawing Creation Tool
+      // Check draggable Paper Trading TP / SL / Working Limit lines!
+      if (state.activeTool === "cursor" && mx < layout.plotW && my < layout.mainBottom) {
+        const paperHit = hitTestPaperLine(my, bounds, layout);
+        if (paperHit) {
+          state.dragMode = "paper_line";
+          state.dragStart = { paperHit };
+          return;
+        }
+      }
+
       if (state.activeTool !== "cursor" && mx < layout.plotW && my < layout.mainBottom) {
         const snap = snapPoint(mx, my, bars, bounds, layout);
         const draft = createDraftDrawing(state.activeTool, snap);
-        const singleClickTools = ["horizontal_line", "horizontal_ray", "vertical_line", "callout", "long_position", "short_position"];
+        const singleClickTools = [
+          "anchored_vwap",
+          "horizontal_line",
+          "horizontal_ray",
+          "vertical_line",
+          "callout",
+          "long_position",
+          "short_position",
+        ];
         if (singleClickTools.includes(state.activeTool)) {
           await commitCommand({ action: "draw_object", object: draft });
+          if (state.activeTool === "anchored_vwap") {
+            await loadChartData(false);
+          }
           selectDrawing(draft.id);
           setActiveTool("cursor");
         } else {
@@ -2079,7 +2497,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         return;
       }
 
-      // 7. Hit-test existing drawing handles or body
       if (mx < layout.plotW && my < layout.mainBottom) {
         const hit = hitTestDrawings(mx, my, bars, bounds, layout);
         if (hit.obj) {
@@ -2103,7 +2520,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         }
       }
 
-      // 8. Default: Pan Chart (X + free 2D Y when manual scale is active!)
       state.dragMode = "pan";
       state.dragStart = {
         mx,
@@ -2128,7 +2544,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       const bounds = computeVisiblePriceBounds(bars, layout);
 
       if (!state.dragMode) {
-        // Update cursor feedback accurately like TradingView
         let cursor = "crosshair";
         if (layout.subPanes.some((sp) => Math.abs(my - sp.top) <= 5 && mx < layout.plotW)) {
           cursor = "ns-resize";
@@ -2137,14 +2552,29 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         } else if (my >= layout.timeTop) {
           cursor = "ew-resize";
         } else if (state.activeTool === "cursor" && my < layout.mainBottom) {
-          const hit = hitTestDrawings(mx, my, bars, bounds, layout);
-          state.hoveredDrawingId = hit.obj ? hit.obj.id : null;
-          state.hoveredHandleIdx = hit.handleIdx;
-          if (hit.handleIdx >= 0) cursor = "grab";
-          else if (hit.obj) cursor = "move";
+          const pHit = hitTestPaperLine(my, bounds, layout);
+          if (pHit) {
+            cursor = "ns-resize";
+          } else {
+            const hit = hitTestDrawings(mx, my, bars, bounds, layout);
+            state.hoveredDrawingId = hit.obj ? hit.obj.id : null;
+            state.hoveredHandleIdx = hit.handleIdx;
+            if (hit.handleIdx >= 0) cursor = "grab";
+            else if (hit.obj) cursor = "move";
+          }
         }
         canvas.style.cursor = cursor;
         if (state.mouseInside) requestRender();
+        return;
+      }
+
+      if (state.dragMode === "paper_line" && state.dragStart && state.dragStart.paperHit) {
+        const newP = Math.max(0.0001, yToPrice(my, bounds, layout.mainTop, layout.mainH));
+        const ph = state.dragStart.paperHit;
+        if (ph.isWorking && ph.ord) ph.ord.limit_price = newP;
+        else if (ph.field === "tp" && ph.pos) ph.pos.take_profit = newP;
+        else if (ph.field === "sl" && ph.pos) ph.pos.stop_loss = newP;
+        requestRender();
         return;
       }
 
@@ -2172,7 +2602,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         requestRender();
       } else if (state.dragMode === "splitter") {
         const dy = state.dragStart.my - my;
-        state.subPaneHeight = Math.max(76, Math.min(280, state.dragStart.startH + dy));
+        state.subPaneHeight = Math.max(74, Math.min(280, state.dragStart.startH + dy));
         requestRender();
       } else if (state.dragMode === "measure" && state.measureRect) {
         const snap = snapPoint(mx, my, bars, bounds, layout);
@@ -2235,24 +2665,46 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     window.addEventListener("mouseup", async () => {
       if (!state.dragMode) return;
       const mode = state.dragMode;
+      const ds = state.dragStart;
       state.dragMode = null;
 
-      if (mode === "draw_create" && state.draftDrawing) {
+      if (mode === "paper_line" && ds && ds.paperHit) {
+        const ph = ds.paperHit;
+        try {
+          const res = await apiPost("/api/paper/modify", {
+            id: ph.id,
+            is_working_order: ph.isWorking,
+            limit_price: ph.isWorking && ph.ord ? ph.ord.limit_price : null,
+            stop_loss: ph.isWorking ? (ph.ord && ph.ord.stop_loss) : (ph.pos && ph.pos.stop_loss),
+            take_profit: ph.isWorking ? (ph.ord && ph.ord.take_profit) : (ph.pos && ph.pos.take_profit),
+          });
+          state.paper = { account: res.account, summary: res.summary };
+          renderPaperDesk();
+          showToast("Updated paper order bracket", "info");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      } else if (mode === "draw_create" && state.draftDrawing) {
         const created = state.draftDrawing;
         state.draftDrawing = null;
         await commitCommand({ action: "draw_object", object: created });
+        if (created.tool.tool === "fixed_range_volume_profile") {
+          await loadChartData(false);
+        }
         selectDrawing(created.id);
         setActiveTool("cursor");
       } else if ((mode === "obj_move" || mode === "obj_handle") && state.selectedDrawingId) {
         const updated = state.chartState.drawings[state.selectedDrawingId];
         if (updated) {
           await commitCommand({ action: "update_object", object: updated });
+          if (updated.tool.tool === "anchored_vwap" || updated.tool.tool === "fixed_range_volume_profile") {
+            await loadChartData(false);
+          }
         }
       }
       requestRender();
     });
 
-    // Smooth Wheel / Trackpad Zoom Anchored at Cursor X
     canvas.addEventListener(
       "wheel",
       (e) => {
@@ -2263,7 +2715,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         const bars = state.displayBars.length ? state.displayBars : state.bars;
         if (!bars.length) return;
 
-        // Horizontal trackpad swipe pans cleanly
         if (Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.2) {
           state.rightOffsetBars -= e.deltaX / state.barSpacing;
           requestRender();
@@ -2274,7 +2725,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         const zoomFactor = e.deltaY < 0 ? 1.11 : 0.9;
         const nextSpacing = Math.max(2.5, Math.min(56, state.barSpacing * zoomFactor));
         const lastIdx = bars.length - 1;
-        // Preserve anchorBar at cursor mx after changing barSpacing!
         const newRightAnchorX = mx + (lastIdx - anchorBar) * nextSpacing;
         state.barSpacing = nextSpacing;
         state.rightOffsetBars = (layout.plotW - newRightAnchorX) / nextSpacing;
@@ -2285,14 +2735,15 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   }
 
   // ==========================================================================
-  // 9. COMMANDBUS DISPATCH, SELECTION BAR & CONTEXT MENU
+  // 9. COMMANDBUS, OBJECT TREE & CONTEXT MENU
   // ==========================================================================
   async function commitCommand(command, actor = { kind: "human" }) {
     try {
-      const next = await apiPost("/api/command", { actor, command });
+      const next = await apiPost("/api/command", { symbol: state.symbol, actor, command });
       state.chartState = next;
       syncLayerSwitches();
       syncFloatingObjectBar();
+      renderObjectTree();
       requestRender();
     } catch (err) {
       showToast(err.message, "error");
@@ -2302,6 +2753,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   function selectDrawing(id) {
     state.selectedDrawingId = id;
     syncFloatingObjectBar();
+    renderObjectTree();
     requestRender();
   }
 
@@ -2320,6 +2772,51 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     document.getElementById("objDashBtn").textContent = obj.style.dashed ? "Dashed" : "Solid";
     document.getElementById("objLockBtn").textContent = obj.locked ? "Locked" : "Lock";
     document.getElementById("objPromoteBtn").style.display = isAi ? "inline-flex" : "none";
+  }
+
+  function renderObjectTree() {
+    const container = document.getElementById("objectTreeList");
+    if (!container) return;
+    const all = Object.values((state.chartState && state.chartState.drawings) || {});
+    container.innerHTML = "";
+    if (!all.length) {
+      container.innerHTML = `<div style="padding:22px 10px;text-align:center;color:var(--text-tertiary);font-size:11.5px;">No drawings on ${escapeHtml(state.ticker)} yet.<br/>Draw on the chart or press <b>Ctrl+J</b> to ask AI.</div>`;
+      return;
+    }
+
+    for (const obj of all) {
+      const isAi = obj.author && obj.author.kind === "ai";
+      const tName = (obj.tool.tool || "object").replace(/_/g, " ");
+      const priceHint = obj.anchors && obj.anchors[0] ? formatPrice(fromRawPrice(obj.anchors[0].price)) : "";
+      const row = document.createElement("div");
+      row.className = `obj-tree-row${obj.id === state.selectedDrawingId ? " is-selected" : ""}`;
+      row.innerHTML = `
+        <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+          <span style="width:8px;height:8px;border-radius:50%;background:${obj.style.stroke_color || "#b4c5ff"};flex-shrink:0;"></span>
+          <div style="min-width:0;">
+            <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              ${isAi ? "✦ " : ""}${escapeHtml(obj.style.label || tName)}
+            </div>
+            <div class="mono" style="font-size:10px;color:var(--text-tertiary);">${escapeHtml(obj.layer_id)} · ${priceHint}</div>
+          </div>
+        </div>
+        <div style="display:inline-flex;align-items:center;gap:2px;">
+          <button class="tv-mini-act" data-ot="vis" title="Show/Hide">${obj.visible === false ? "🚫" : "👁"}</button>
+          <button class="tv-mini-act" data-ot="del" title="Delete">✕</button>
+        </div>
+      `;
+      row.onclick = () => selectDrawing(obj.id);
+      row.querySelector('[data-ot="vis"]').onclick = async (e) => {
+        e.stopPropagation();
+        await commitCommand({ action: "update_object", object: { ...obj, visible: obj.visible === false } });
+      };
+      row.querySelector('[data-ot="del"]').onclick = async (e) => {
+        e.stopPropagation();
+        await commitCommand({ action: "delete_object", id: obj.id });
+        if (state.selectedDrawingId === obj.id) selectDrawing(null);
+      };
+      container.appendChild(row);
+    }
   }
 
   function openChartContextMenu(clientX, clientY, price, barIdx, hitObj) {
@@ -2350,6 +2847,43 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       items.push({ sep: true });
     }
 
+    // 1-Click Paper Trading Orders straight from the chart!
+    const curPrice = state.bars.length ? state.bars[state.bars.length - 1].c : price;
+    const atr = (state.keyStats && state.keyStats.atr14) || curPrice * 0.014;
+    items.push({
+      label: `▲ Paper Buy Limit ${state.ticker} @ ${pFmt} (2.5R Bracket)`,
+      fn: () =>
+        submitPaperOrder({
+          side: "long",
+          order_type: "limit",
+          limit_price: price,
+          stop_loss: Math.max(0.01, price - atr * 1.5),
+          take_profit: price + atr * 3.75,
+        }),
+    });
+    items.push({
+      label: `▼ Paper Sell Limit ${state.ticker} @ ${pFmt} (2.5R Bracket)`,
+      fn: () =>
+        submitPaperOrder({
+          side: "short",
+          order_type: "limit",
+          limit_price: price,
+          stop_loss: price + atr * 1.5,
+          take_profit: Math.max(0.01, price - atr * 3.75),
+        }),
+    });
+    items.push({ sep: true });
+
+    items.push({
+      label: `⚓ Anchor VWAP from Bar #${barIdx}`,
+      fn: async () => {
+        const b = state.bars[barIdx];
+        if (!b) return;
+        const obj = createDraftDrawing("anchored_vwap", { tsNs: b.t_ns, price: b.c });
+        await commitCommand({ action: "draw_object", object: obj });
+        await loadChartData(false);
+      },
+    });
     items.push({
       label: `🔔 Add Alert on ${state.ticker} at ${pFmt}`,
       kbd: "Alt+A",
@@ -2359,8 +2893,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       label: `— Draw Horizontal Line at ${pFmt}`,
       kbd: "Alt+H",
       fn: async () => {
-        const bars = state.bars;
-        const tsNs = bars[barIdx] ? bars[barIdx].t_ns : Date.now() * 1_000_000;
+        const tsNs = state.bars[barIdx] ? state.bars[barIdx].t_ns : Date.now() * 1_000_000;
         const obj = createDraftDrawing("horizontal_line", { tsNs, price });
         obj.style.label = `${state.ticker} Level`;
         await commitCommand({ action: "draw_object", object: obj });
@@ -2369,25 +2902,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     items.push({
       label: `✦ Ask Candel AI about ${pFmt} level`,
       kbd: "Ctrl+J",
-      fn: () => runCopilotPrompt(`Evaluate ${state.ticker} structure and reaction probability around ${pFmt}, and plot key levels`, true),
-    });
-    items.push({
-      label: `▲ Plan Long Position from ${pFmt}`,
-      fn: async () => {
-        const tsNs = state.bars[barIdx] ? state.bars[barIdx].t_ns : Date.now() * 1_000_000;
-        const obj = createDraftDrawing("long_position", { tsNs, price });
-        await commitCommand({ action: "draw_object", object: obj });
-        selectDrawing(obj.id);
-      },
-    });
-    items.push({
-      label: `▼ Plan Short Position from ${pFmt}`,
-      fn: async () => {
-        const tsNs = state.bars[barIdx] ? state.bars[barIdx].t_ns : Date.now() * 1_000_000;
-        const obj = createDraftDrawing("short_position", { tsNs, price });
-        await commitCommand({ action: "draw_object", object: obj });
-        selectDrawing(obj.id);
-      },
+      fn: () => runCopilotPrompt(`Evaluate ${state.ticker} structure and orderflow around ${pFmt}, and plot key levels`, true),
     });
     items.push({ sep: true });
     items.push({
@@ -2426,14 +2941,157 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     }
 
     menu.classList.add("is-open");
-    const mw = 250;
-    const mh = items.length * 30;
+    const mw = 285;
+    const mh = items.length * 29;
     menu.style.left = `${Math.min(window.innerWidth - mw - 10, clientX)}px`;
     menu.style.top = `${Math.min(window.innerHeight - mh - 10, clientY)}px`;
   }
 
   // ==========================================================================
-  // 10. INTERACTIVE TOP-LEFT LEGEND & INDICATORS (fx) MODAL
+  // 10. LIVE PAPER TRADING DESK + AI TRADE COACH
+  // ==========================================================================
+  async function submitPaperOrder(overrides = {}) {
+    const curPrice = state.bars.length ? state.bars[state.bars.length - 1].c : 100;
+    const orderType = overrides.order_type || document.getElementById("paperOrderType").value;
+    const limitVal =
+      overrides.limit_price != null
+        ? Number(overrides.limit_price)
+        : Number(document.getElementById("paperLimitInput").value || curPrice);
+    const riskPct = Number(document.getElementById("paperRiskPctInput").value || 1.0);
+    const slRaw = overrides.stop_loss != null ? overrides.stop_loss : document.getElementById("paperSlInput").value;
+    const tpRaw = overrides.take_profit != null ? overrides.take_profit : document.getElementById("paperTpInput").value;
+
+    try {
+      const res = await apiPost("/api/paper/order", {
+        symbol_key: state.symbol,
+        side: overrides.side || "long",
+        order_type: orderType,
+        current_market_price: curPrice,
+        limit_price: orderType === "limit" ? limitVal : null,
+        quantity: null,
+        risk_pct: riskPct > 0 ? riskPct : 1.0,
+        stop_loss: slRaw !== "" && slRaw != null ? Number(slRaw) : null,
+        take_profit: tpRaw !== "" && tpRaw != null ? Number(tpRaw) : null,
+      });
+      state.paper = { account: res.account, summary: res.summary };
+      renderPaperDesk();
+      requestRender();
+      showToast(res.message, "info");
+    } catch (err) {
+      showToast(`Order rejected: ${err.message}`, "error");
+    }
+  }
+
+  function renderPaperDesk() {
+    const { account, summary } = state.paper;
+    if (!account || !summary) return;
+
+    const openCount = (account.positions || []).length + (account.working_orders || []).length;
+    document.getElementById("paperPosBadge").textContent = openCount > 0 ? `(${openCount})` : "";
+    document.getElementById("paperEqVal").textContent = `$${summary.equity.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+    const uEl = document.getElementById("paperUpnlVal");
+    uEl.textContent = `${summary.unrealized_pnl >= 0 ? "+" : ""}$${summary.unrealized_pnl.toFixed(2)}`;
+    uEl.className = summary.unrealized_pnl >= 0 ? "up-text" : "down-text";
+
+    const rEl = document.getElementById("paperRpnlVal");
+    rEl.textContent = `${summary.realized_pnl >= 0 ? "+" : ""}$${summary.realized_pnl.toFixed(2)}`;
+    rEl.className = summary.realized_pnl >= 0 ? "up-text" : "down-text";
+
+    document.getElementById("paperWrVal").textContent = `${summary.win_rate_pct.toFixed(1)}% (${summary.total_closed})`;
+    document.getElementById("paperAvgRVal").textContent =
+      summary.avg_r_multiple != null ? `${summary.avg_r_multiple >= 0 ? "+" : ""}${summary.avg_r_multiple.toFixed(2)}R` : "—";
+
+    const thead = document.getElementById("paperTableHead");
+    const tbody = document.getElementById("paperTableBody");
+    tbody.innerHTML = "";
+
+    if (state.paperViewTab === "history") {
+      thead.innerHTML = `<tr><th>Symbol</th><th>Side</th><th>Qty</th><th>Entry</th><th>Exit</th><th>R-Mult</th><th>Net PnL</th><th>Reason</th></tr>`;
+      if (!account.closed_trades.length) {
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:16px;color:var(--text-tertiary);">No closed paper trades yet.</td></tr>`;
+        return;
+      }
+      for (const tr of account.closed_trades) {
+        const up = tr.net_pnl >= 0;
+        const row = document.createElement("tr");
+        row.innerHTML = `
+          <td style="font-weight:600;">${escapeHtml(tr.symbol_key)}</td>
+          <td style="color:${tr.side === "long" ? "var(--tv-up-bright)" : "var(--tv-down-bright)"};font-weight:600;">${tr.side.toUpperCase()}</td>
+          <td class="mono">${tr.quantity.toFixed(3)}</td>
+          <td class="mono">${formatPrice(tr.entry_price)}</td>
+          <td class="mono">${formatPrice(tr.exit_price)}</td>
+          <td class="mono">${tr.r_multiple != null ? `${tr.r_multiple >= 0 ? "+" : ""}${tr.r_multiple.toFixed(2)}R` : "—"}</td>
+          <td class="mono ${up ? "up-text" : "down-text"}">${up ? "+" : ""}$${tr.net_pnl.toFixed(2)}</td>
+          <td>${escapeHtml(tr.exit_reason)}</td>
+        `;
+        tbody.appendChild(row);
+      }
+      return;
+    }
+
+    thead.innerHTML = `<tr><th>Symbol</th><th>Type</th><th>Qty</th><th>Entry / Limit</th><th>Stop-Loss</th><th>Take-Profit</th><th>uPnL</th><th></th></tr>`;
+    if (!account.positions.length && !account.working_orders.length) {
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:16px;color:var(--text-tertiary);">No open positions or working orders. Use the Order Ticket or right-click any price on the chart.</td></tr>`;
+      return;
+    }
+
+    for (const pos of account.positions) {
+      const up = pos.unrealized_pnl >= 0;
+      const row = document.createElement("tr");
+      row.innerHTML = `
+        <td style="font-weight:600;">${escapeHtml(pos.symbol_key)}</td>
+        <td style="color:${pos.side === "long" ? "var(--tv-up-bright)" : "var(--tv-down-bright)"};font-weight:600;">${pos.side.toUpperCase()}</td>
+        <td class="mono">${pos.quantity.toFixed(3)}</td>
+        <td class="mono">${formatPrice(pos.entry_price)}</td>
+        <td class="mono">${pos.stop_loss ? formatPrice(pos.stop_loss) : "—"}</td>
+        <td class="mono">${pos.take_profit ? formatPrice(pos.take_profit) : "—"}</td>
+        <td class="mono ${up ? "up-text" : "down-text"}">${up ? "+" : ""}$${pos.unrealized_pnl.toFixed(2)}</td>
+        <td style="text-align:right;"><button class="tb-btn" style="height:22px;color:var(--tv-down-bright);">Close</button></td>
+      `;
+      row.onclick = async () => {
+        if (state.symbol !== pos.symbol_key) {
+          state.symbol = pos.symbol_key;
+          await loadChartData(false, true);
+        }
+      };
+      row.querySelector("button").onclick = async (e) => {
+        e.stopPropagation();
+        const cur = pos.symbol_key === state.symbol && state.bars.length ? state.bars[state.bars.length - 1].c : pos.last_price;
+        const res = await apiPost("/api/paper/close", { id: pos.id, exit_price: cur });
+        state.paper = { account: res.account, summary: res.summary };
+        renderPaperDesk();
+        requestRender();
+        showToast(res.message, "info");
+      };
+      tbody.appendChild(row);
+    }
+
+    for (const ord of account.working_orders) {
+      const row = document.createElement("tr");
+      row.innerHTML = `
+        <td style="font-weight:600;">${escapeHtml(ord.symbol_key)}</td>
+        <td style="color:#38bdf8;font-weight:600;">LIMIT ${ord.side.toUpperCase()}</td>
+        <td class="mono">${ord.quantity.toFixed(3)}</td>
+        <td class="mono">${formatPrice(ord.limit_price)}</td>
+        <td class="mono">${ord.stop_loss ? formatPrice(ord.stop_loss) : "—"}</td>
+        <td class="mono">${ord.take_profit ? formatPrice(ord.take_profit) : "—"}</td>
+        <td class="mono" style="color:var(--text-tertiary);">Working</td>
+        <td style="text-align:right;"><button class="tb-btn" style="height:22px;">Cancel</button></td>
+      `;
+      row.querySelector("button").onclick = async (e) => {
+        e.stopPropagation();
+        const res = await apiPost("/api/paper/cancel", { id: ord.id });
+        state.paper = { account: res.account, summary: res.summary };
+        renderPaperDesk();
+        requestRender();
+      };
+      tbody.appendChild(row);
+    }
+  }
+
+  // ==========================================================================
+  // 11. LEGEND, INDICATORS, WATCHLIST & MULTIMODAL VISION AI
   // ==========================================================================
   function renderLegend() {
     const container = document.getElementById("legendIndicators");
@@ -2459,6 +3117,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         e.stopPropagation();
         ind.visible = !ind.visible;
         renderLegend();
+        scheduleSavePrefs();
         requestRender();
       };
       const cfgBtn = row.querySelector('[data-act="config"]');
@@ -2472,9 +3131,9 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         e.stopPropagation();
         state.indicators = state.indicators.filter((x) => x.id !== ind.id);
         renderLegend();
+        scheduleSavePrefs();
         requestRender();
       };
-
       container.appendChild(row);
     }
   }
@@ -2489,8 +3148,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     const pct = prev !== 0 ? (chg / prev) * 100 : 0;
     const colClass = b.c >= b.o ? "up-text" : "down-text";
 
-    const ohlcEl = document.getElementById("legendOhlc");
-    ohlcEl.innerHTML =
+    document.getElementById("legendOhlc").innerHTML =
       `<span><span class="tv-ohlc-lbl">O</span><span class="${colClass}">${formatPrice(b.o)}</span></span>` +
       `<span><span class="tv-ohlc-lbl">H</span><span class="${colClass}">${formatPrice(b.h)}</span></span>` +
       `<span><span class="tv-ohlc-lbl">L</span><span class="${colClass}">${formatPrice(b.l)}</span></span>` +
@@ -2625,9 +3283,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     openModal("indConfigModal");
   }
 
-  // ==========================================================================
-  // 11. RIGHT SIDEBAR: WATCHLIST, KEY STATS, AI COPILOT & 4-AGENT COUNCIL
-  // ==========================================================================
   function renderWatchlist() {
     const container = document.getElementById("watchlistContainer");
     const q = (document.getElementById("wlFilterInput").value || "").trim().toUpperCase();
@@ -2710,16 +3365,26 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     document.getElementById("ksAdx").textContent = ks.adx14 != null ? ks.adx14.toFixed(1) : "—";
   }
 
+  function captureChartVisionBase64() {
+    if (!state.aiSettings.vision_enabled || !state.aiSettings.provider) return null;
+    try {
+      const dataUrl = canvas.toDataURL("image/png");
+      const comma = dataUrl.indexOf(",");
+      return comma > 0 ? dataUrl.slice(comma + 1) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function addWelcomeCopilotCard() {
-    const feed = document.getElementById("copilotFeed");
-    feed.innerHTML = `
+    document.getElementById("copilotFeed").innerHTML = `
       <div class="ai-card">
         <div class="ai-card-head">
-          <span style="font-weight:600;font-size:12px;">✦ Candel Chart-Native AI</span>
+          <span style="font-weight:600;font-size:12px;">✦ Candel v1.0 Multimodal AI</span>
           <span class="bias-pill neutral">READY</span>
         </div>
         <div class="ai-card-body">
-          Press <b>Ctrl+J</b> anywhere on the chart (or right-click any price level) to plot institutional Order Blocks, Swing Fibonacci Golden Pockets, Trend Channels, or ATR-calibrated Long/Short R:R setups directly onto the shared Rust <code>CommandBus</code>.
+          Press <b>Ctrl+J</b> anywhere on the chart to send live <b>Chart Vision PNG + OHLCV + Drawings</b> to your configured model (or run instant offline Rust structure synthesis) and plot Order Blocks, Swing AVWAPs, Fibonacci Golden Pockets, or R:R setups.
         </div>
       </div>
     `;
@@ -2730,24 +3395,31 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     const clean = prompt.trim();
     const feed = document.getElementById("copilotFeed");
 
-    // Append user prompt bubble
     const uCard = document.createElement("div");
     uCard.className = "ai-card user-msg";
     uCard.innerHTML = `<div class="ai-card-body" style="color:var(--text-primary);">${escapeHtml(clean)}</div>`;
     feed.appendChild(uCard);
     feed.scrollTop = feed.scrollHeight;
 
-    setStatus(`Candel AI analyzing ${state.symbol} (${state.tf})...`);
+    const visionB64 = captureChartVisionBase64();
+    setStatus(`Candel AI analyzing ${state.symbol} (${state.tf})${visionB64 ? " + Live Vision PNG" : ""}...`);
     try {
       const resp = await apiPost("/api/ai/copilot", {
         symbol: state.symbol,
         tf: state.tf,
         prompt: clean,
         apply_to_chart: applyToChart,
+        chart_image_png_base64: visionB64,
       });
 
       state.chartState = resp.chart_state;
-      requestRender();
+      // Reload if an Anchored VWAP or FRVP was plotted so Rust computes its series!
+      if (resp.plan.envelopes.some((e) => e.command && e.command.object && ["anchored_vwap", "fixed_range_volume_profile"].includes(e.command.object.tool.tool))) {
+        await loadChartData(false);
+      } else {
+        renderObjectTree();
+        requestRender();
+      }
 
       const plan = resp.plan;
       const card = document.createElement("div");
@@ -2759,13 +3431,13 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
 
       card.innerHTML = `
         <div class="ai-card-head">
-          <span style="font-weight:600;font-size:11.5px;">✦ ${escapeHtml(plan.agent_id)}</span>
+          <span style="font-weight:600;font-size:11.5px;">✦ ${escapeHtml(plan.agent_id)}${resp.used_vision ? " · Vision" : ""}</span>
           <span class="bias-pill ${plan.bias}">${plan.bias} · ${Math.round((plan.confidence || 0) * 100)}%</span>
         </div>
         <div class="ai-card-body">${escapeHtml(plan.summary)}</div>
         ${levelsHtml ? `<div class="ai-level-chips">${levelsHtml}</div>` : ""}
         <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;color:var(--text-tertiary);">
-          <span>${plan.envelopes.length} chart command(s) plotted</span>
+          <span>${plan.envelopes.length} command(s) plotted</span>
           <button class="tb-btn" style="height:22px;font-size:11px;" data-undo-ai="true">Undo (Ctrl+Z)</button>
         </div>
       `;
@@ -2791,6 +3463,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         tf: state.tf,
         prompt: "Evaluate institutional market structure, orderflow liquidity, volatility regime, and trap risks.",
         apply_to_chart: false,
+        chart_image_png_base64: captureChartVisionBase64(),
       });
       const v = resp.verdict;
       feed.innerHTML = "";
@@ -2809,7 +3482,8 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         <button class="tb-btn is-expressive" id="plotCouncilPlanBtn" style="width:100%;height:28px;">Plot Consensus Drawings (${v.envelopes.length})</button>
       `;
       headCard.querySelector("#plotCouncilPlanBtn").onclick = async () => {
-        state.chartState = await apiPost("/api/commands/batch", v.envelopes);
+        state.chartState = await apiPost(`/api/commands/batch?symbol=${encodeURIComponent(state.symbol)}`, v.envelopes);
+        renderObjectTree();
         requestRender();
         showToast("Plotted 4-Agent Council structure & scenario onto chart", "info");
       };
@@ -2835,22 +3509,22 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   function syncLayerSwitches() {
     const hidden = new Set((state.chartState && state.chartState.hidden_layers) || []);
     document.querySelectorAll(".ma-switch[data-layer]").forEach((btn) => {
-      const layer = btn.dataset.layer;
-      btn.classList.toggle("is-on", !hidden.has(layer));
+      btn.classList.toggle("is-on", !hidden.has(btn.dataset.layer));
     });
   }
 
   function updateAiBadge() {
     const badge = document.getElementById("aiEngineBadge");
     if (state.aiSettings && state.aiSettings.provider) {
-      badge.textContent = `BYOK: ${state.aiSettings.provider.toUpperCase()} · Settings`;
+      const vis = state.aiSettings.vision_enabled ? " + Vision" : "";
+      badge.textContent = `${state.aiSettings.provider.toUpperCase()}${vis} · Settings`;
     } else {
-      badge.textContent = "Rust Quant Engine · Configure BYOK";
+      badge.textContent = "Rust Quant Engine · Configure BYOK / vLLM";
     }
   }
 
   // ==========================================================================
-  // 12. BAR REPLAY, CANDEL SCRIPT BACKTESTER, SCREENER & ALERTS
+  // 12. BAR REPLAY, BACKTESTER, SCREENER & ALERTS
   // ==========================================================================
   async function startReplayAtIndex(idx) {
     try {
@@ -2873,9 +3547,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       const snap = await apiPost("/api/replay/step", { bars });
       state.replaySnapshot = snap;
       await loadChartData(false);
-      if (snap.cursor >= snap.total_bars - 1) {
-        stopReplayTimer();
-      }
+      if (snap.cursor >= snap.total_bars - 1) stopReplayTimer();
     } catch (_) {
       stopReplayTimer();
     }
@@ -2946,7 +3618,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
           <td>${escapeHtml(tr.exit_reason)}</td>
         `;
         trEl.onclick = () => {
-          // TradingView click-trade -> center chart directly on that trade!
           state.rightOffsetBars = -(state.bars.length - 1 - tr.entry_bar) + 18;
           requestRender();
         };
@@ -2957,10 +3628,8 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       setTimeout(renderEquityCurve, 40);
       requestRender();
       showToast(`Backtest complete: ${m.total_trades} trades, ${m.total_return_pct >= 0 ? "+" : ""}${m.total_return_pct.toFixed(2)}%`, "info");
-      setStatus(`Backtest (${state.symbol}): Net $${m.net_profit.toFixed(2)}, Sharpe ${m.sharpe_ratio.toFixed(2)}`);
     } catch (err) {
       showToast(`Script error: ${err.message}`, "error");
-      setStatus(`Script error: ${err.message}`);
     }
   }
 
@@ -3079,16 +3748,151 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   }
 
   // ==========================================================================
-  // 13. UI EVENT BINDINGS, KEYBOARD SHORTCUTS & MODALS
+  // 13. MULTI-CHART SPLIT GRID & UI EVENT BINDINGS
   // ==========================================================================
+  function setLayoutMode(mode, fetchAux = true) {
+    state.layoutMode = mode;
+    const grid = document.getElementById("chartGrid");
+    grid.className = `chart-grid grid-${mode}`;
+    document.getElementById("layoutLabel").textContent = mode.replace("x", "×");
+    document.querySelectorAll("#layoutMenu [data-layout]").forEach((b) => {
+      b.classList.toggle("is-selected", b.dataset.layout === mode);
+    });
+    setTimeout(() => {
+      resizeCanvas();
+      if (fetchAux && mode !== "1x1") loadAuxPanes();
+    }, 30);
+    scheduleSavePrefs();
+  }
+
+  function syncLayoutMenuLabels() {
+    document.getElementById("toggleSyncSymbolBtn").innerHTML =
+      `<span class="menu-item-left">${state.syncSymbol ? "✓ " : ""}Sync Symbol Across Panes</span>`;
+    document.getElementById("toggleSyncCrosshairBtn").innerHTML =
+      `<span class="menu-item-left">${state.syncCrosshair ? "✓ " : ""}Sync Crosshair Timestamp</span>`;
+  }
+
   function bindUiEvents() {
     bindCanvasInteractions();
 
-    // Window controls
     document.getElementById("winMinBtn").onclick = () => postIpc("minimize");
     document.getElementById("winMaxBtn").onclick = () => postIpc("maximize");
     document.getElementById("winCloseBtn").onclick = () => postIpc("close");
     document.getElementById("brandHomeBtn").onclick = () => apiPost("/api/open-url", { url: "https://candel.app" });
+
+    // Multi-Chart Split Grid Menu & Aux Pane Controls
+    document.getElementById("layoutMenuBtn").onclick = (e) => {
+      e.stopPropagation();
+      const r = e.currentTarget.getBoundingClientRect();
+      const menu = document.getElementById("layoutMenu");
+      syncLayoutMenuLabels();
+      menu.style.left = `${Math.max(10, r.right - 220)}px`;
+      menu.style.top = `${r.bottom + 6}px`;
+      menu.classList.toggle("is-open");
+    };
+    document.querySelectorAll("#layoutMenu [data-layout]").forEach((b) => {
+      b.onclick = () => {
+        closeMenus();
+        setLayoutMode(b.dataset.layout, true);
+      };
+    });
+    document.getElementById("toggleSyncSymbolBtn").onclick = () => {
+      state.syncSymbol = !state.syncSymbol;
+      syncLayoutMenuLabels();
+      scheduleSavePrefs();
+      if (state.layoutMode !== "1x1") loadAuxPanes();
+    };
+    document.getElementById("toggleSyncCrosshairBtn").onclick = () => {
+      state.syncCrosshair = !state.syncCrosshair;
+      syncLayoutMenuLabels();
+      scheduleSavePrefs();
+      requestRender();
+    };
+    document.querySelectorAll("[data-aux-tf]").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = Number(btn.dataset.auxTf);
+        const pane = state.auxPanes.find((p) => p.id === id);
+        if (!pane) return;
+        const nextIdx = (AUX_TF_CYCLE.indexOf(pane.tf) + 1) % AUX_TF_CYCLE.length;
+        pane.tf = AUX_TF_CYCLE[nextIdx];
+        scheduleSavePrefs();
+        await loadAuxPanes();
+      };
+    });
+    document.querySelectorAll("[data-aux-promote]").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = Number(btn.dataset.auxPromote);
+        const pane = state.auxPanes.find((p) => p.id === id);
+        if (!pane) return;
+        const oldSym = state.symbol;
+        const oldTf = state.tf;
+        state.symbol = pane.symbol;
+        state.tf = pane.tf;
+        pane.symbol = oldSym;
+        pane.tf = oldTf;
+        await loadChartData(false, true);
+      };
+    });
+
+    // VPVR Toggle
+    document.getElementById("vpvrToggleBtn").onclick = async (e) => {
+      state.vpvrEnabled = !state.vpvrEnabled;
+      e.currentTarget.classList.toggle("is-active", state.vpvrEnabled);
+      await loadChartData(false);
+    };
+
+    // Paper Trading Ticket & Controls
+    document.getElementById("paperOrderType").onchange = (e) => {
+      const isLim = e.target.value === "limit";
+      const limInp = document.getElementById("paperLimitInput");
+      limInp.disabled = !isLim;
+      if (isLim && state.bars.length && !limInp.value) {
+        limInp.value = state.bars[state.bars.length - 1].c.toFixed(2);
+      }
+    };
+    document.getElementById("paperBuyBtn").onclick = () => submitPaperOrder({ side: "long" });
+    document.getElementById("paperSellBtn").onclick = () => submitPaperOrder({ side: "short" });
+    document.getElementById("paperAutoBracketBtn").onclick = () => {
+      if (!state.bars.length) return;
+      const cur = state.bars[state.bars.length - 1].c;
+      const atr = (state.keyStats && state.keyStats.atr14) || cur * 0.014;
+      document.getElementById("paperSlInput").value = Math.max(0.01, cur - atr * 1.5).toFixed(2);
+      document.getElementById("paperTpInput").value = (cur + atr * 3.75).toFixed(2);
+      showToast("Populated 2.5R ATR Stop-Loss & Take-Profit brackets", "info");
+    };
+    document.getElementById("paperCoachBtn").onclick = async () => {
+      setStatus("Candel AI Trade Coach reviewing paper execution journal...");
+      const res = await apiPost("/api/paper/coach");
+      switchSidebarTab("copilot");
+      const feed = document.getElementById("copilotFeed");
+      const card = document.createElement("div");
+      card.className = "ai-card";
+      card.innerHTML = `
+        <div class="ai-card-head">
+          <span style="font-weight:600;font-size:11.5px;">✦ AI Trade Coach · Execution Review</span>
+          <span class="bias-pill neutral">COACH</span>
+        </div>
+        <div class="ai-card-body">${escapeHtml(res.review)}</div>
+      `;
+      feed.appendChild(card);
+      feed.scrollTop = feed.scrollHeight;
+      setStatus("AI Trade Coach review posted in AI sidebar");
+    };
+    document.querySelectorAll("[data-ptab]").forEach((b) => {
+      b.onclick = () => {
+        document.querySelectorAll("[data-ptab]").forEach((x) => x.classList.remove("is-active"));
+        b.classList.add("is-active");
+        state.paperViewTab = b.dataset.ptab;
+        renderPaperDesk();
+      };
+    });
+    document.getElementById("paperResetBtn").onclick = async () => {
+      const res = await apiPost("/api/paper/reset", { initial_balance: 100000 });
+      state.paper = { account: res.account, summary: res.summary };
+      renderPaperDesk();
+      requestRender();
+      showToast(res.message, "info");
+    };
 
     // Symbol Search & Compare
     document.getElementById("symbolSearchBtn").onclick = () => openSymbolModal("switch");
@@ -3104,15 +3908,13 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         openSymbolModal("compare");
       }
     };
-
     document.getElementById("symbolModalInput").oninput = () => renderSymbolModalList();
     document.getElementById("symbolModalInput").onkeydown = (e) => {
       if (e.key === "Enter") document.getElementById("symbolModalGoBtn").click();
     };
     document.getElementById("symbolModalGoBtn").onclick = async () => {
       const val = document.getElementById("symbolModalInput").value.trim();
-      if (!val) return;
-      await applySymbolSelection(val);
+      if (val) await applySymbolSelection(val);
     };
     document.querySelectorAll("#symbolModalTabs .seg-btn").forEach((b) => {
       b.onclick = () => {
@@ -3190,9 +3992,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       }
       state.replaySelectingBar = !state.replaySelectingBar;
       document.getElementById("replayModeBtn").classList.toggle("is-expressive", state.replaySelectingBar);
-      if (state.replaySelectingBar) {
-        showToast("Click any historical bar on the chart to slice & begin Bar Replay", "info");
-      }
+      if (state.replaySelectingBar) showToast("Click any historical bar on the chart to slice & begin Bar Replay", "info");
       requestRender();
     };
     document.getElementById("replayStepBtn").onclick = () => stepReplay(1);
@@ -3207,8 +4007,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     };
     document.getElementById("replaySpeedBtn").onclick = () => {
       state.replaySpeedIdx = (state.replaySpeedIdx + 1) % REPLAY_SPEEDS.length;
-      const mult = REPLAY_SPEEDS[state.replaySpeedIdx];
-      document.getElementById("replaySpeedBtn").textContent = `${mult}x`;
+      document.getElementById("replaySpeedBtn").textContent = `${REPLAY_SPEEDS[state.replaySpeedIdx]}x`;
       if (state.replayTimer) {
         stopReplayTimer();
         document.getElementById("replayPlayBtn").click();
@@ -3267,6 +4066,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     document.getElementById("themeToggleBtn").onclick = () => {
       state.theme = state.theme === "dark" ? "light" : "dark";
       document.documentElement.setAttribute("data-theme", state.theme);
+      scheduleSavePrefs();
       requestRender();
       renderEquityCurve();
     };
@@ -3298,7 +4098,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         await commitCommand({ action: "delete_layer", layer_id: layer });
       }
       selectDrawing(null);
-      showToast("Cleared unlocked drawings", "info");
+      showToast(`Cleared unlocked drawings on ${state.ticker}`, "info");
     };
 
     // Floating Object Property Bar
@@ -3307,17 +4107,16 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         const obj = state.selectedDrawingId && state.chartState.drawings[state.selectedDrawingId];
         if (!obj) return;
         const c = sw.dataset.color;
-        const updated = {
-          ...obj,
-          style: { ...obj.style, stroke_color: c, fill_color: hexWithAlpha(c, 0.15) },
-        };
-        await commitCommand({ action: "update_object", object: updated });
+        await commitCommand({
+          action: "update_object",
+          object: { ...obj, style: { ...obj.style, stroke_color: c, fill_color: hexWithAlpha(c, 0.15) } },
+        });
       };
     });
     document.getElementById("objWidthBtn").onclick = async () => {
       const obj = state.selectedDrawingId && state.chartState.drawings[state.selectedDrawingId];
       if (!obj) return;
-      const nextW = ((Math.round(obj.style.line_width || 1.8) % 4) + 1);
+      const nextW = (Math.round(obj.style.line_width || 1.8) % 4) + 1;
       await commitCommand({ action: "update_object", object: { ...obj, style: { ...obj.style, line_width: nextW } } });
     };
     document.getElementById("objDashBtn").onclick = async () => {
@@ -3354,15 +4153,13 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       selectDrawing(null);
     };
 
-    // Crosshair "+" Quick Action Button
     document.getElementById("crosshairPlusBtn").onclick = (e) => {
       e.stopPropagation();
       if (state.crosshairPrice == null) return;
       const r = e.currentTarget.getBoundingClientRect();
-      openChartContextMenu(r.left - 245, r.top, state.crosshairPrice, Math.max(0, state.hoveredBarIdx), null);
+      openChartContextMenu(r.left - 280, r.top, state.crosshairPrice, Math.max(0, state.hoveredBarIdx), null);
     };
 
-    // Scale Mode Controls (%, log, auto) & Jump Latest
     document.getElementById("scalePctBtn").onclick = (e) => {
       state.scaleMode = state.scaleMode === "percent" ? "linear" : "percent";
       e.currentTarget.classList.toggle("is-active", state.scaleMode === "percent");
@@ -3427,8 +4224,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
           document.getElementById("scriptSourceEditor").value = rep.winner.source;
           showToast(`Evolved Winner: ${rep.winner.name} (OOS ${rep.winner.out_of_sample.total_return_pct.toFixed(2)}%)`, "info");
           await runScriptBacktest();
-        } else {
-          showToast("Need more historical bars to run walk-forward evolution", "warn");
         }
       } catch (err) {
         showToast(err.message, "error");
@@ -3464,9 +4259,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       try {
         const added = await apiPost("/api/watchlist/add", { query: q });
         document.getElementById("wlFilterInput").value = "";
-        if (!state.watchlist.some((w) => w.symbol_key === added.symbol_key)) {
-          state.watchlist.unshift(added);
-        }
+        if (!state.watchlist.some((w) => w.symbol_key === added.symbol_key)) state.watchlist.unshift(added);
         state.symbol = added.symbol_key;
         renderWatchlist();
         await loadChartData(false, true);
@@ -3479,11 +4272,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     document.querySelectorAll(".ma-switch[data-layer]").forEach((sw) => {
       sw.onclick = async () => {
         const isOn = sw.classList.contains("is-on");
-        await commitCommand({
-          action: "set_layer_visibility",
-          layer_id: sw.dataset.layer,
-          visible: !isOn,
-        });
+        await commitCommand({ action: "set_layer_visibility", layer_id: sw.dataset.layer, visible: !isOn });
       };
     });
     document.querySelectorAll("[data-side-prompt]").forEach((c) => {
@@ -3501,24 +4290,62 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     };
     document.getElementById("conveneCouncilBtn").onclick = () => conveneCouncil();
 
-    // AI Settings & Auto-Updater Modals
+    // AI Settings, /v1/models Auto-Discovery & Vision Toggle
     document.getElementById("aiSettingsBtn").onclick = () => openAiSettingsModal();
     document.getElementById("aiEngineBadge").onclick = () => openAiSettingsModal();
+    document.getElementById("aiVisionSwitch").onclick = (e) => e.currentTarget.classList.toggle("is-on");
+    document.getElementById("aiProviderSelect").onchange = (e) => {
+      const baseInp = document.getElementById("aiBaseUrlInput");
+      if (e.target.value === "openai_compat" && !baseInp.value) {
+        baseInp.value = "http://127.0.0.1:8000/v1";
+      } else if (e.target.value === "ollama" && !baseInp.value) {
+        baseInp.value = "http://127.0.0.1:11434";
+      }
+    };
+    document.getElementById("discoverModelsBtn").onclick = async () => {
+      const prov = document.getElementById("aiProviderSelect").value;
+      const stEl = document.getElementById("discoverModelsStatus");
+      stEl.style.display = "block";
+      if (prov === "offline") {
+        stEl.textContent = "Select OpenAI-Compatible, Ollama, or a cloud provider to query /v1/models.";
+        return;
+      }
+      stEl.textContent = "Querying /v1/models endpoint...";
+      try {
+        const res = await apiPost("/api/ai/discover-models", {
+          provider: prov,
+          base_url: document.getElementById("aiBaseUrlInput").value.trim() || null,
+          api_key: document.getElementById("aiKeyInput").value.trim() || null,
+        });
+        const models = res.models || [];
+        const dl = document.getElementById("discoveredModelsList");
+        dl.innerHTML = models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join("");
+        if (models.length > 0 && !document.getElementById("aiModelInput").value) {
+          document.getElementById("aiModelInput").value = models[0];
+        }
+        stEl.textContent = `Discovered ${models.length} model(s): ${models.slice(0, 4).join(", ")}${models.length > 4 ? "..." : ""}`;
+      } catch (err) {
+        stEl.textContent = `Discovery failed: ${err.message}`;
+      }
+    };
     document.getElementById("saveAiSettingsBtn").onclick = async () => {
       const prov = document.getElementById("aiProviderSelect").value;
+      const visionOn = document.getElementById("aiVisionSwitch").classList.contains("is-on");
       const res = await apiPost("/api/ai/settings", {
         provider: prov === "offline" ? null : prov,
         model: document.getElementById("aiModelInput").value.trim(),
         api_key: document.getElementById("aiKeyInput").value.trim(),
         base_url: document.getElementById("aiBaseUrlInput").value.trim(),
+        vision_enabled: visionOn,
       });
       state.aiSettings.provider = res.provider;
       state.aiSettings.model = res.model;
       state.aiSettings.base_url = res.base_url;
+      state.aiSettings.vision_enabled = res.vision_enabled;
       document.getElementById("aiKeyInput").value = "";
       updateAiBadge();
       closeModal("aiSettingsModal");
-      showToast("Saved AI Copilot settings locally", "info");
+      showToast("Saved AI & Vision settings locally", "info");
     };
 
     document.getElementById("updaterBtn").onclick = async () => {
@@ -3526,7 +4353,6 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       await refreshUpdaterModal(true);
     };
 
-    // Close modals / menus on backdrop click
     document.querySelectorAll("[data-close-modal]").forEach((b) => {
       b.onclick = () => closeModal(b.dataset.closeModal);
     });
@@ -3536,12 +4362,17 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       };
     });
     window.addEventListener("click", (e) => {
-      if (!e.target.closest(".glass-menu") && !e.target.closest("#chartTypeBtn") && !e.target.closest("#crosshairPlusBtn")) {
+      if (
+        !e.target.closest(".glass-menu") &&
+        !e.target.closest("#chartTypeBtn") &&
+        !e.target.closest("#layoutMenuBtn") &&
+        !e.target.closest("#crosshairPlusBtn")
+      ) {
         closeMenus();
       }
     });
 
-    // Global TradingView + Cursor AI Keyboard Shortcuts
+    // Global Keyboard Shortcuts
     window.addEventListener("keydown", async (e) => {
       const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement && document.activeElement.tagName);
 
@@ -3605,15 +4436,17 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   }
 
   async function triggerUndo() {
-    state.chartState = await apiPost("/api/undo");
+    state.chartState = await apiPost("/api/undo", { symbol: state.symbol });
     selectDrawing(null);
     syncLayerSwitches();
+    renderObjectTree();
     requestRender();
   }
 
   async function triggerRedo() {
-    state.chartState = await apiPost("/api/redo");
+    state.chartState = await apiPost("/api/redo", { symbol: state.symbol });
     syncLayerSwitches();
+    renderObjectTree();
     requestRender();
   }
 
@@ -3628,9 +4461,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     const bar = document.getElementById("inlineAiBar");
     const open = typeof force === "boolean" ? force : !bar.classList.contains("is-open");
     bar.classList.toggle("is-open", open);
-    if (open) {
-      setTimeout(() => document.getElementById("inlineAiInput").focus(), 30);
-    }
+    if (open) setTimeout(() => document.getElementById("inlineAiInput").focus(), 30);
   }
 
   function switchSidebarTab(tabId) {
@@ -3646,6 +4477,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     document.querySelectorAll(".sidebar-pane").forEach((p) => {
       p.classList.toggle("is-active", p.id === `side-${tabId}`);
     });
+    if (tabId === "objects") renderObjectTree();
   }
 
   function openDockTab(dockId) {
@@ -3731,9 +4563,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       showToast(`Overlaying ${symQuery} against ${state.ticker}`, "info");
     } else {
       const added = await apiPost("/api/watchlist/add", { query: symQuery });
-      if (!state.watchlist.some((w) => w.symbol_key === added.symbol_key)) {
-        state.watchlist.unshift(added);
-      }
+      if (!state.watchlist.some((w) => w.symbol_key === added.symbol_key)) state.watchlist.unshift(added);
       state.symbol = added.symbol_key;
       await loadChartData(false, true);
     }
@@ -3743,6 +4573,8 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     document.getElementById("aiProviderSelect").value = state.aiSettings.provider || "offline";
     document.getElementById("aiModelInput").value = state.aiSettings.model || "";
     document.getElementById("aiBaseUrlInput").value = state.aiSettings.base_url || "";
+    document.getElementById("aiVisionSwitch").classList.toggle("is-on", state.aiSettings.vision_enabled !== false);
+    document.getElementById("discoverModelsStatus").style.display = "none";
     openModal("aiSettingsModal");
   }
 
@@ -3821,9 +4653,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
 
   function formatAxisTime(ms, tfSec) {
     const d = new Date(ms);
-    if (tfSec >= 86400) {
-      return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-    }
+    if (tfSec >= 86400) return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
     return d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
   }
 
@@ -3841,9 +4671,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     const now = Date.now();
     const closeMs = lastOpenMs + tfSec * 1000;
     let remSec = Math.floor((closeMs - now) / 1000);
-    if (remSec < 0) {
-      remSec = tfSec - (Math.floor(now / 1000) % tfSec);
-    }
+    if (remSec < 0) remSec = tfSec - (Math.floor(now / 1000) % tfSec);
     const hrs = Math.floor(remSec / 3600);
     const mins = Math.floor((remSec % 3600) / 60);
     const secs = remSec % 60;
