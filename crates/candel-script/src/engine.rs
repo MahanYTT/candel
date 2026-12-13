@@ -579,7 +579,122 @@ impl<'a> EvalContext<'a> {
                 };
                 Ok(Value::Num(v.unwrap_or(fallback)))
             }
-            "plot" => {
+            "wma" => {
+                if args.len() != 2 {
+                    return Err(ScriptError::Runtime("wma(src, len) expects 2 args".into()));
+                }
+                let len = self
+                    .eval_expr(&args[1], idx)?
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .floor() as usize;
+                if len == 0 || idx + 1 < len {
+                    return Ok(Value::Na);
+                }
+                let mut weighted_sum = 0.0;
+                let mut weight_tot = 0.0;
+                for (w_idx, j) in ((idx + 1 - len)..=idx).enumerate() {
+                    let Some(v) = self.eval_series_at(&args[0], j)? else {
+                        return Ok(Value::Na);
+                    };
+                    let w = (w_idx + 1) as f64;
+                    weighted_sum += v * w;
+                    weight_tot += w;
+                }
+                Ok(Value::Num(weighted_sum / weight_tot.max(1.0)))
+            }
+            "stdev" => {
+                if args.len() != 2 {
+                    return Err(ScriptError::Runtime(
+                        "stdev(src, len) expects 2 args".into(),
+                    ));
+                }
+                let len = self
+                    .eval_expr(&args[1], idx)?
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .floor() as usize;
+                if len == 0 || idx + 1 < len {
+                    return Ok(Value::Na);
+                }
+                let mut vals = Vec::with_capacity(len);
+                for j in (idx + 1 - len)..=idx {
+                    let Some(v) = self.eval_series_at(&args[0], j)? else {
+                        return Ok(Value::Na);
+                    };
+                    vals.push(v);
+                }
+                let mean = vals.iter().sum::<f64>() / (len as f64);
+                let var = vals.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / (len as f64);
+                Ok(Value::Num(var.sqrt()))
+            }
+            "bb_upper" | "bb_lower" => {
+                if args.len() != 3 {
+                    return Err(ScriptError::Runtime(format!(
+                        "{name}(src, len, mult) expects 3 args"
+                    )));
+                }
+                let len = self
+                    .eval_expr(&args[1], idx)?
+                    .as_f64()
+                    .unwrap_or(20.0)
+                    .floor() as usize;
+                let mult = self.eval_expr(&args[2], idx)?.as_f64().unwrap_or(2.0);
+                if len == 0 || idx + 1 < len {
+                    return Ok(Value::Na);
+                }
+                let mut vals = Vec::with_capacity(len);
+                for j in (idx + 1 - len)..=idx {
+                    let Some(v) = self.eval_series_at(&args[0], j)? else {
+                        return Ok(Value::Na);
+                    };
+                    vals.push(v);
+                }
+                let mean = vals.iter().sum::<f64>() / (len as f64);
+                let sd = (vals.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / (len as f64))
+                    .sqrt();
+                let res = if name == "bb_upper" {
+                    mean + mult * sd
+                } else {
+                    mean - mult * sd
+                };
+                Ok(Value::Num(res))
+            }
+            "vwap" => {
+                let day_ns = 86_400_000_000_000_i64;
+                let cur_day = self.candles[idx].timestamp_ns.div_euclid(day_ns);
+                let mut pv = 0.0;
+                let mut vv = 0.0;
+                for j in (0..=idx).rev() {
+                    let c = &self.candles[j];
+                    if c.timestamp_ns.div_euclid(day_ns) != cur_day {
+                        break;
+                    }
+                    let tp = (c.high.to_f64() + c.low.to_f64() + c.close.to_f64()) / 3.0;
+                    let vol = c.volume.to_f64().max(1e-9);
+                    pv += tp * vol;
+                    vv += vol;
+                }
+                Ok(if vv > 0.0 {
+                    Value::Num(pv / vv)
+                } else {
+                    Value::Na
+                })
+            }
+            "iff" => {
+                if args.len() != 3 {
+                    return Err(ScriptError::Runtime(
+                        "iff(cond, then_val, else_val) expects 3 args".into(),
+                    ));
+                }
+                let cond = self.eval_expr(&args[0], idx)?.as_bool();
+                if cond {
+                    self.eval_expr(&args[1], idx)
+                } else {
+                    self.eval_expr(&args[2], idx)
+                }
+            }
+            "plot" | "hline" => {
                 if args.len() < 2 || args.len() > 3 {
                     return Err(ScriptError::Runtime(
                         "plot(expr, label, [color]) expects 2-3 args".into(),
@@ -620,7 +735,7 @@ impl<'a> EvalContext<'a> {
                 self.plots[plot_idx].values[idx] = val;
                 Ok(Value::Na)
             }
-            "signal_long" | "signal_short" | "exit_position" => {
+            "signal_long" | "signal_short" | "exit_position" | "signal_exit" => {
                 if args.is_empty() || args.len() > 2 {
                     return Err(ScriptError::Runtime(format!(
                         "{name}(cond, [reason]) expects 1-2 args"

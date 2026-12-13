@@ -1724,3 +1724,156 @@ pre {
   background: var(--tv-down-bright);
   color: #ffffff;
 }
+
+
+/* ============================================================================
+   PHASE 1 & 2: L2 DOM LADDER, FOOTPRINT/TPO/HEATMAP & WASM/PINE v5 EXTENSIONS
+   ============================================================================ */
+.dom-header-card {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dom-imbalance-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(242, 54, 69, 0.35);
+  overflow: hidden;
+  display: flex;
+}
+.dom-imbalance-bid {
+  height: 100%;
+  background: var(--tv-up-bright);
+  transition: width 180ms ease;
+}
+.dom-tape-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.dom-note-chip {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--fill);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+.dom-ladder-wrap {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 4px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5px;
+}
+.dom-rung {
+  display: grid;
+  grid-template-columns: 1fr 78px 1fr;
+  align-items: center;
+  height: 21px;
+  border-radius: 5px;
+  font-size: 11px;
+  position: relative;
+  user-select: none;
+}
+.dom-rung:hover {
+  background: var(--fill);
+}
+.dom-cell-bid,
+.dom-cell-ask {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  position: relative;
+  cursor: pointer;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.dom-cell-bid {
+  justify-content: flex-end;
+  color: var(--tv-up-bright);
+}
+.dom-cell-ask {
+  justify-content: flex-start;
+  color: var(--tv-down-bright);
+}
+.dom-cell-bid:hover {
+  outline: 1px solid rgba(20, 184, 151, 0.55);
+}
+.dom-cell-ask:hover {
+  outline: 1px solid rgba(242, 54, 69, 0.55);
+}
+.dom-depth-bar {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  pointer-events: none;
+  border-radius: 3px;
+}
+.dom-depth-bar.bid {
+  right: 0;
+  background: rgba(20, 184, 151, 0.20);
+}
+.dom-depth-bar.ask {
+  left: 0;
+  background: rgba(242, 54, 69, 0.20);
+}
+.dom-price-col {
+  text-align: center;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-size: 11px;
+}
+.dom-wall-tag {
+  font-size: 8.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(245, 158, 11, 0.24);
+  color: #fbbf24;
+  margin: 0 4px;
+}
+.wasm-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(34, 211, 238, 0.16);
+  color: #22d3ee;
+  border: 1px solid rgba(34, 211, 238, 0.32);
+}
+
+.topbar-left {
+  gap: 2.5px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.topbar-left::-webkit-scrollbar {
+  display: none;
+}
+.topbar-right {
+  gap: 2.5px;
+  flex-shrink: 0;
+}
+.topbar-drag-spacer {
+  flex: 1 1 24px;
+  min-width: 12px;
+}
+.topbar-island .v-sep {
+  margin: 0 2px;
+}
+.topbar-island .tb-btn {
+  padding: 0 6.5px;
+}
+.topbar-island .tb-btn.icon-only {
+  padding: 0;
+}
+.topbar-island .tf-btn {
+  padding: 0 5.5px;
+}

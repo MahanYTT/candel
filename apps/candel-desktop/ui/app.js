@@ -95,6 +95,21 @@ plot(lo, "Donchian Low 20", "#f23645")
 
 signal_long(close > hi[1], "20-bar high breakout")
 signal_short(close < lo[1], "20-bar low breakdown")`,
+    pine_v5_demo: `//@version=5
+strategy("Pine v5 Institutional Bollinger + RSI", overlay=true)
+len = input.int(20, "BB Length")
+mult = input.float(2.0, "BB StdDev")
+[basis, upper, lower] = ta.bb(close, len, mult)
+r = ta.rsi(close, 14)
+
+plot(basis, title="BB Basis", color=color.amber)
+plot(upper, title="BB Upper", color=color.aqua)
+plot(lower, title="BB Lower", color=color.purple)
+
+if ta.crossover(close, lower) and r < 45
+    strategy.entry("Pine BB Reclaim", strategy.long)
+if ta.crossunder(close, upper) and r > 55
+    strategy.entry("Pine BB Fade", strategy.short)`,
     fast_impulse: `// Fast EMA 5/13 Impulse Scalper
 let f = ema(close, 5)
 let s = ema(close, 13)
@@ -135,6 +150,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     tfSeconds: 900,
     chartType: "candles",
     vpvrEnabled: true,
+    heatmapEnabled: false,
     compareSymbol: null,
     compareData: null,
     sourceLabel: "LOADING...",
@@ -157,6 +173,17 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     vpvrData: null,
     anchoredVwaps: {},
     frvpProfiles: {},
+    footprints: null,
+    tpoProfiles: [],
+    liquidityHeatmap: null,
+    wasmCatalog: [],
+    activeWasmPlugins: [],
+    wasmOutputs: [],
+    drawingAnnotations: {},
+    domSnapshot: null,
+    activeSideTab: "watchlist",
+    samplePineV5: "",
+    multiClickRemaining: 0,
     keyStats: null,
     watchlist: [],
     watchlistFilter: "ALL",
@@ -254,6 +281,9 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         tf: state.tf,
         chartType: state.chartType,
         vpvrEnabled: state.vpvrEnabled,
+        heatmapEnabled: state.heatmapEnabled,
+        activeWasmPlugins: state.activeWasmPlugins,
+        activeSideTab: state.activeSideTab,
         layoutMode: state.layoutMode,
         syncSymbol: state.syncSymbol,
         syncCrosshair: state.syncCrosshair,
@@ -274,6 +304,17 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     if (typeof prefs.vpvrEnabled === "boolean") {
       state.vpvrEnabled = prefs.vpvrEnabled;
       document.getElementById("vpvrToggleBtn").classList.toggle("is-active", state.vpvrEnabled);
+    }
+    if (typeof prefs.heatmapEnabled === "boolean") {
+      state.heatmapEnabled = prefs.heatmapEnabled;
+      const hmBtn = document.getElementById("heatmapToggleBtn");
+      if (hmBtn) hmBtn.classList.toggle("is-active", state.heatmapEnabled);
+    }
+    if (Array.isArray(prefs.activeWasmPlugins)) {
+      state.activeWasmPlugins = prefs.activeWasmPlugins;
+    }
+    if (typeof prefs.activeSideTab === "string" && ["watchlist", "dom", "copilot", "council", "objects"].includes(prefs.activeSideTab)) {
+      setTimeout(() => switchSidebarTab(prefs.activeSideTab), 60);
     }
     if (typeof prefs.syncSymbol === "boolean") state.syncSymbol = prefs.syncSymbol;
     if (typeof prefs.syncCrosshair === "boolean") state.syncCrosshair = prefs.syncCrosshair;
@@ -397,6 +438,8 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       state.chartState = boot.chart_state || { drawings: {}, hidden_layers: [] };
       state.aiSettings = boot.ai_settings || state.aiSettings;
       state.updaterStatus = boot.updater;
+      state.wasmCatalog = boot.wasm_plugins || [];
+      state.samplePineV5 = boot.sample_pine_v5 || PRESET_SCRIPTS.pine_v5_demo;
       if (boot.paper) state.paper = boot.paper;
       if (boot.active_symbol) state.symbol = boot.active_symbol;
 
@@ -448,6 +491,8 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         compare_symbol: state.compareSymbol,
         indicators: reqIndicators,
         include_vpvr: state.vpvrEnabled,
+        include_heatmap: state.heatmapEnabled,
+        wasm_plugins: state.activeWasmPlugins,
         is_primary_pane: true,
         force_refresh: forceRefresh,
       });
@@ -467,6 +512,14 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       state.vpvrData = data.vpvr || null;
       state.anchoredVwaps = data.anchored_vwaps || {};
       state.frvpProfiles = data.frvp_profiles || {};
+      state.footprints = data.footprints || null;
+      state.tpoProfiles = data.tpo_profiles || [];
+      state.liquidityHeatmap = data.liquidity_heatmap || null;
+      state.wasmOutputs = data.wasm_outputs || [];
+      state.drawingAnnotations = data.drawing_annotations || {};
+      if (state.activeSideTab === "dom") {
+        refreshDomLadder();
+      }
       state.keyStats = data.key_stats;
       state.compareData = data.compare || null;
       state.replaySnapshot = data.replay || null;
@@ -553,6 +606,22 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
 
     document.getElementById("paperTicketSymbol").textContent = `Order Ticket · ${state.ticker}`;
     document.getElementById("objTreeHeader").textContent = `Object Tree · ${state.ticker}`;
+    const ctNames = {
+      candles: "Candles",
+      hollow_candles: "Hollow Candles",
+      bars_ohlc: "Bars (OHLC)",
+      heikin_ashi: "Heikin Ashi",
+      line: "Line",
+      step_line: "Step Line",
+      area: "Area",
+      baseline: "Baseline",
+      footprint: "Footprint",
+      tpo: "TPO Profile",
+      renko: "Renko (ATR)",
+    };
+    if (ctNames[state.chartType]) {
+      document.getElementById("chartTypeLabel").textContent = ctNames[state.chartType];
+    }
 
     document.querySelectorAll("#tfStrip .tf-btn").forEach((b) => {
       b.classList.toggle("is-active", b.dataset.tf.toLowerCase() === state.tf.toLowerCase());
@@ -845,6 +914,11 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     ctx.rect(0, layout.mainTop, layout.plotW, layout.mainH);
     ctx.clip();
 
+    // 0. Historical Resting L2 Liquidity Heatmap (Bookmap-style GPU/Canvas thermal layer)
+    if (state.heatmapEnabled && state.liquidityHeatmap) {
+      drawLiquidityHeatmapOverlay(bars, bounds, layout);
+    }
+
     // 1. Right-Aligned Visible Range Volume Profile (VPVR — POC + 70% Value Area)
     if (state.vpvrEnabled && state.vpvrData && state.vpvrData.bins) {
       drawVolumeProfileOverlay(ctx, state.vpvrData, bounds, layout, layout.plotW, Math.min(138, layout.plotW * 0.2), true);
@@ -899,6 +973,9 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
 
     // 5. Main-Pane Technical Indicators
     drawMainIndicators(bars, visStart, visEnd, bounds, layout);
+
+    // 5b. Sandboxed WebAssembly (.wasm) Indicator Overlays
+    drawWasmOverlays(bars, visStart, visEnd, bounds, layout);
 
     // 6. Candel Script Plots & Backtest Signals
     drawScriptOverlays(bars, visStart, visEnd, bounds, layout, colors);
@@ -1379,8 +1456,229 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     }
   }
 
+  function drawLiquidityHeatmapOverlay(bars, bounds, layout) {
+    const hm = state.liquidityHeatmap;
+    if (!hm || !hm.timestamps_ns || !hm.intensities || hm.num_rows < 2) return;
+    const cols = hm.timestamps_ns.length;
+    const rows = hm.num_rows;
+    const binH = (hm.price_max - hm.price_min) / rows;
+    ctx.save();
+    for (let c = 0; c < cols; c++) {
+      const barF = timestampNsToBarFloat(hm.timestamps_ns[c], bars);
+      const xCenter = barIndexToX(barF, bars.length, layout.plotW);
+      const w = Math.max(2, state.barSpacing * 1.04);
+      if (xCenter + w < 0 || xCenter - w > layout.plotW) continue;
+      for (let r = 0; r < rows; r++) {
+        const val = hm.intensities[c * rows + r] || 0;
+        if (val < 0.14) continue;
+        const pLow = hm.price_min + r * binH;
+        const pHigh = pLow + binH;
+        const yTop = priceToY(pHigh, bounds, layout.mainTop, layout.mainH);
+        const yBot = priceToY(pLow, bounds, layout.mainTop, layout.mainH);
+        const h = Math.max(1.2, Math.abs(yBot - yTop));
+        if (val > 0.78) {
+          ctx.fillStyle = `rgba(251, 191, 36, ${(0.18 + (val - 0.78) * 0.95).toFixed(3)})`;
+        } else if (val > 0.52) {
+          ctx.fillStyle = `rgba(6, 182, 212, ${(0.10 + (val - 0.52) * 0.45).toFixed(3)})`;
+        } else {
+          ctx.fillStyle = `rgba(37, 99, 235, ${(0.05 + val * 0.18).toFixed(3)})`;
+        }
+        ctx.fillRect(xCenter - w * 0.5, Math.min(yTop, yBot), w, h);
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawWasmOverlays(bars, visStart, visEnd, bounds, layout) {
+    if (!state.wasmOutputs || !state.wasmOutputs.length) return;
+    for (const wo of state.wasmOutputs) {
+      if (wo.pane === "sub") continue;
+      strokeValueArray(wo.values, bars.length, visStart, visEnd, bounds, layout, wo.color || "#22d3ee", 1.85);
+    }
+  }
+
+  function drawFootprintClusters(bars, visStart, visEnd, bounds, layout, colors) {
+    const fp = state.footprints;
+    if (!fp || !fp.bars || !fp.bars.length) return false;
+    const fpMap = new Map();
+    for (const fb of fp.bars) fpMap.set(fb.timestamp_ns, fb);
+
+    const step = fp.step_size || 0.5;
+    const showText = state.barSpacing >= 34;
+    const cellW = Math.max(6, Math.min(82, state.barSpacing * 0.88));
+
+    ctx.save();
+    for (let i = visStart; i <= visEnd; i++) {
+      const b = bars[i];
+      if (!b) continue;
+      const x = Math.round(barIndexToX(i, bars.length, layout.plotW)) + 0.5;
+      const fb = fpMap.get(b.t_ns);
+      const yO = priceToY(b.o, bounds, layout.mainTop, layout.mainH);
+      const yC = priceToY(b.c, bounds, layout.mainTop, layout.mainH);
+      const yH = priceToY(b.h, bounds, layout.mainTop, layout.mainH);
+      const yL = priceToY(b.l, bounds, layout.mainTop, layout.mainH);
+      const isUp = b.c >= b.o;
+
+      if (!fb || !fb.cells || !fb.cells.length) {
+        ctx.strokeStyle = isUp ? colors.up : colors.down;
+        ctx.beginPath();
+        ctx.moveTo(x, yH);
+        ctx.lineTo(x, yL);
+        ctx.stroke();
+        ctx.fillStyle = isUp ? colors.up : colors.down;
+        ctx.fillRect(x - 2, Math.min(yO, yC), 4, Math.max(1.5, Math.abs(yC - yO)));
+        continue;
+      }
+
+      // Thin open-close spine on left edge of footprint column
+      ctx.fillStyle = isUp ? colors.upBright : colors.downBright;
+      ctx.fillRect(x - cellW * 0.5 - 2.5, Math.min(yO, yC), 2, Math.max(2, Math.abs(yC - yO)));
+
+      let maxCellVol = 1e-6;
+      for (const cell of fb.cells) maxCellVol = Math.max(maxCellVol, cell.bid_vol + cell.ask_vol);
+
+      for (const cell of fb.cells) {
+        const yTop = priceToY(cell.price + step * 0.5, bounds, layout.mainTop, layout.mainH);
+        const yBot = priceToY(cell.price - step * 0.5, bounds, layout.mainTop, layout.mainH);
+        const ch = Math.max(2.2, Math.abs(yBot - yTop) - 0.8);
+        const cy = Math.min(yTop, yBot);
+        const tot = cell.bid_vol + cell.ask_vol;
+        const alpha = (0.14 + 0.36 * (tot / maxCellVol)).toFixed(3);
+
+        ctx.fillStyle = cell.delta >= 0 ? `rgba(20, 184, 151, ${alpha})` : `rgba(242, 54, 69, ${alpha})`;
+        ctx.fillRect(x - cellW * 0.5, cy, cellW, ch);
+
+        if (cell.is_poc) {
+          ctx.strokeStyle = "#f59e0b";
+          ctx.lineWidth = 1.25;
+          ctx.strokeRect(x - cellW * 0.5, cy, cellW, ch);
+        } else if (cell.buy_imbalance || cell.sell_imbalance) {
+          ctx.strokeStyle = cell.buy_imbalance ? "#14b897" : "#f23645";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x - cellW * 0.5, cy, cellW, ch);
+        }
+
+        if (showText && ch >= 9) {
+          ctx.font = '600 8.5px "JetBrains Mono", monospace';
+          ctx.textBaseline = "middle";
+          ctx.textAlign = "right";
+          ctx.fillStyle = cell.sell_imbalance ? "#ff6b81" : colors.textSec;
+          ctx.fillText(formatCompactVolume(cell.bid_vol), x - 2, cy + ch * 0.5);
+          ctx.textAlign = "left";
+          ctx.fillStyle = cell.buy_imbalance ? "#2dd4bf" : colors.textSec;
+          ctx.fillText(formatCompactVolume(cell.ask_vol), x + 2, cy + ch * 0.5);
+        }
+      }
+
+      if (fb.stacked_buy_imbalance || fb.stacked_sell_imbalance) {
+        ctx.fillStyle = fb.stacked_buy_imbalance ? "#2dd4bf" : "#fb7185";
+        ctx.font = '700 10px "Inter", sans-serif';
+        ctx.textAlign = "center";
+        ctx.fillText(fb.stacked_buy_imbalance ? "▲3x" : "▼3x", x, fb.stacked_buy_imbalance ? yL + 11 : yH - 5);
+      }
+
+      if (state.barSpacing >= 26) {
+        const dSign = fb.bar_delta >= 0 ? "+" : "";
+        ctx.font = '600 8.5px "JetBrains Mono", monospace';
+        ctx.textAlign = "center";
+        ctx.fillStyle = fb.bar_delta >= 0 ? "#2dd4bf" : "#fb7185";
+        ctx.fillText(`Δ${dSign}${formatCompactVolume(fb.bar_delta)}`, x, layout.mainBottom - 6);
+      }
+    }
+    ctx.restore();
+    return true;
+  }
+
+  function drawTpoMarketProfiles(bars, bounds, layout, colors) {
+    const profiles = state.tpoProfiles;
+    if (!profiles || !profiles.length) return false;
+    ctx.save();
+    for (const prof of profiles) {
+      const startF = timestampNsToBarFloat(prof.session_start_ns, bars);
+      const endF = timestampNsToBarFloat(prof.session_end_ns, bars);
+      const x1 = Math.max(4, barIndexToX(startF, bars.length, layout.plotW));
+      const x2 = Math.min(layout.plotW - 4, Math.max(x1 + 60, barIndexToX(endF, bars.length, layout.plotW)));
+      const boxW = Math.max(48, x2 - x1);
+
+      // Value Area Shading
+      const yVah = priceToY(prof.vah_price, bounds, layout.mainTop, layout.mainH);
+      const yVal = priceToY(prof.val_price, bounds, layout.mainTop, layout.mainH);
+      ctx.fillStyle = "rgba(180, 197, 255, 0.07)";
+      ctx.fillRect(x1, Math.min(yVah, yVal), boxW, Math.abs(yVal - yVah));
+
+      // Initial Balance (IBH / IBL) left vertical bracket
+      const yIbh = priceToY(prof.ib_high, bounds, layout.mainTop, layout.mainH);
+      const yIbl = priceToY(prof.ib_low, bounds, layout.mainTop, layout.mainH);
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(x1 - 3, yIbh);
+      ctx.lineTo(x1 - 3, yIbl);
+      ctx.stroke();
+
+      let maxCount = 1;
+      for (const r of prof.rows) maxCount = Math.max(maxCount, r.tpo_count);
+
+      for (const r of prof.rows) {
+        if (!r.tpo_count) continue;
+        const yTop = priceToY(r.price_high, bounds, layout.mainTop, layout.mainH);
+        const yBot = priceToY(r.price_low, bounds, layout.mainTop, layout.mainH);
+        const rh = Math.max(3, Math.abs(yBot - yTop) - 0.8);
+        const ry = Math.min(yTop, yBot);
+        const bw = (r.tpo_count / maxCount) * (boxW * 0.82);
+
+        if (r.is_poc) {
+          ctx.fillStyle = "rgba(245, 158, 11, 0.34)";
+        } else if (r.is_single_print) {
+          ctx.fillStyle = "rgba(244, 63, 94, 0.30)";
+        } else if (r.in_value_area) {
+          ctx.fillStyle = "rgba(180, 197, 255, 0.24)";
+        } else {
+          ctx.fillStyle = "rgba(100, 116, 139, 0.18)";
+        }
+        ctx.fillRect(x1, ry, bw, rh);
+
+        if (rh >= 8) {
+          ctx.font = '600 9px "JetBrains Mono", monospace';
+          ctx.fillStyle = r.is_poc ? "#fbbf24" : r.is_single_print ? "#fda4af" : colors.text;
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(r.letters.slice(0, 26), x1 + 4, ry + rh * 0.5);
+        }
+      }
+
+      // POC & Naked POC Ray extension
+      const yPoc = Math.round(priceToY(prof.poc_price, bounds, layout.mainTop, layout.mainH)) + 0.5;
+      ctx.strokeStyle = prof.naked_poc ? "#fbbf24" : "rgba(245, 158, 11, 0.65)";
+      ctx.lineWidth = prof.naked_poc ? 1.8 : 1.2;
+      if (prof.naked_poc) ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x1, yPoc);
+      ctx.lineTo(prof.naked_poc ? layout.plotW : x1 + boxW, yPoc);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (prof.naked_poc) {
+        drawBadgePill(ctx, Math.min(layout.plotW - 140, x1 + boxW + 6), yPoc - 10, `Naked TPO POC ${formatPrice(prof.poc_price)}`, "#f59e0b", "#0b101b");
+      }
+      if (prof.poor_high) {
+        drawBadgePill(ctx, x1 + 4, priceToY(prof.high, bounds, layout.mainTop, layout.mainH) - 18, "Poor High", "#475569", "#ffffff");
+      }
+      if (prof.poor_low) {
+        drawBadgePill(ctx, x1 + 4, priceToY(prof.low, bounds, layout.mainTop, layout.mainH) + 3, "Poor Low", "#475569", "#ffffff");
+      }
+    }
+    ctx.restore();
+    return true;
+  }
+
   function drawPriceSeries(bars, visStart, visEnd, bounds, layout, colors) {
     const ct = state.chartType;
+    if (ct === "footprint" && drawFootprintClusters(bars, visStart, visEnd, bounds, layout, colors)) {
+      return;
+    }
+    if (ct === "tpo" && drawTpoMarketProfiles(bars, bounds, layout, colors)) {
+      return;
+    }
     const bodyW = Math.max(1.5, Math.min(28, state.barSpacing * 0.72));
 
     if (ct === "line" || ct === "step_line" || ct === "area" || ct === "baseline") {
@@ -2125,6 +2423,232 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         drawBadgePill(ctx, x1 + 6, isLong ? ySl - 20 : ySl + 4, `SL ${formatPrice(slP)} (-${slPct}%)`, "#f23645", "#ffffff");
         break;
       }
+      case "andrews_pitchfork":
+      case "schiff_pitchfork":
+      case "modified_schiff_pitchfork": {
+        if (pts.length < 2) break;
+        const p0 = pts[0];
+        const p1 = pts[1];
+        const p2 = pts[2] || { x: p1.x + 28, y: p1.y + 42 };
+        let ox = p0.x;
+        let oy = p0.y;
+        if (t.tool === "schiff_pitchfork") {
+          oy = (p0.y + p1.y) * 0.5;
+        } else if (t.tool === "modified_schiff_pitchfork") {
+          ox = (p0.x + p1.x) * 0.5;
+          oy = (p0.y + p1.y) * 0.5;
+        }
+        const mx = (p1.x + p2.x) * 0.5;
+        const my = (p1.y + p2.y) * 0.5;
+        const dx = mx - ox;
+        const slope = Math.abs(dx) > 0.5 ? (my - oy) / dx : 0;
+        const endX = layout.plotW;
+        const medEndY = oy + slope * (endX - ox);
+        const p1EndY = p1.y + slope * (endX - p1.x);
+        const p2EndY = p2.y + slope * (endX - p2.x);
+
+        ctx.fillStyle = style.fill_color || hexWithAlpha(stroke, 0.10);
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(endX, p1EndY);
+        ctx.lineTo(endX, p2EndY);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.closePath();
+        ctx.fill();
+
+        // Anchor triangle & median/outer tines
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(endX, medEndY);
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(endX, p1EndY);
+        ctx.moveTo(p2.x, p2.y);
+        ctx.lineTo(endX, p2EndY);
+        ctx.stroke();
+
+        // 0.5 inner warning tines
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1;
+        const h1x = (mx + p1.x) * 0.5, h1y = (my + p1.y) * 0.5;
+        const h2x = (mx + p2.x) * 0.5, h2y = (my + p2.y) * 0.5;
+        ctx.beginPath();
+        ctx.moveTo(h1x, h1y);
+        ctx.lineTo(endX, h1y + slope * (endX - h1x));
+        ctx.moveTo(h2x, h2y);
+        ctx.lineTo(endX, h2y + slope * (endX - h2x));
+        ctx.stroke();
+        break;
+      }
+      case "trend_based_fib_extension": {
+        if (pts.length < 2) break;
+        const p0 = pts[0], p1 = pts[1], p2 = pts[2] || pts[1];
+        const impulse = p1.price - p0.price;
+        const ratios = (t.levels && t.levels.length) ? t.levels : [0, 0.382, 0.618, 1.0, 1.272, 1.618, 2.0, 2.618];
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const xLeft = p2.x;
+        const xRight = layout.plotW;
+        ctx.font = '500 10px "JetBrains Mono", monospace';
+        for (const r of ratios) {
+          const lvP = p2.price + impulse * r;
+          const ly = Math.round(priceToY(lvP, bounds, layout.mainTop, layout.mainH)) + 0.5;
+          const isKey = Math.abs(r - 1.0) < 0.01 || Math.abs(r - 1.618) < 0.01;
+          ctx.strokeStyle = isKey ? "#22d3ee" : hexWithAlpha(stroke, 0.68);
+          ctx.lineWidth = isKey ? 1.5 : 1;
+          ctx.beginPath();
+          ctx.moveTo(xLeft, ly);
+          ctx.lineTo(xRight, ly);
+          ctx.stroke();
+          ctx.fillStyle = isKey ? "#22d3ee" : colors.textSec;
+          ctx.fillText(`Ext ${r.toFixed(3)} (${formatPrice(lvP)})`, xLeft + 6, ly - 4);
+        }
+        break;
+      }
+      case "fib_time_zone": {
+        if (pts.length < 2) break;
+        const baseX = pts[0].x;
+        const unitW = Math.max(8, Math.abs(pts[1].x - pts[0].x));
+        const fibNums = [0, 1, 2, 3, 5, 8, 13, 21, 34];
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        for (const fn of fibNums) {
+          const vx = Math.round(baseX + fn * unitW) + 0.5;
+          if (vx > layout.plotW) break;
+          ctx.strokeStyle = hexWithAlpha(stroke, 0.65);
+          ctx.beginPath();
+          ctx.moveTo(vx, 0);
+          ctx.lineTo(vx, layout.mainBottom);
+          ctx.stroke();
+          ctx.fillStyle = stroke;
+          ctx.fillText(`TZ ${fn}`, vx + 4, layout.mainBottom - 10);
+        }
+        break;
+      }
+      case "fib_speed_resistance_fan":
+      case "gann_fan": {
+        if (pts.length < 2) break;
+        const p0 = pts[0], p1 = pts[1];
+        const dx = p1.x - p0.x;
+        const dy = p1.y - p0.y;
+        if (Math.abs(dx) < 1) break;
+        const mults = t.tool === "gann_fan"
+          ? [{ m: 0.25, lbl: "4×1" }, { m: 0.5, lbl: "2×1" }, { m: 1.0, lbl: "1×1" }, { m: 2.0, lbl: "1×2" }, { m: 4.0, lbl: "1×4" }]
+          : [{ m: 0.382, lbl: "0.382" }, { m: 0.5, lbl: "0.5" }, { m: 0.618, lbl: "0.618" }, { m: 1.0, lbl: "1.0" }];
+        const targetX = dx >= 0 ? layout.plotW : 0;
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        for (const item of mults) {
+          const slope = (dy * item.m) / dx;
+          const ty = p0.y + slope * (targetX - p0.x);
+          ctx.strokeStyle = item.m === 1.0 ? "#f59e0b" : hexWithAlpha(stroke, 0.72);
+          ctx.lineWidth = item.m === 1.0 ? 1.6 : 1.1;
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(targetX, ty);
+          ctx.stroke();
+          const midX = p0.x + (targetX - p0.x) * 0.45;
+          const midY = p0.y + slope * (midX - p0.x);
+          ctx.fillStyle = item.m === 1.0 ? "#fbbf24" : stroke;
+          ctx.fillText(item.lbl, midX, midY - 4);
+        }
+        break;
+      }
+      case "gann_box": {
+        if (pts.length < 2) break;
+        const rx = Math.min(pts[0].x, pts[1].x);
+        const ry = Math.min(pts[0].y, pts[1].y);
+        const rw = Math.max(12, Math.abs(pts[1].x - pts[0].x));
+        const rh = Math.max(12, Math.abs(pts[1].y - pts[0].y));
+        ctx.fillStyle = style.fill_color || hexWithAlpha(stroke, 0.08);
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeRect(rx, ry, rw, rh);
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        for (const f of [0.25, 0.382, 0.5, 0.618, 0.75]) {
+          ctx.moveTo(rx, ry + rh * f);
+          ctx.lineTo(rx + rw, ry + rh * f);
+          ctx.moveTo(rx + rw * f, ry);
+          ctx.lineTo(rx + rw * f, ry + rh);
+        }
+        ctx.moveTo(rx, ry + rh);
+        ctx.lineTo(rx + rw, ry);
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx + rw, ry + rh);
+        ctx.stroke();
+        break;
+      }
+      case "harmonic_xabcd": {
+        if (pts.length < 2) break;
+        // Shaded X-A-B and B-C-D wings
+        ctx.fillStyle = style.fill_color || hexWithAlpha("#a78bfa", 0.18);
+        if (pts.length >= 3) {
+          ctx.beginPath();
+          ctx.moveTo(pts[0].x, pts[0].y);
+          ctx.lineTo(pts[1].x, pts[1].y);
+          ctx.lineTo(pts[2].x, pts[2].y);
+          ctx.closePath();
+          ctx.fill();
+        }
+        if (pts.length >= 5) {
+          ctx.beginPath();
+          ctx.moveTo(pts[2].x, pts[2].y);
+          ctx.lineTo(pts[3].x, pts[3].y);
+          ctx.lineTo(pts[4].x, pts[4].y);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.beginPath();
+        pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+        ctx.stroke();
+
+        // Dashed ratio diagonals X-B, A-C, B-D, X-D
+        ctx.setLineDash([3, 3]);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        if (pts[2]) { ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[2].x, pts[2].y); }
+        if (pts[3]) { ctx.moveTo(pts[1].x, pts[1].y); ctx.lineTo(pts[3].x, pts[3].y); }
+        if (pts[4]) {
+          ctx.moveTo(pts[2].x, pts[2].y); ctx.lineTo(pts[4].x, pts[4].y);
+          ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[4].x, pts[4].y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const letters = ["X", "A", "B", "C", "D"];
+        pts.forEach((p, i) => {
+          drawBadgePill(ctx, p.x - 10, p.y - 22, letters[i] || `${i}`, "#1e1b4b", "#e0e7ff");
+        });
+        const annot = state.drawingAnnotations[obj.id] || style.label || "XABCD Harmonic";
+        const lastPt = pts[pts.length - 1];
+        drawBadgePill(ctx, lastPt.x + 8, lastPt.y - 10, `${badgePrefix}${annot}`, stroke, "#0b101b");
+        break;
+      }
+      case "elliott_impulse":
+      case "elliott_correction": {
+        if (pts.length < 2) break;
+        ctx.beginPath();
+        pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+        ctx.stroke();
+        const waveLabels = t.tool === "elliott_correction"
+          ? ["(0)", "(A)", "(B)", "(C)"]
+          : ["(0)", "(1)", "(2)", "(3)", "(4)", "(5)"];
+        pts.forEach((p, i) => {
+          drawBadgePill(ctx, p.x - 12, p.y - 22, waveLabels[i] || `(${i})`, "#083344", "#67e8f9");
+        });
+        const annot = state.drawingAnnotations[obj.id] || style.label;
+        if (annot) {
+          const lp = pts[pts.length - 1];
+          drawBadgePill(ctx, lp.x + 10, lp.y - 10, `${badgePrefix}${annot}`, stroke, "#0b101b");
+        }
+        break;
+      }
       case "callout":
       case "text": {
         const txt = t.content || style.label || "Note";
@@ -2336,6 +2860,76 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         stroke = "#f23645";
         break;
       }
+      case "andrews_pitchfork":
+      case "schiff_pitchfork":
+      case "modified_schiff_pitchfork":
+        tool = { tool: toolName };
+        anchors = [
+          baseAnchor,
+          { timestamp_ns: anchor.tsNs + stepNs * 10, price: toRawPrice(anchor.price + atrGuess * 1.8) },
+          { timestamp_ns: anchor.tsNs + stepNs * 18, price: toRawPrice(anchor.price - atrGuess * 0.9) },
+        ];
+        stroke = "#38bdf8";
+        break;
+      case "fib_extension":
+        tool = { tool: "trend_based_fib_extension", levels: [0, 0.382, 0.618, 1.0, 1.272, 1.618, 2.0, 2.618] };
+        anchors = [
+          baseAnchor,
+          { timestamp_ns: anchor.tsNs + stepNs * 10, price: toRawPrice(anchor.price + atrGuess * 2.2) },
+          { timestamp_ns: anchor.tsNs + stepNs * 16, price: toRawPrice(anchor.price + atrGuess * 0.9) },
+        ];
+        stroke = "#22d3ee";
+        break;
+      case "fib_time_zone":
+        tool = { tool: "fib_time_zone" };
+        anchors = [baseAnchor, { timestamp_ns: anchor.tsNs + stepNs * 5, price: toRawPrice(anchor.price) }];
+        stroke = "#a78bfa";
+        break;
+      case "fib_fan":
+        tool = { tool: "fib_speed_resistance_fan" };
+        stroke = "#38bdf8";
+        break;
+      case "gann_box":
+        tool = { tool: "gann_box" };
+        stroke = "#f59e0b";
+        break;
+      case "gann_fan":
+        tool = { tool: "gann_fan" };
+        stroke = "#f59e0b";
+        break;
+      case "harmonic_xabcd":
+        tool = { tool: "harmonic_xabcd" };
+        anchors = [
+          baseAnchor,
+          { timestamp_ns: anchor.tsNs + stepNs * 8, price: toRawPrice(anchor.price + atrGuess * 2.5) },
+          { timestamp_ns: anchor.tsNs + stepNs * 15, price: toRawPrice(anchor.price + atrGuess * 0.955) },
+          { timestamp_ns: anchor.tsNs + stepNs * 22, price: toRawPrice(anchor.price + atrGuess * 2.1) },
+          { timestamp_ns: anchor.tsNs + stepNs * 30, price: toRawPrice(anchor.price + atrGuess * 0.535) },
+        ];
+        stroke = "#a78bfa";
+        break;
+      case "elliott_impulse":
+        tool = { tool: "elliott_impulse" };
+        anchors = [
+          baseAnchor,
+          { timestamp_ns: anchor.tsNs + stepNs * 6, price: toRawPrice(anchor.price + atrGuess * 1.4) },
+          { timestamp_ns: anchor.tsNs + stepNs * 11, price: toRawPrice(anchor.price + atrGuess * 0.6) },
+          { timestamp_ns: anchor.tsNs + stepNs * 20, price: toRawPrice(anchor.price + atrGuess * 3.1) },
+          { timestamp_ns: anchor.tsNs + stepNs * 26, price: toRawPrice(anchor.price + atrGuess * 2.0) },
+          { timestamp_ns: anchor.tsNs + stepNs * 34, price: toRawPrice(anchor.price + atrGuess * 4.0) },
+        ];
+        stroke = "#22d3ee";
+        break;
+      case "elliott_correction":
+        tool = { tool: "elliott_correction" };
+        anchors = [
+          baseAnchor,
+          { timestamp_ns: anchor.tsNs + stepNs * 8, price: toRawPrice(anchor.price - atrGuess * 1.8) },
+          { timestamp_ns: anchor.tsNs + stepNs * 15, price: toRawPrice(anchor.price - atrGuess * 0.7) },
+          { timestamp_ns: anchor.tsNs + stepNs * 24, price: toRawPrice(anchor.price - atrGuess * 2.6) },
+        ];
+        stroke = "#fb7185";
+        break;
       case "callout": {
         const text = window.prompt("Annotation text:", "Key liquidity zone") || "Note";
         tool = { tool: "callout", content: text };
@@ -2481,10 +3075,17 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
           "callout",
           "long_position",
           "short_position",
+          "andrews_pitchfork",
+          "schiff_pitchfork",
+          "modified_schiff_pitchfork",
+          "fib_extension",
+          "harmonic_xabcd",
+          "elliott_impulse",
+          "elliott_correction",
         ];
         if (singleClickTools.includes(state.activeTool)) {
           await commitCommand({ action: "draw_object", object: draft });
-          if (state.activeTool === "anchored_vwap") {
+          if (["anchored_vwap", "harmonic_xabcd", "elliott_impulse"].includes(state.activeTool)) {
             await loadChartData(false);
           }
           selectDrawing(draft.id);
@@ -2697,7 +3298,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         const updated = state.chartState.drawings[state.selectedDrawingId];
         if (updated) {
           await commitCommand({ action: "update_object", object: updated });
-          if (updated.tool.tool === "anchored_vwap" || updated.tool.tool === "fixed_range_volume_profile") {
+          if (["anchored_vwap", "fixed_range_volume_profile", "harmonic_xabcd", "elliott_impulse"].includes(updated.tool.tool)) {
             await loadChartData(false);
           }
         }
@@ -2775,6 +3376,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   }
 
   function renderObjectTree() {
+    syncAlertDrawingOptions();
     const container = document.getElementById("objectTreeList");
     if (!container) return;
     const all = Object.values((state.chartState && state.chartState.drawings) || {});
@@ -3578,7 +4180,13 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   }
 
   async function runScriptBacktest() {
-    const source = document.getElementById("scriptSourceEditor").value;
+    let source = document.getElementById("scriptSourceEditor").value;
+    if (source.includes("//@version=") || source.includes("strategy(") || source.includes("indicator(") || source.includes("ta.")) {
+      const tr = await apiPost("/api/script/transpile-pine", { source });
+      source = tr.candel_source;
+      document.getElementById("scriptSourceEditor").value = source;
+      showToast(`Transpiled Pine v5 "${tr.title}" into Candel Script`, "info");
+    }
     try {
       setStatus("Compiling Candel Script & running 500-path Monte Carlo backtest...");
       const resp = await apiPost("/api/script/backtest", {
@@ -3719,22 +4327,51 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     requestRender();
   }
 
+  function syncAlertDrawingOptions() {
+    const sel = document.getElementById("alertDrawingSelect");
+    if (!sel) return;
+    const cur = sel.value;
+    const drawings = Object.values((state.chartState && state.chartState.drawings) || {}).filter((d) =>
+      ["trend_line", "ray", "extended_line", "horizontal_line", "horizontal_ray", "andrews_pitchfork", "schiff_pitchfork", "modified_schiff_pitchfork"].includes(
+        d.tool && d.tool.tool
+      )
+    );
+    sel.innerHTML =
+      `<option value="">Target: Static Price</option>` +
+      drawings
+        .map(
+          (d) =>
+            `<option value="${escapeHtml(d.id)}">Drawing: ${escapeHtml((d.style && d.style.label) || d.tool.tool.replace(/_/g, " "))} (#${escapeHtml(String(d.id).slice(0, 4))})</option>`
+        )
+        .join("");
+    if (drawings.some((d) => d.id === cur)) sel.value = cur;
+  }
+
   function renderAlertsTable() {
     document.getElementById("alertsCountBadge").textContent = `(${state.alerts.length})`;
+    syncAlertDrawingOptions();
     const tbody = document.getElementById("alertsTableBody");
     tbody.innerHTML = "";
     if (!state.alerts.length) {
-      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-tertiary);padding:16px;">No active price alerts. Click "+" next to the crosshair Y-axis or press Alt+A.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-tertiary);padding:16px;">No active alerts. Supports static prices, Trendline/Pitchfork intersections, RSI/Volume expressions &amp; Discord/Bot webhooks.</td></tr>`;
       return;
     }
+    const filterMap = {
+      rsi_lt_35: "AND RSI(14) < 35",
+      rsi_gt_68: "AND RSI(14) > 68",
+      vol_spike_1_5x: "AND Vol ≥ 1.5× Avg",
+    };
     for (const al of state.alerts) {
       const tr = document.createElement("tr");
+      const exprExtra = al.indicator_filter && filterMap[al.indicator_filter] ? ` · <span style="color:var(--accent-pill);">${escapeHtml(filterMap[al.indicator_filter])}</span>` : "";
+      const targetTxt = al.drawing_id ? `Line #${String(al.drawing_id).slice(0, 5)} (${formatPrice(al.target_price)})` : formatPrice(al.target_price);
+      const deliveryTxt = [al.webhook_url ? "Webhook ✓" : null, al.note || null].filter(Boolean).join(" · ") || "Desktop Toast";
       tr.innerHTML = `
         <td style="font-weight:600;">${escapeHtml(al.symbol_key)}</td>
-        <td>Crossing ${al.condition}</td>
-        <td class="mono">${formatPrice(al.target_price)}</td>
+        <td>Cross ${escapeHtml(al.condition)}${exprExtra}</td>
+        <td class="mono">${escapeHtml(targetTxt)}</td>
         <td><span class="bias-pill ${al.triggered ? "bullish" : "neutral"}">${al.triggered ? "TRIGGERED" : "ACTIVE"}</span></td>
-        <td>${escapeHtml(al.note || "—")}</td>
+        <td>${escapeHtml(deliveryTxt)}</td>
         <td style="text-align:right;"><button class="tb-btn" style="height:22px;color:var(--tv-down-bright);">Delete</button></td>
       `;
       tr.querySelector("button").onclick = async (e) => {
@@ -3744,6 +4381,103 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         requestRender();
       };
       tbody.appendChild(tr);
+    }
+  }
+
+  async function refreshDomLadder() {
+    try {
+      const snap = await apiPost("/api/orderflow/dom", {
+        symbol: state.symbol,
+        tf: state.tf,
+        levels: 14,
+      });
+      state.domSnapshot = snap;
+      renderDomLadder();
+    } catch (err) {
+      showToast(`DOM error: ${err.message}`, "error");
+    }
+  }
+
+  function renderDomLadder() {
+    const snap = state.domSnapshot;
+    const list = document.getElementById("domLadderList");
+    if (!list || !snap) return;
+    document.getElementById("domHeaderTitle").textContent = `L2 DOM · ${state.ticker}`;
+    const badge = document.getElementById("domSourceBadge");
+    badge.textContent = snap.source;
+    badge.className = `symbol-badge ${snap.is_live_l2 ? "crypto" : "stock"}`;
+
+    const sig = snap.signals || {};
+    const bidShare = Math.round(((sig.imbalance_ratio || 0) + 1) * 50);
+    const askShare = 100 - bidShare;
+    document.getElementById("domBidPctLbl").textContent = `Bid ${bidShare}%`;
+    document.getElementById("domAskPctLbl").textContent = `Ask ${askShare}%`;
+    document.getElementById("domImbalanceBar").style.width = `${bidShare}%`;
+    document.getElementById("domSpreadLbl").textContent = `Sprd ${(sig.spread_bps || 0).toFixed(1)} bps`;
+    document.getElementById("domMicroPriceLbl").textContent = `Micro ${formatPrice(sig.micro_price || sig.mid_price || 0)}`;
+
+    const notesEl = document.getElementById("domTapeNotes");
+    notesEl.innerHTML = (sig.tape_notes || [])
+      .map((n) => `<span class="dom-note-chip">${escapeHtml(n)}</span>`)
+      .join("");
+
+    list.innerHTML = "";
+    for (const rung of snap.rungs || []) {
+      const row = document.createElement("div");
+      row.className = "dom-rung";
+      const pct = Math.round((rung.intensity || 0) * 100);
+      const wallBadge = rung.is_wall ? `<span class="dom-wall-tag">WALL</span>` : "";
+      row.innerHTML = `
+        <div class="dom-cell-bid" title="Click to place resting Buy Limit @ ${formatPrice(rung.price)}">
+          ${rung.bid_size > 0 ? `<div class="dom-depth-bar bid" style="width:${pct}%;"></div>` : ""}
+          <span style="position:relative;z-index:1;">${rung.bid_size > 0 ? `${wallBadge}${formatCompactVolume(rung.bid_size)}` : ""}</span>
+        </div>
+        <div class="dom-price-col">${formatPrice(rung.price)}</div>
+        <div class="dom-cell-ask" title="Click to place resting Sell Limit @ ${formatPrice(rung.price)}">
+          ${rung.ask_size > 0 ? `<div class="dom-depth-bar ask" style="width:${pct}%;"></div>` : ""}
+          <span style="position:relative;z-index:1;">${rung.ask_size > 0 ? `${formatCompactVolume(rung.ask_size)}${wallBadge}` : ""}</span>
+        </div>
+      `;
+      row.querySelector(".dom-cell-bid").onclick = () => {
+        submitPaperOrder({ side: "long", order_type: "limit", limit_price: rung.price });
+      };
+      row.querySelector(".dom-cell-ask").onclick = () => {
+        submitPaperOrder({ side: "short", order_type: "limit", limit_price: rung.price });
+      };
+      list.appendChild(row);
+    }
+  }
+
+  async function refreshWasmModal() {
+    state.wasmCatalog = await apiGet("/api/wasm/plugins");
+    const list = document.getElementById("wasmPluginList");
+    if (!list) return;
+    list.innerHTML = "";
+    for (const pl of state.wasmCatalog) {
+      const active = state.activeWasmPlugins.includes(pl.id);
+      const item = document.createElement("div");
+      item.className = "catalog-item";
+      item.innerHTML = `
+        <div>
+          <div style="display:flex;align-items:center;gap:7px;">
+            <span style="font-weight:600;font-size:12.5px;">${escapeHtml(pl.display_name)}</span>
+            <span class="wasm-badge">\0asm · ${pl.size_bytes} B</span>
+          </div>
+          <div style="font-size:11px;color:var(--text-tertiary);" class="mono">${escapeHtml(pl.file_name)} · exports: ${escapeHtml((pl.exports || []).join(", "))}</div>
+        </div>
+        <button class="tb-btn ${active ? "is-expressive" : ""}" style="height:26px;">${active ? "Active on Chart" : "Enable"}</button>
+      `;
+      item.querySelector("button").onclick = async () => {
+        if (active) {
+          state.activeWasmPlugins = state.activeWasmPlugins.filter((x) => x !== pl.id);
+        } else {
+          state.activeWasmPlugins.push(pl.id);
+        }
+        scheduleSavePrefs();
+        await loadChartData(false);
+        await refreshWasmModal();
+      };
+      list.appendChild(item);
     }
   }
 
@@ -3840,6 +4574,34 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       e.currentTarget.classList.toggle("is-active", state.vpvrEnabled);
       await loadChartData(false);
     };
+
+    // Resting L2 Liquidity Heatmap Toggle
+    document.getElementById("heatmapToggleBtn").onclick = async (e) => {
+      state.heatmapEnabled = !state.heatmapEnabled;
+      e.currentTarget.classList.toggle("is-active", state.heatmapEnabled);
+      scheduleSavePrefs();
+      await loadChartData(false);
+    };
+
+    // DOM Manual Sync
+    document.getElementById("domRefreshBtn").onclick = () => refreshDomLadder();
+
+    // Advanced Phase 2 Geometry Flyout
+    document.getElementById("advToolsBtn").onclick = (e) => {
+      e.stopPropagation();
+      const r = e.currentTarget.getBoundingClientRect();
+      const menu = document.getElementById("advToolsMenu");
+      menu.style.left = `${r.right + 8}px`;
+      menu.style.top = `${Math.max(12, r.top - 20)}px`;
+      menu.classList.toggle("is-open");
+    };
+    document.querySelectorAll("#advToolsMenu [data-adv-tool]").forEach((item) => {
+      item.onclick = () => {
+        closeMenus();
+        setActiveTool(item.dataset.advTool);
+        showToast(`Tool active: ${item.textContent.trim()} — click chart to place`, "info");
+      };
+    });
 
     // Paper Trading Ticket & Controls
     document.getElementById("paperOrderType").onchange = (e) => {
@@ -3968,17 +4730,21 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       openDockTab("alerts");
     };
     document.getElementById("createAlertSubmitBtn").onclick = async () => {
-      const price = Number(document.getElementById("alertPriceInput").value);
-      if (!Number.isFinite(price) || price <= 0) return;
+      const drawingId = document.getElementById("alertDrawingSelect").value || null;
+      const priceVal = Number(document.getElementById("alertPriceInput").value || (state.bars.length ? state.bars[state.bars.length - 1].c : 0));
+      if (!drawingId && (!Number.isFinite(priceVal) || priceVal <= 0)) return;
       state.alerts = await apiPost("/api/alerts", {
         symbol_key: state.symbol,
         condition: document.getElementById("alertCondSelect").value,
-        target_price: price,
+        target_price: Number.isFinite(priceVal) ? priceVal : 0,
+        drawing_id: drawingId,
+        indicator_filter: document.getElementById("alertFilterSelect").value,
+        webhook_url: document.getElementById("alertWebhookInput").value.trim() || null,
         note: document.getElementById("alertNoteInput").value.trim(),
       });
       renderAlertsTable();
       requestRender();
-      showToast(`Created alert on ${state.symbol} at ${formatPrice(price)}`, "info");
+      showToast(`Created expression alert on ${state.symbol}`, "info");
     };
 
     // Bar Replay controls
@@ -4211,6 +4977,48 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       if (src) document.getElementById("scriptSourceEditor").value = src;
     };
     document.getElementById("runBacktestBtn").onclick = () => runScriptBacktest();
+    document.getElementById("transpilePineBtn").onclick = async () => {
+      const ed = document.getElementById("scriptSourceEditor");
+      if (!ed.value.includes("ta.") && !ed.value.includes("//@version")) {
+        ed.value = state.samplePineV5 || PRESET_SCRIPTS.pine_v5_demo;
+      }
+      try {
+        const res = await apiPost("/api/script/transpile-pine", { source: ed.value });
+        ed.value = res.candel_source;
+        showToast(`Transpiled "${res.title}" from Pine Script v5`, "info");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+    document.getElementById("wasmPluginsModalBtn").onclick = async () => {
+      await refreshWasmModal();
+      openModal("wasmModal");
+    };
+    document.getElementById("wasmReloadBtn").onclick = async () => {
+      await refreshWasmModal();
+      showToast("Hot-reloaded .wasm sandbox folder", "info");
+    };
+    document.getElementById("wasmUploadInput").onchange = async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const buf = await file.arrayBuffer();
+      let binary = "";
+      const bytes = new Uint8Array(buf);
+      for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+      try {
+        const info = await apiPost("/api/wasm/install", {
+          file_name: file.name,
+          wasm_base64: btoa(binary),
+        });
+        if (!state.activeWasmPlugins.includes(info.id)) state.activeWasmPlugins.push(info.id);
+        await loadChartData(false);
+        await refreshWasmModal();
+        showToast(`Installed & activated ${info.file_name}`, "info");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+      e.target.value = "";
+    };
     document.getElementById("clearScriptPlotsBtn").onclick = () => {
       state.scriptPlots = [];
       state.scriptSignals = [];
@@ -4366,6 +5174,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         !e.target.closest(".glass-menu") &&
         !e.target.closest("#chartTypeBtn") &&
         !e.target.closest("#layoutMenuBtn") &&
+        !e.target.closest("#advToolsBtn") &&
         !e.target.closest("#crosshairPlusBtn")
       ) {
         closeMenus();
@@ -4477,7 +5286,10 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     document.querySelectorAll(".sidebar-pane").forEach((p) => {
       p.classList.toggle("is-active", p.id === `side-${tabId}`);
     });
+    state.activeSideTab = tabId;
+    scheduleSavePrefs();
     if (tabId === "objects") renderObjectTree();
+    if (tabId === "dom") refreshDomLadder();
   }
 
   function openDockTab(dockId) {
@@ -4713,13 +5525,16 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     c.save();
     c.font = '600 10.5px "Inter", sans-serif';
     const w = c.measureText(text).width + 12;
-    roundRect(c, x, y, w, 19, 5);
+    const dpr = window.devicePixelRatio || 1;
+    const maxRight = Math.max(120, canvas.width / dpr - 84);
+    const clampedX = Math.max(6, Math.min(x, maxRight - w));
+    roundRect(c, clampedX, y, w, 19, 5);
     c.fillStyle = bg;
     c.fill();
     c.fillStyle = fg;
     c.textAlign = "left";
     c.textBaseline = "middle";
-    c.fillText(text, x + 6, y + 9.5);
+    c.fillText(text, clampedX + 6, y + 9.5);
     c.restore();
   }
 

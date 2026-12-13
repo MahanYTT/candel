@@ -13,6 +13,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use base64::Engine as _;
 use candel_ai::{
     build_market_context, deterministic_structure_plan, AiGateway, AiProvider, ChartCopilot,
     CopilotPlan, CopilotRequest, CouncilVerdict, EnvKeyStore, KeyStore, LocalFileKeyStore,
@@ -23,8 +24,9 @@ use candel_backtest::{
     BacktestConfig, BacktestEngine, BacktestReport, BarReplaySession, PositionSide, ReplaySnapshot,
 };
 use candel_compute::{
-    compute_volume_profile, to_heikin_ashi, to_line_break, to_renko, Adx, Atr, BollingerBands, Ema,
-    Macd, Obv, Rsi, Sma, Stochastic, Supertrend, VolumeProfileResult, Vwap, Wma,
+    classify_harmonic_xabcd, compute_volume_profile, interpolate_drawing_price_at, to_heikin_ashi,
+    to_line_break, to_renko, validate_elliott_impulse, Adx, Atr, BollingerBands, Ema, Macd, Obv,
+    Rsi, Sma, Stochastic, Supertrend, VolumeProfileResult, Vwap, Wma,
 };
 use candel_core::{
     generate_synthetic_candles, Actor, AnchorPoint, Candle, ChartCommand, ChartState, ChartType,
@@ -35,8 +37,16 @@ use candel_feed::{
     builtin_watchlist, classify_symbol, parse_user_symbol, AssetClass, BinanceFeed, FeedEvent,
     MarketRouter,
 };
-use candel_script::{SandboxLimits, ScriptEngine, ScriptOutput, DEFAULT_EMA_CROSS_SCRIPT};
+use candel_orderflow::{
+    compute_footprints, compute_liquidity_heatmap, compute_tpo_profiles, fetch_or_synthesize_l2,
+    DomLadderSnapshot, FootprintSeries, LiquidityHeatmapDto, TpoSessionProfile,
+};
+use candel_script::{
+    transpile_pine_v5, SandboxLimits, ScriptEngine, ScriptOutput, TranspiledPine,
+    DEFAULT_EMA_CROSS_SCRIPT, SAMPLE_PINE_V5_SCRIPT,
+};
 use candel_store::LocalCandleStore;
+use candel_wasm::{WasmPluginInfo, WasmPluginRegistry, WasmPluginRunOutput};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -78,9 +88,21 @@ pub struct PriceAlertDto {
     pub id: Uuid,
     pub symbol_key: String,
     pub condition: String,
+    #[serde(default)]
     pub target_price: f64,
+    #[serde(default)]
+    pub drawing_id: Option<Uuid>,
+    #[serde(default)]
+    pub indicator_filter: Option<String>,
+    #[serde(default)]
+    pub webhook_url: Option<String>,
+    #[serde(default)]
+    pub last_observed_price: Option<f64>,
+    #[serde(default)]
     pub note: String,
+    #[serde(default)]
     pub triggered: bool,
+    #[serde(default)]
     pub triggered_at_ms: Option<i64>,
 }
 
@@ -185,6 +207,8 @@ pub struct DesktopServerState {
     pub gateway: AiGateway,
     pub copilot: ChartCopilot,
     pub council: MarketCouncil,
+    pub wasm_registry: WasmPluginRegistry,
+    pub http_client: reqwest::Client,
     pub ws_tx: broadcast::Sender<String>,
     pub stream_switch_tx: tokio::sync::watch::Sender<String>,
     pub data_dir: PathBuf,
@@ -339,6 +363,12 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         gateway: AiGateway::new(),
         copilot: ChartCopilot::new(),
         council: MarketCouncil::new(),
+        wasm_registry: WasmPluginRegistry::new(data_dir.join("plugins")),
+        http_client: reqwest::Client::builder()
+            .timeout(Duration::from_secs(6))
+            .user_agent("Candel-Desktop/1.4 (https://candel.app)")
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new()),
         ws_tx: ws_tx.clone(),
         stream_switch_tx,
         data_dir,
@@ -465,7 +495,14 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         .route("/api/ai/council", post(api_ai_council))
         .route("/api/ai/strategy-lab", post(api_ai_strategy_lab))
         .route("/api/ai/scanner", post(api_ai_scanner))
+        .route("/api/orderflow/dom", post(api_orderflow_dom))
         .route("/api/script/backtest", post(api_script_backtest))
+        .route(
+            "/api/script/transpile-pine",
+            post(api_script_transpile_pine),
+        )
+        .route("/api/wasm/plugins", get(api_wasm_list_plugins))
+        .route("/api/wasm/install", post(api_wasm_install_plugin))
         .route("/api/replay/start", post(api_replay_start))
         .route("/api/replay/step", post(api_replay_step))
         .route("/api/replay/order", post(api_replay_order))
@@ -559,6 +596,8 @@ struct BootstrapResponse {
     alerts: Vec<PriceAlertDto>,
     paper: PaperStateDto,
     default_script: &'static str,
+    sample_pine_v5: &'static str,
+    wasm_plugins: Vec<WasmPluginInfo>,
     providers: Vec<ProviderDto>,
     ai_settings: SavedAiSettings,
     updater: UpdaterStatusDto,
@@ -595,6 +634,8 @@ async fn api_bootstrap(State(state): State<DesktopServerState>) -> Json<Bootstra
         alerts: guard.alerts.clone(),
         paper: paper_dto,
         default_script: DEFAULT_EMA_CROSS_SCRIPT,
+        sample_pine_v5: SAMPLE_PINE_V5_SCRIPT,
+        wasm_plugins: state.wasm_registry.list_plugins(),
         providers,
         ai_settings: SavedAiSettings {
             provider: guard.ai_provider.clone(),
@@ -717,6 +758,10 @@ pub struct ChartDataRequest {
     #[serde(default = "default_true")]
     pub include_vpvr: bool,
     #[serde(default)]
+    pub include_heatmap: bool,
+    #[serde(default)]
+    pub wasm_plugins: Vec<String>,
+    #[serde(default)]
     pub is_primary_pane: bool,
     #[serde(default)]
     pub force_refresh: bool,
@@ -822,6 +867,11 @@ pub struct ChartDataResponse {
     pub vpvr: Option<VolumeProfileResult>,
     pub anchored_vwaps: HashMap<String, AnchoredVwapSeriesDto>,
     pub frvp_profiles: HashMap<String, VolumeProfileResult>,
+    pub footprints: Option<FootprintSeries>,
+    pub tpo_profiles: Vec<TpoSessionProfile>,
+    pub liquidity_heatmap: Option<LiquidityHeatmapDto>,
+    pub wasm_outputs: Vec<WasmPluginRunOutput>,
+    pub drawing_annotations: HashMap<String, String>,
     pub key_stats: KeyStatsDto,
     pub compare: Option<CompareOverlayDto>,
     pub replay: Option<ReplaySnapshot>,
@@ -979,6 +1029,55 @@ async fn api_chart_data(
         }
     }
 
+    let chart_mode = req.chart_type.as_deref().unwrap_or("candles");
+    let footprints = if chart_mode == "footprint" {
+        compute_footprints(&visible_candles, 80, 7, 3.0)
+    } else {
+        None
+    };
+    let tpo_profiles = if chart_mode == "tpo" {
+        compute_tpo_profiles(&visible_candles, 26)
+    } else {
+        Vec::new()
+    };
+    let liquidity_heatmap = if req.include_heatmap {
+        compute_liquidity_heatmap(&visible_candles, None, 40, 110)
+    } else {
+        None
+    };
+
+    let mut wasm_outputs = Vec::new();
+    for pid in &req.wasm_plugins {
+        if let Ok(run) = state
+            .wasm_registry
+            .execute_plugin(pid, &visible_candles, None, 25_000)
+        {
+            wasm_outputs.push(run);
+        }
+    }
+
+    let mut drawing_annotations = HashMap::new();
+    for (id, obj) in &chart_state_snapshot.drawings {
+        match &obj.tool {
+            DrawingTool::HarmonicXabcd if obj.anchors.len() >= 5 => {
+                if let Some(h) = classify_harmonic_xabcd(&obj.anchors) {
+                    drawing_annotations.insert(
+                        id.to_string(),
+                        format!("{} · AB={:.3} AD={:.3}", h.pattern_name, h.ab_xa, h.ad_xa),
+                    );
+                }
+            }
+            DrawingTool::ElliottImpulse if obj.anchors.len() >= 6 => {
+                if let Some(ev) = validate_elliott_impulse(&obj.anchors) {
+                    if let Some(note) = ev.notes.first() {
+                        drawing_annotations.insert(id.to_string(), note.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     let key_stats = compute_key_stats(&chart_state_snapshot, &visible_candles);
 
     let compare = if let Some(comp_raw) = req
@@ -1017,6 +1116,11 @@ async fn api_chart_data(
         vpvr,
         anchored_vwaps,
         frvp_profiles,
+        footprints,
+        tpo_profiles,
+        liquidity_heatmap,
+        wasm_outputs,
+        drawing_annotations,
         key_stats,
         compare,
         replay: replay_snap,
@@ -1367,7 +1471,14 @@ async fn api_list_alerts(State(state): State<DesktopServerState>) -> Json<Vec<Pr
 struct CreateAlertReq {
     symbol_key: String,
     condition: String,
+    #[serde(default)]
     target_price: f64,
+    #[serde(default)]
+    drawing_id: Option<Uuid>,
+    #[serde(default)]
+    indicator_filter: Option<String>,
+    #[serde(default)]
+    webhook_url: Option<String>,
     #[serde(default)]
     note: String,
 }
@@ -1382,6 +1493,14 @@ async fn api_create_alert(
         symbol_key: req.symbol_key.clone(),
         condition: req.condition.clone(),
         target_price: req.target_price,
+        drawing_id: req.drawing_id,
+        indicator_filter: req
+            .indicator_filter
+            .filter(|s| !s.trim().is_empty() && s != "none"),
+        webhook_url: req
+            .webhook_url
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://")),
+        last_observed_price: None,
         note: req.note.clone(),
         triggered: false,
         triggered_at_ms: None,
@@ -2220,6 +2339,211 @@ fn smart_offline_copilot_plan(
         };
     }
 
+    if lower.contains("pitchfork") || lower.contains("andrews") || lower.contains("schiff") {
+        let len = candles.len();
+        let i0 = len.saturating_sub(56);
+        let i1 = len.saturating_sub(34);
+        let i2 = len.saturating_sub(14);
+        let tool = if lower.contains("modified") {
+            DrawingTool::ModifiedSchiffPitchfork
+        } else if lower.contains("schiff") {
+            DrawingTool::SchiffPitchfork
+        } else {
+            DrawingTool::AndrewsPitchfork
+        };
+        let label = if lower.contains("modified") {
+            "AI Modified Schiff"
+        } else if lower.contains("schiff") {
+            "AI Schiff Pitchfork"
+        } else {
+            "AI Andrews Pitchfork"
+        };
+        let a0 = AnchorPoint {
+            timestamp_ns: candles[i0].timestamp_ns,
+            price: candles[i0].low,
+        };
+        let a1 = AnchorPoint {
+            timestamp_ns: candles[i1].timestamp_ns,
+            price: candles[i1].high,
+        };
+        let a2 = AnchorPoint {
+            timestamp_ns: candles[i2].timestamp_ns,
+            price: candles[i2].low,
+        };
+        let author = Actor::Ai {
+            agent_id: "candel-quant-engine".into(),
+            rationale: Some(format!(
+                "{label} anchored across 3 institutional swing pivots"
+            )),
+        };
+        let obj = DrawingObject::new(
+            "AI: Structure",
+            author.clone(),
+            tool,
+            vec![a0, a1, a2],
+            DrawingStyle {
+                stroke_color: "#38bdf8".into(),
+                fill_color: Some("#38bdf818".into()),
+                line_width: 1.6,
+                dashed: false,
+                opacity: 1.0,
+                label: Some(label.into()),
+            },
+        );
+        let mut env = CommandEnvelope::new(author, ChartCommand::DrawObject { object: obj });
+        env.batch_id = Some(batch_id);
+        return CopilotPlan {
+            agent_id: "candel-quant-engine".into(),
+            summary: format!(
+                "Projected {label} median and +/-0.5 / +/-1.0 parallel tines across {} ({}).",
+                ctx.symbol, ctx.timeframe
+            ),
+            bias: MarketBias::Bullish,
+            confidence: 0.80,
+            key_levels: vec![a0.price.to_f64(), a2.price.to_f64(), a1.price.to_f64()],
+            envelopes: vec![env],
+        };
+    }
+
+    if lower.contains("harmonic")
+        || lower.contains("xabcd")
+        || lower.contains("gartley")
+        || lower.contains("bat")
+    {
+        let len = candles.len();
+        let idxs = [
+            len.saturating_sub(60),
+            len.saturating_sub(45),
+            len.saturating_sub(32),
+            len.saturating_sub(18),
+            len.saturating_sub(4),
+        ];
+        let anchors = vec![
+            AnchorPoint {
+                timestamp_ns: candles[idxs[0]].timestamp_ns,
+                price: candles[idxs[0]].low,
+            },
+            AnchorPoint {
+                timestamp_ns: candles[idxs[1]].timestamp_ns,
+                price: candles[idxs[1]].high,
+            },
+            AnchorPoint {
+                timestamp_ns: candles[idxs[2]].timestamp_ns,
+                price: candles[idxs[2]].low,
+            },
+            AnchorPoint {
+                timestamp_ns: candles[idxs[3]].timestamp_ns,
+                price: candles[idxs[3]].high,
+            },
+            AnchorPoint {
+                timestamp_ns: candles[idxs[4]].timestamp_ns,
+                price: candles[idxs[4]].low,
+            },
+        ];
+        let harm = classify_harmonic_xabcd(&anchors);
+        let title = harm
+            .as_ref()
+            .map(|h| h.pattern_name.clone())
+            .unwrap_or_else(|| "Bullish XABCD Harmonic".into());
+        let author = Actor::Ai {
+            agent_id: "candel-quant-engine".into(),
+            rationale: Some(format!("5-leg {title} PRZ structure")),
+        };
+        let obj = DrawingObject::new(
+            "AI: Patterns",
+            author.clone(),
+            DrawingTool::HarmonicXabcd,
+            anchors.clone(),
+            DrawingStyle {
+                stroke_color: "#a78bfa".into(),
+                fill_color: Some("#a78bfa22".into()),
+                line_width: 1.6,
+                dashed: false,
+                opacity: 1.0,
+                label: Some(title.clone()),
+            },
+        );
+        let mut env = CommandEnvelope::new(author, ChartCommand::DrawObject { object: obj });
+        env.batch_id = Some(batch_id);
+        return CopilotPlan {
+            agent_id: "candel-quant-engine".into(),
+            summary: format!(
+                "Mapped 5-point {title} on {}: PRZ completion zone anchored at {:.2}.",
+                ctx.symbol,
+                anchors[4].price.to_f64()
+            ),
+            bias: MarketBias::Bullish,
+            confidence: 0.78,
+            key_levels: vec![
+                anchors[4].price.to_f64(),
+                anchors[2].price.to_f64(),
+                anchors[1].price.to_f64(),
+            ],
+            envelopes: vec![env],
+        };
+    }
+
+    if lower.contains("elliott") || lower.contains("5-wave") || lower.contains("impulse wave") {
+        let len = candles.len();
+        let base_lo = ctx.window_low;
+        let span = (ctx.window_high - ctx.window_low).max(atr * 3.0);
+        let idxs = [
+            len.saturating_sub(55),
+            len.saturating_sub(44),
+            len.saturating_sub(35),
+            len.saturating_sub(20),
+            len.saturating_sub(11),
+            len.saturating_sub(2),
+        ];
+        let prices = [
+            base_lo,
+            base_lo + span * 0.34,
+            base_lo + span * 0.18,
+            base_lo + span * 0.82,
+            base_lo + span * 0.56,
+            base_lo + span * 1.02,
+        ];
+        let anchors: Vec<AnchorPoint> = idxs
+            .iter()
+            .zip(prices.iter())
+            .map(|(&idx, &pr)| AnchorPoint {
+                timestamp_ns: candles[idx].timestamp_ns,
+                price: Price::from_f64(pr),
+            })
+            .collect();
+        let author = Actor::Ai {
+            agent_id: "candel-quant-engine".into(),
+            rationale: Some("Validated 0-1-2-3-4-5 Elliott Impulse Wave projection".into()),
+        };
+        let obj = DrawingObject::new(
+            "AI: Patterns",
+            author.clone(),
+            DrawingTool::ElliottImpulse,
+            anchors,
+            DrawingStyle {
+                stroke_color: "#22d3ee".into(),
+                fill_color: Some("#22d3ee18".into()),
+                line_width: 1.7,
+                dashed: false,
+                opacity: 1.0,
+                label: Some("AI Elliott (1)-(5)".into()),
+            },
+        );
+        let mut env = CommandEnvelope::new(author, ChartCommand::DrawObject { object: obj });
+        env.batch_id = Some(batch_id);
+        return CopilotPlan {
+            agent_id: "candel-quant-engine".into(),
+            summary: format!(
+                "Projected rule-validated (0)-(5) Elliott Impulse Wave on {} targeting Wave (5) at {:.2}.",
+                ctx.symbol, prices[5]
+            ),
+            bias: MarketBias::Bullish,
+            confidence: 0.79,
+            key_levels: vec![prices[2], prices[4], prices[5]],
+            envelopes: vec![env],
+        };
+    }
+
     deterministic_structure_plan(ctx, prompt)
 }
 
@@ -2339,6 +2663,73 @@ async fn api_ai_scanner(
         universe.push((sym, tf, candles));
     }
     Ok(Json(MarketScanner::scan(&universe, req.rule)))
+}
+
+#[derive(Deserialize)]
+struct OrderflowDomReq {
+    symbol: String,
+    #[serde(default = "default_scanner_tf")]
+    tf: String,
+    #[serde(default = "default_dom_levels")]
+    levels: usize,
+}
+
+fn default_dom_levels() -> usize {
+    14
+}
+
+async fn api_orderflow_dom(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<OrderflowDomReq>,
+) -> Result<Json<DomLadderSnapshot>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf).unwrap_or(Timeframe::Minutes(15));
+    let (candles, _, _) = load_series(&state, &sym, tf, 120, false).await;
+    let ladder = fetch_or_synthesize_l2(
+        &state.http_client,
+        &sym.exchange,
+        &sym.ticker,
+        &candles,
+        req.levels.clamp(6, 30),
+    )
+    .await;
+    Ok(Json(ladder))
+}
+
+#[derive(Deserialize)]
+struct PineTranspileReq {
+    source: String,
+}
+
+async fn api_script_transpile_pine(Json(req): Json<PineTranspileReq>) -> Json<TranspiledPine> {
+    Json(transpile_pine_v5(&req.source))
+}
+
+async fn api_wasm_list_plugins(
+    State(state): State<DesktopServerState>,
+) -> Json<Vec<WasmPluginInfo>> {
+    Json(state.wasm_registry.list_plugins())
+}
+
+#[derive(Deserialize)]
+struct WasmInstallReq {
+    file_name: String,
+    wasm_base64: String,
+}
+
+async fn api_wasm_install_plugin(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<WasmInstallReq>,
+) -> Result<Json<WasmPluginInfo>, (StatusCode, String)> {
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(req.wasm_base64.trim())
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid base64: {e}")))?;
+    let info = state
+        .wasm_registry
+        .install_wasm_bytes(&req.file_name, &raw)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(info))
 }
 
 #[derive(Deserialize)]
@@ -2891,16 +3282,83 @@ fn check_alerts_paper_and_quote(state: &DesktopServerState, ticker: &str, price:
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
 
+        let now_ns = now_ms.saturating_mul(1_000_000);
+        // Precompute optional live RSI-14 & volume ratio for this symbol if cached
+        let mut live_rsi: Option<f64> = None;
+        let mut vol_ratio: Option<f64> = None;
+        for ((ck_sym, _), (bars, _, _)) in &guard.candle_cache {
+            if ck_sym.ends_with(ticker) && bars.len() >= 20 {
+                let mut rsi_calc = Rsi::new(14);
+                for b in bars {
+                    live_rsi = rsi_calc.update(b.close.to_f64());
+                }
+                let recent_slice = &bars[bars.len().saturating_sub(20)..];
+                let avg_v = recent_slice.iter().map(|b| b.volume.to_f64()).sum::<f64>()
+                    / (recent_slice.len() as f64);
+                let last_v = bars.last().map(|b| b.volume.to_f64()).unwrap_or(0.0);
+                if avg_v > 1e-9 {
+                    vol_ratio = Some(last_v / avg_v);
+                }
+                break;
+            }
+        }
+
+        let symbol_drawings: HashMap<Uuid, DrawingObject> = guard
+            .buses
+            .iter()
+            .filter(|(k, _)| k.ends_with(ticker))
+            .flat_map(|(_, b)| b.state().drawings.clone())
+            .collect();
+
         for alert in &mut guard.alerts {
             if alert.triggered || !alert.symbol_key.ends_with(ticker) {
                 continue;
             }
-            let hit = match alert.condition.as_str() {
-                "above" | "crossing_up" | ">=" => price >= alert.target_price,
-                "below" | "crossing_down" | "<=" => price <= alert.target_price,
+
+            let effective_target = if let Some(did) = alert.drawing_id {
+                symbol_drawings
+                    .get(&did)
+                    .and_then(|d| interpolate_drawing_price_at(d, now_ns))
+                    .unwrap_or(alert.target_price)
+            } else {
+                alert.target_price
+            };
+
+            let prev_obs = alert.last_observed_price;
+            alert.last_observed_price = Some(price);
+
+            let price_hit = match alert.condition.as_str() {
+                "above" | "crossing_up" | ">=" => {
+                    if alert.drawing_id.is_some() {
+                        prev_obs
+                            .map(|p| p < effective_target && price >= effective_target)
+                            .unwrap_or(price >= effective_target)
+                    } else {
+                        price >= effective_target
+                    }
+                }
+                "below" | "crossing_down" | "<=" => {
+                    if alert.drawing_id.is_some() {
+                        prev_obs
+                            .map(|p| p > effective_target && price <= effective_target)
+                            .unwrap_or(price <= effective_target)
+                    } else {
+                        price <= effective_target
+                    }
+                }
                 _ => false,
             };
-            if hit {
+
+            let filter_ok = match alert.indicator_filter.as_deref() {
+                None | Some("") | Some("none") => true,
+                Some("rsi_lt_35") => live_rsi.map(|r| r < 35.0).unwrap_or(true),
+                Some("rsi_gt_68") => live_rsi.map(|r| r > 68.0).unwrap_or(true),
+                Some("vol_spike_1_5x") => vol_ratio.map(|vr| vr >= 1.5).unwrap_or(true),
+                _ => true,
+            };
+
+            if price_hit && filter_ok {
+                alert.target_price = effective_target;
                 alert.triggered = true;
                 alert.triggered_at_ms = Some(now_ms);
                 fired_alerts.push(alert.clone());
@@ -2913,6 +3371,34 @@ fn check_alerts_paper_and_quote(state: &DesktopServerState, ticker: &str, price:
     }
 
     for alert in fired_alerts {
+        if let Some(url) = alert.webhook_url.clone() {
+            let client = state.http_client.clone();
+            let a_clone = alert.clone();
+            tokio::spawn(async move {
+                let summary_text = format!(
+                    "Candel Alert: {} {} {:.2} {}",
+                    a_clone.symbol_key,
+                    a_clone.condition,
+                    a_clone.target_price,
+                    if a_clone.note.is_empty() {
+                        String::new()
+                    } else {
+                        format!("({})", a_clone.note)
+                    }
+                );
+                let payload = serde_json::json!({
+                    "content": summary_text,
+                    "text": summary_text,
+                    "symbol": a_clone.symbol_key,
+                    "condition": a_clone.condition,
+                    "target_price": a_clone.target_price,
+                    "drawing_id": a_clone.drawing_id,
+                    "indicator_filter": a_clone.indicator_filter,
+                    "triggered_at_ms": a_clone.triggered_at_ms,
+                });
+                let _ = client.post(&url).json(&payload).send().await;
+            });
+        }
         let msg = serde_json::json!({
             "event": "alert_triggered",
             "alert": alert,

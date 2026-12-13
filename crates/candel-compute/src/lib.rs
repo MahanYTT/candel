@@ -7,7 +7,10 @@ pub mod profile;
 pub mod transforms;
 
 pub use geometry::{
-    compute_fib_levels, compute_risk_reward, point_to_segment_distance_sq, FibLevel, RiskReward,
+    classify_harmonic_xabcd, compute_fib_extension, compute_fib_levels, compute_pitchfork,
+    compute_risk_reward, interpolate_drawing_price_at, point_to_segment_distance_sq,
+    validate_elliott_impulse, ElliottValidation, FibLevel, HarmonicAnalysis, PitchforkProjection,
+    PitchforkVariant, RiskReward, DEFAULT_FIB_EXT_RATIOS, DEFAULT_FIB_RATIOS,
 };
 pub use indicators::{
     Adx, AdxPoint, Atr, BollingerBands, BollingerPoint, Ema, Macd, MacdPoint, Obv, Rma, Rsi, Sma,

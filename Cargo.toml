@@ -5,8 +5,10 @@ members = [
     "crates/candel-store",
     "crates/candel-feed",
     "crates/candel-compute",
+    "crates/candel-orderflow",
     "crates/candel-ai",
     "crates/candel-script",
+    "crates/candel-wasm",
     "crates/candel-backtest",
     "crates/candel-render",
     "apps/candel-desktop",
@@ -14,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.4.0"
 edition = "2021"
 authors = ["MahanYTT <https://github.com/MahanYTT>"]
 license = "AGPL-3.0-or-later"
@@ -22,6 +24,7 @@ repository = "https://github.com/MahanYTT/candel"
 homepage = "https://candel.app"
 
 [workspace.dependencies]
+base64 = "0.22"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 schemars = { version = "0.8", features = ["uuid1"] }

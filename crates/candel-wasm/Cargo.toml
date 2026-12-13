@@ -1,0 +1,14 @@
+[package]
+name = "candel-wasm"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Pure-Rust fuel-metered WebAssembly (.wasm) sandbox VM and hot-reloadable indicator/strategy plugin registry for Candel."
+
+[dependencies]
+candel-core = { path = "../candel-core" }
+serde.workspace = true
+thiserror.workspace = true

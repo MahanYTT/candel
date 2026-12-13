@@ -1,0 +1,16 @@
+[package]
+name = "candel-orderflow"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "L2 orderbook reconstruction, DOM execution ladder, BidxAsk Footprint clusters, CME TPO Market Profile, and historical liquidity heatmaps for Candel."
+
+[dependencies]
+candel-core = { path = "../candel-core" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
