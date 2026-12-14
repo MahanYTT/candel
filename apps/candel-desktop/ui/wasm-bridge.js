@@ -356,9 +356,12 @@
       const riskConfig = await idbGet("risk_config", { enabled: true, require_stop_loss: false, max_risk_per_trade_pct: 2.5, max_daily_drawdown_pct: 4.0, max_open_positions: 8, max_notional_leverage: 3.0 });
       const account = await idbGet("account", null);
       const savedDrawings = await idbGet(`chart_state:${activeSym}`, null);
+      const killLocked = Boolean(await idbGet("emergency_kill_locked", false));
+      const killReason = await idbGet("kill_lock_reason", "");
+      const hubPkgs = await callRustWasm("hub_list", {});
 
       return jsonResponse({
-        version: info.version || "2.0.0",
+        version: info.version || "3.0.0",
         os: "wasm32-webgpu",
         active_symbol: activeSym,
         chart_state: savedDrawings || { drawings: {}, hidden_layers: [] },
@@ -374,9 +377,13 @@
         mailcow: { enabled: false, smtp_host: "", smtp_port: 465, tls_mode: "implicit_tls", smtp_username: "", has_smtp_password: false, masked_smtp_password: "", from_name: "Candel Security", from_email: "", api_base_url: "", has_api_key: false, masked_api_key: "" },
         vault_entries: await buildVaultUiEntries(),
         risk_config: riskConfig,
-        risk_status: { enabled: riskConfig.enabled, locked_out: false, daily_drawdown_pct: 0, max_daily_drawdown_pct: riskConfig.max_daily_drawdown_pct, open_positions: paper.account.positions.length, max_open_positions: riskConfig.max_open_positions },
+        risk_status: { enabled: riskConfig.enabled, locked_out: killLocked, daily_drawdown_pct: 0, max_daily_drawdown_pct: riskConfig.max_daily_drawdown_pct, open_positions: paper.account.positions.length, max_open_positions: riskConfig.max_open_positions },
+        emergency_kill_locked: killLocked,
+        kill_lock_reason: killReason,
+        sync_summary: { local_lamport_clock: 1, active_drawings: 0, tombstone_drawings: 0, active_watchlist: watchlist.length, active_alerts: alerts.length, emergency_locked: killLocked, applied_remote_updates: 0 },
+        quant_hub_packages: hubPkgs,
         ai_settings: aiSettings,
-        updater: { status: "up_to_date", current_version: "2.0.0", message: "Candel v2.0.0 Browser WASM/WebGPU Terminal is always live at candel.app/app." },
+        updater: { status: "up_to_date", current_version: "3.0.0", message: "Candel v3.0.0 Browser WASM/WebGPU Terminal is always live at candel.app/app." },
       });
     }
 
@@ -630,9 +637,103 @@
     if (path === "/api/risk") {
       if (method === "POST") await idbSet("risk_config", body);
       const cfg = await idbGet("risk_config", { enabled: true, require_stop_loss: false, max_risk_per_trade_pct: 2.5, max_daily_drawdown_pct: 4.0, max_open_positions: 8, max_notional_leverage: 3.0 });
+      const kl = Boolean(await idbGet("emergency_kill_locked", false));
+      const kr = await idbGet("kill_lock_reason", "");
+      return jsonResponse({
+        config: cfg,
+        status: { enabled: cfg.enabled, locked_out: kl, daily_drawdown_pct: 0, max_daily_drawdown_pct: cfg.max_daily_drawdown_pct, open_positions: 0, max_open_positions: cfg.max_open_positions },
+        emergency_kill_locked: kl,
+        kill_lock_reason: kr,
+      });
+    }
+    if (path === "/api/risk/disarm-kill-switch") {
+      await idbSet("emergency_kill_locked", false);
+      await idbSet("kill_lock_reason", "");
+      const cfg = await idbGet("risk_config", { enabled: true, require_stop_loss: false, max_risk_per_trade_pct: 2.5, max_daily_drawdown_pct: 4.0, max_open_positions: 8, max_notional_leverage: 3.0 });
       return jsonResponse({
         config: cfg,
         status: { enabled: cfg.enabled, locked_out: false, daily_drawdown_pct: 0, max_daily_drawdown_pct: cfg.max_daily_drawdown_pct, open_positions: 0, max_open_positions: cfg.max_open_positions },
+        emergency_kill_locked: false,
+        kill_lock_reason: "",
+      });
+    }
+
+    if (path === "/api/hub/packages" && method === "GET") {
+      const custom = await idbGet("hub_custom_pkgs", []);
+      const base = await callRustWasm("hub_list", {});
+      const merged = [...custom, ...base.filter((b) => !custom.some((c) => c.id === b.id))];
+      return jsonResponse(merged);
+    }
+    if (path === "/api/hub/publish" || (path === "/api/hub/packages" && method === "POST")) {
+      const pkg = await callRustWasm("hub_publish", body);
+      const custom = await idbGet("hub_custom_pkgs", []);
+      await idbSet("hub_custom_pkgs", [pkg, ...custom.filter((c) => c.id !== pkg.id)]);
+      return jsonResponse(pkg);
+    }
+
+    if (path === "/api/sync/derive-channel") {
+      const res = await callRustWasm("sync_derive_channel", { passphrase: body.passphrase || "" });
+      return jsonResponse(res);
+    }
+    if (path === "/api/sync/push") {
+      const prefs = await idbGet("ui_prefs", { active_symbol: "BINANCE:BTCUSDT" });
+      const wl = await idbGet("watchlist", DEFAULT_WATCHLIST);
+      const sealed = await callRustWasm("sync_seal", {
+        passphrase: body.passphrase || "",
+        entropy_seed: Date.now(),
+        active_symbol: prefs.active_symbol || "BINANCE:BTCUSDT",
+        watchlist: wl,
+      });
+      const env = sealed.envelope;
+      await idbSet(`e2ee_env:${env.channel_id}`, env);
+      let relayLabel = "IndexedDB-E2EE-Vault";
+      if (body.relay_url && String(body.relay_url).trim()) {
+        const target = String(body.relay_url).trim().replace(/\/+$/, "") + "/api/v1/sync/push";
+        const r = await nativeFetch(target, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(env),
+        });
+        if (!r.ok) throw new Error("Remote relay rejected envelope");
+        relayLabel = String(body.relay_url).trim();
+      }
+      return jsonResponse({
+        ok: true,
+        relay: relayLabel,
+        channel_id: env.channel_id,
+        payload_bytes: env.payload_bytes,
+        cipher: env.cipher,
+        summary: sealed.summary,
+      });
+    }
+    if (path === "/api/sync/pull") {
+      const derived = await callRustWasm("sync_derive_channel", { passphrase: body.passphrase || "" });
+      const ch = derived.channel_id;
+      let envelopes = [];
+      if (body.relay_url && String(body.relay_url).trim()) {
+        const target = String(body.relay_url).trim().replace(/\/+$/, "") + "/api/v1/sync/pull";
+        const r = await nativeFetch(target, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ channel_id: ch }),
+        });
+        if (!r.ok) throw new Error("Remote relay pull failed");
+        const j = await r.json();
+        envelopes = j.envelopes || [];
+      } else {
+        const localEnv = await idbGet(`e2ee_env:${ch}`, null);
+        if (localEnv) envelopes = [localEnv];
+      }
+      let lastSummary = derived.summary;
+      for (const env of envelopes) {
+        const opened = await callRustWasm("sync_open", { passphrase: body.passphrase || "", envelope: env });
+        lastSummary = opened.summary;
+      }
+      return jsonResponse({
+        ok: true,
+        channel_id: ch,
+        envelopes_verified: envelopes.length,
+        summary: lastSummary,
       });
     }
 
@@ -667,7 +768,31 @@
         await idbSet("paper", paper);
         return jsonResponse({ ...paper, message: "Reset browser paper account to $100,000" });
       }
+      if (path === "/api/paper/emergency-flatten") {
+        const closedCount = paper.account.positions.length;
+        const cancelledCount = (paper.account.working_orders || []).length;
+        paper.account.positions = [];
+        paper.account.working_orders = [];
+        paper.summary.unrealized_pnl = 0;
+        await idbSet("paper", paper);
+        const lock = body.lock_trading !== false;
+        const reason = body.reason || "Browser WASM Emergency Kill-Switch";
+        await idbSet("emergency_kill_locked", lock);
+        await idbSet("kill_lock_reason", lock ? reason : "");
+        return jsonResponse({
+          ...paper,
+          closed_positions: closedCount,
+          cancelled_orders: cancelledCount,
+          net_flattened_pnl: 0,
+          emergency_kill_locked: lock,
+          kill_lock_reason: lock ? reason : "",
+          message: `KILL-SWITCH EXECUTED: Flattened ${closedCount} position(s), cancelled ${cancelledCount} order(s) • Desk LOCKED`,
+        });
+      }
       if (path === "/api/paper/order") {
+        if (await idbGet("emergency_kill_locked", false)) {
+          return new Response("EMERGENCY KILL-SWITCH ACTIVE: Disarm Kill-Switch before placing new orders.", { status: 403 });
+        }
         const px = body.order_type === "limit" && body.limit_price ? Number(body.limit_price) : Number(body.current_market_price || 100);
         const qty = Math.max(0.01, (paper.summary.equity * ((body.risk_pct || 1) / 100)) / Math.max(px * 0.02, Math.abs(px - (body.stop_loss || px * 0.98))));
         paper.account.positions.unshift({
@@ -715,7 +840,7 @@
     }
 
     if (path.startsWith("/api/updater")) {
-      return jsonResponse({ status: "up_to_date", current_version: "2.0.0", message: "Running latest Candel v2.0.0 WASM/WebGPU Web Terminal. Download native desktop installers at candel.app for OS Mailcow SMTP & raw TCP connectors." });
+      return jsonResponse({ status: "up_to_date", current_version: "3.0.0", message: "Running latest Candel v3.0.0 WASM/WebGPU Web Terminal. Download native desktop installers at candel.app for OS Mailcow SMTP & raw TCP connectors." });
     }
 
     if (path === "/api/wasm/plugins") {

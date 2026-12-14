@@ -116,6 +116,14 @@
           </svg>
           <span>Replay</span>
         </button>
+
+        <!-- Open Quant Hub (SHA-256 Verified Strategy & Tear-Sheet Registry) -->
+        <button class="tb-btn" id="topQuantHubBtn" title="Open Quant Hub — SHA-256 Verified Strategies, Pine v5 & Walk-Forward Tear Sheets">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#b4c5ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"/><path d="M12 22v-6.5M22 8.5l-10 7-10-7"/>
+          </svg>
+          <span>Quant Hub</span>
+        </button>
       </div>
 
       <!-- Native OS Window Drag Region -->
@@ -155,7 +163,7 @@
 
         <!-- Version / Auto-Updater Trigger -->
         <button class="tb-btn mono" id="updaterBtn" title="Check for Updates">
-          <span id="versionLabel">v2.0.0</span>
+          <span id="versionLabel">v3.0.0</span>
         </button>
 
         <!-- Account & Mailcow Verification Trigger -->
@@ -481,7 +489,7 @@
               <button class="dock-tab" data-dock="paper">Paper Trading <span id="paperPosBadge" class="mono" style="opacity:0.75;"></span></button>
               <button class="dock-tab" data-dock="script">Candel Script</button>
               <button class="dock-tab" data-dock="tester">Strategy Tester</button>
-              <button class="dock-tab" data-dock="quant">Quant Cluster <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;">v2.0</span></button>
+              <button class="dock-tab" data-dock="quant">Quant Cluster <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;">v3.0</span></button>
               <button class="dock-tab" data-dock="screener">Market Screener</button>
               <button class="dock-tab" data-dock="alerts">Alerts <span id="alertsCountBadge" class="mono" style="opacity:0.7;">(0)</span></button>
             </div>
@@ -538,6 +546,8 @@
                       <button class="tb-btn is-active" data-ptab="positions" style="height:23px;font-size:11px;">Positions & Working</button>
                       <button class="tb-btn" data-ptab="history" style="height:23px;font-size:11px;">Trade Journal</button>
                       <button class="tb-btn" id="paperResetBtn" style="height:23px;font-size:11px;">Reset</button>
+                      <button class="tb-btn kill-pill-btn" id="paperKillSwitchBtn" style="height:23px;font-size:11px;" title="Cancel all working orders, flatten all open positions & engage pre-trade RiskEngine lockout">⚡ Kill-Switch</button>
+                      <button class="tb-btn is-expressive" id="paperDisarmKillBtn" style="height:23px;font-size:11px;display:none;" title="Disarm Emergency Kill-Switch Lockout">Unlock Desk</button>
                     </div>
                   </div>
                   <div class="data-table-wrap" style="flex:1 1 auto;">
@@ -569,6 +579,7 @@
                     <button class="tb-btn" id="transpilePineBtn" style="flex:1;height:26px;background:var(--fill);font-size:11px;" title="Transpile TradingView Pine Script v5 into Candel Script">Pine v5 → Candel</button>
                     <button class="tb-btn" id="wasmPluginsModalBtn" style="flex:1;height:26px;background:var(--fill);color:#22d3ee;font-size:11px;" title="Manage Sandboxed .wasm Indicator Plugins">.wasm SDK</button>
                   </div>
+                  <button class="tb-btn" id="openQuantHubBtn" style="width:100%;height:26px;background:rgba(180,197,255,0.13);color:var(--accent-pill);font-size:11px;">◈ Open Quant Hub (SHA-256)</button>
                   <button class="tb-btn" id="evolveStrategyBtn" style="width:100%;height:26px;background:var(--fill);font-size:11px;">AI Walk-Forward Evolve</button>
                   <button class="tb-btn" id="clearScriptPlotsBtn" style="width:100%;height:24px;font-size:11px;">Clear Script Overlay</button>
                 </div>
@@ -1110,6 +1121,49 @@
               </div>
             </div>
             <div id="accountViewContainer"></div>
+
+            <!-- PHASE 6 (v3.0): XCHACHA20-POLY1305 E2EE CRDT SYNC & MOBILE COMPANION -->
+            <div class="vault-card" id="e2eeSyncCard" style="margin-top:6px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <div style="font-size:12.5px;font-weight:700;display:flex;align-items:center;gap:7px;">
+                    <span>🔒 End-to-End Encrypted CRDT Workspace Sync</span>
+                    <span class="sha-badge">XChaCha20-Poly1305</span>
+                  </div>
+                  <div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">
+                    Zero-knowledge <code>LWW-Element-Map</code> CRDT replicates drawings, custom watchlists, alerts &amp; kill-switch state. Relay sees only blinded channel IDs &amp; authenticated ciphertext.
+                  </div>
+                </div>
+                <button class="tb-btn" id="openMobileCompanionBtn" type="button" style="height:28px;background:rgba(20,184,151,0.14);color:#5eead4;border:1px solid rgba(20,184,151,0.3);">
+                  📱 Mobile Companion &amp; Kill-Switch
+                </button>
+              </div>
+
+              <div class="sync-telemetry-strip mono">
+                <span>Channel: <b id="syncChannelReadout" style="color:var(--accent-pill);">ch_local_vault</b></span>
+                <span>KDF: <b>PBKDF2-SHA256 (100k)</b></span>
+                <span id="syncStatsReadout">Lamport L1 · 0 Drawings · Armed</span>
+              </div>
+
+              <div class="settings-grid-2">
+                <div class="field-group">
+                  <label class="field-lbl">Client-Only E2EE Sync Passphrase (Never leaves device)</label>
+                  <input type="password" id="syncPassphraseInput" class="text-input mono" placeholder="Enter shared high-entropy sync passphrase..." />
+                </div>
+                <div class="field-group">
+                  <label class="field-lbl">Blinded Relay URL (Optional candel-daemon, blank = local)</label>
+                  <input type="text" id="syncRelayUrlInput" class="text-input mono" placeholder="http://127.0.0.1:8787 or https://sync.yourdomain.com" />
+                </div>
+              </div>
+
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:2px;">
+                <span id="syncActionStatus" class="mono" style="font-size:11px;color:var(--text-tertiary);">Ready for conflict-free E2EE push / pull merge.</span>
+                <div style="display:flex;gap:6px;">
+                  <button class="tb-btn" id="syncPullBtn" type="button" style="height:29px;background:var(--fill);">↓ Pull &amp; CRDT Merge</button>
+                  <button class="tb-btn is-expressive" id="syncPushBtn" type="button" style="height:29px;padding:0 13px;">↑ Seal &amp; Push E2EE</button>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- TAB 3: MAILCOW SMTP & REST API CONFIGURATION -->
@@ -1237,7 +1291,11 @@
                 </div>
               </div>
 
-              <div style="display:flex;justify-content:flex-end;margin-top:4px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;flex-wrap:wrap;">
+                <div style="display:flex;gap:6px;">
+                  <button class="tb-btn kill-pill-btn" id="riskTriggerKillBtn" type="button" style="height:31px;padding:0 12px;">⚡ Emergency Flatten All &amp; Lock Desk</button>
+                  <button class="tb-btn" id="riskDisarmKillBtn" type="button" style="height:31px;background:var(--fill);display:none;">Unlock Kill-Switch</button>
+                </div>
                 <button class="tb-btn is-expressive" id="saveRiskConfigBtn" style="height:31px;padding:0 16px;">Save Risk Guardrails</button>
               </div>
             </div>
@@ -1289,7 +1347,7 @@
             <div class="vault-card" id="settingsAboutUpdaterBox">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <div>
-                  <div style="font-size:13.5px;font-weight:700;">Candel Desktop <span class="mono" style="color:var(--accent-pill);" id="aboutVersionText">v2.0.0</span></div>
+                  <div style="font-size:13.5px;font-weight:700;">Candel Desktop <span class="mono" style="color:var(--accent-pill);" id="aboutVersionText">v3.0.0</span></div>
                   <div style="font-size:11.5px;color:var(--text-secondary);">GNU AGPL-3.0-or-later · Copyright (C) 2026 MahanYTT</div>
                 </div>
                 <button class="tb-btn is-expressive" id="aboutCheckUpdatesBtn" style="height:30px;">Check for Updates</button>
@@ -1332,6 +1390,48 @@
           </label>
         </div>
         <div class="catalog-list" id="wasmPluginList" style="max-height:260px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 7. PHASE 6 (v3.0) OPEN QUANT HUB — SHA-256 VERIFIED STRATEGY & TEAR-SHEET REGISTRY -->
+  <div class="modal-backdrop" id="quantHubModal">
+    <div class="glass-dialog" style="width:min(760px, 95vw);max-height:min(650px, 88vh);">
+      <div class="dialog-header">
+        <div style="display:flex;align-items:center;gap:9px;">
+          <span class="dialog-title">Open Quant Hub — Strategy &amp; Tear-Sheet Registry</span>
+          <span class="sha-badge">SHA-256 Content-Addressed</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button class="tb-btn is-expressive" id="toggleHubPublishBtn" type="button" style="height:27px;font-size:11.5px;">+ Publish Active Script</button>
+          <button class="tb-btn icon-only" data-close-modal="quantHubModal">✕</button>
+        </div>
+      </div>
+      <div class="dialog-body" style="gap:10px;">
+        <div id="hubPublishDrawer" class="vault-card" style="display:none;gap:8px;">
+          <div style="font-size:12px;font-weight:600;color:var(--accent-pill);">Sign &amp; Publish Current Studio Script to Open Quant Hub</div>
+          <div class="settings-grid-2">
+            <input type="text" id="hubPubTitleInput" class="text-input" placeholder="Strategy Title (e.g. Regime ATR Breakout v2)" />
+            <input type="text" id="hubPubTagsInput" class="text-input" placeholder="Tags comma-separated (Momentum, Crypto, Equities)" />
+          </div>
+          <input type="text" id="hubPubDescInput" class="text-input" placeholder="Concise institutional thesis & execution notes..." />
+          <div style="display:flex;justify-content:flex-end;gap:6px;">
+            <button class="tb-btn" id="hubPubCancelBtn" type="button" style="height:28px;background:var(--fill);">Cancel</button>
+            <button class="tb-btn is-expressive" id="hubPublishSubmitBtn" type="button" style="height:28px;padding:0 14px;">Compute SHA-256 &amp; Publish</button>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div class="seg-control compact" id="hubFilterTabs" style="width:390px;">
+            <button class="seg-btn is-active expressive" data-hkind="ALL">All Verified</button>
+            <button class="seg-btn" data-hkind="candel_strategy">Candel DSL</button>
+            <button class="seg-btn" data-hkind="pine_v5_strategy">Pine v5</button>
+            <button class="seg-btn" data-hkind="orderflow_system">Orderflow</button>
+          </div>
+          <input type="text" id="hubSearchInput" class="text-input" style="max-width:250px;height:30px;font-size:12px;" placeholder="Filter packages, tags, authors..." />
+        </div>
+
+        <div class="hub-grid" id="quantHubList"></div>
       </div>
     </div>
   </div>

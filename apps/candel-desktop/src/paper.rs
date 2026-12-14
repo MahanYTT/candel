@@ -418,6 +418,38 @@ impl PaperAccount {
         Some(closed)
     }
 
+    /// Cancels all working limit orders and market-closes every open position immediately.
+    /// Returns `(cancelled_working_orders, closed_positions, net_flattened_pnl_usd)`.
+    pub fn emergency_flatten_all(&mut self, fallback_price: f64) -> (usize, usize, f64) {
+        let cancelled = self.working_orders.len();
+        self.working_orders.clear();
+
+        let ids_and_prices: Vec<(Uuid, f64)> = self
+            .positions
+            .iter()
+            .map(|p| {
+                let px = if p.last_price > 0.0 {
+                    p.last_price
+                } else if p.entry_price > 0.0 {
+                    p.entry_price
+                } else {
+                    fallback_price.max(0.01)
+                };
+                (p.id, px)
+            })
+            .collect();
+
+        let mut closed_count = 0usize;
+        let mut net_pnl = 0.0f64;
+        for (id, px) in ids_and_prices {
+            if let Some(tr) = self.close_position(id, Some(px), "EMERGENCY KILL-SWITCH FLATTEN") {
+                closed_count += 1;
+                net_pnl += tr.net_pnl;
+            }
+        }
+        (cancelled, closed_count, net_pnl)
+    }
+
     /// Evaluates working limit orders and active SL/TP brackets against a live price tick.
     pub fn on_price_update(&mut self, ticker_or_symbol: &str, price: f64) -> Vec<String> {
         if price <= 0.0 {
@@ -562,5 +594,36 @@ mod tests {
         let tr = &acct.closed_trades[0];
         assert!(tr.net_pnl > 2_900.0);
         assert!(tr.r_multiple.unwrap() > 2.9);
+
+        // Verify emergency_flatten_all cancels working limits and flattens open positions
+        acct.place_order(PlaceOrderInput {
+            symbol_key: "BINANCE:BTCUSDT".into(),
+            side: PaperSide::Long,
+            order_type: PaperOrderType::Market,
+            current_market_price: 95_000.0,
+            limit_price: None,
+            quantity: Some(0.25),
+            risk_pct: None,
+            stop_loss: None,
+            take_profit: None,
+        })
+        .unwrap();
+        acct.place_order(PlaceOrderInput {
+            symbol_key: "NASDAQ:AAPL".into(),
+            side: PaperSide::Short,
+            order_type: PaperOrderType::Limit,
+            current_market_price: 225.0,
+            limit_price: Some(230.0),
+            quantity: Some(20.0),
+            risk_pct: None,
+            stop_loss: None,
+            take_profit: None,
+        })
+        .unwrap();
+        let (cancelled, closed, _pnl) = acct.emergency_flatten_all(95_100.0);
+        assert_eq!(cancelled, 1);
+        assert_eq!(closed, 1);
+        assert!(acct.positions.is_empty());
+        assert!(acct.working_orders.is_empty());
     }
 }

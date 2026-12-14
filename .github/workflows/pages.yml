@@ -1,4 +1,4 @@
-name: Deploy candel.app & WebAssembly Terminal (/app) to GitHub Pages
+name: Deploy candel.app, WebAssembly Terminal (/app) & Mobile Companion (/mobile)
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Compile Candel v2.0 Rust WebAssembly Engine (wasm32-unknown-unknown)
+      - name: Compile Candel v3.0 Rust WebAssembly Engine (wasm32-unknown-unknown)
         run: cargo build --profile rpi5 --target wasm32-unknown-unknown -p candel-web-wasm
 
       - name: Assemble candel.app + candel.app/app WebAssembly Terminal
@@ -51,7 +51,7 @@ jobs:
           sed -e 's|href="/styles.css"|href="./styles.css"|g' \
               -e 's|<script src="/app.js"></script>|<script src="./wasm-bridge.js"></script>\n  <script src="./app.js"></script>|g' \
               apps/candel-desktop/ui/index.html > _site/app/index.html
-          ls -lh _site/app/
+          ls -lh _site/app/ _site/mobile/
 
       - uses: actions/configure-pages@v5
 

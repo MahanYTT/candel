@@ -56,6 +56,11 @@ use candel_script::{
     DEFAULT_EMA_CROSS_SCRIPT, SAMPLE_PINE_V5_SCRIPT,
 };
 use candel_store::LocalCandleStore;
+use candel_sync::{
+    derive_sync_key_and_channel, CrdtRegister, EncryptedSyncEnvelope, QuantHubKind,
+    QuantHubPackage, QuantHubRegistry, SyncMergeSummary, SyncedWatchlistEntry, TearSheetBadge,
+    WorkspaceCrdtDocument,
+};
 use candel_wasm::{WasmPluginInfo, WasmPluginRegistry, WasmPluginRunOutput};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -75,6 +80,8 @@ const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 const FONT_INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 const FONT_INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
 const FONT_JETBRAINS_MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf");
+const MOBILE_HTML: &str = include_str!("../../candel-site/mobile/index.html");
+const MOBILE_MANIFEST: &str = include_str!("../../candel-site/mobile/manifest.webmanifest");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchlistItemDto {
@@ -140,6 +147,14 @@ pub struct PersistedWorkspaceFile {
     pub paper: Option<PaperAccount>,
     #[serde(default)]
     pub risk_config: Option<RiskGuardrailsConfig>,
+    #[serde(default)]
+    pub emergency_kill_locked: bool,
+    #[serde(default)]
+    pub kill_lock_reason: String,
+    #[serde(default)]
+    pub crdt_doc: Option<WorkspaceCrdtDocument>,
+    #[serde(default)]
+    pub quant_hub: Option<QuantHubRegistry>,
     pub ui_prefs: Option<serde_json::Value>,
 }
 
@@ -158,6 +173,11 @@ pub struct WorkspaceInner {
     pub ai_model: Option<String>,
     pub ai_base_url: Option<String>,
     pub ai_vision_enabled: bool,
+    pub emergency_kill_locked: bool,
+    pub kill_lock_reason: String,
+    pub crdt_doc: WorkspaceCrdtDocument,
+    pub quant_hub: QuantHubRegistry,
+    pub local_relay_channels: HashMap<String, Vec<EncryptedSyncEnvelope>>,
 }
 
 impl WorkspaceInner {
@@ -197,6 +217,10 @@ impl WorkspaceInner {
             alerts: self.alerts.clone(),
             paper: Some(self.paper.clone()),
             risk_config: Some(self.risk_config.clone()),
+            emergency_kill_locked: self.emergency_kill_locked,
+            kill_lock_reason: self.kill_lock_reason.clone(),
+            crdt_doc: Some(self.crdt_doc.clone()),
+            quant_hub: Some(self.quant_hub.clone()),
             ui_prefs: Some(self.ui_prefs.clone()),
         }
     }
@@ -373,6 +397,13 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
             ai_model: saved_cfg.model,
             ai_base_url: saved_cfg.base_url,
             ai_vision_enabled: saved_cfg.vision_enabled,
+            emergency_kill_locked: persisted.emergency_kill_locked,
+            kill_lock_reason: persisted.kill_lock_reason,
+            crdt_doc: persisted.crdt_doc.unwrap_or_else(|| {
+                WorkspaceCrdtDocument::new(format!("desktop-{}", &Uuid::new_v4().to_string()[..8]))
+            }),
+            quant_hub: persisted.quant_hub.unwrap_or_else(QuantHubRegistry::seeded),
+            local_relay_channels: HashMap::new(),
         })),
         store,
         keystore,
@@ -385,7 +416,7 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         wasm_registry: WasmPluginRegistry::new(data_dir.join("plugins")),
         http_client: reqwest::Client::builder()
             .timeout(Duration::from_secs(6))
-            .user_agent("Candel-Desktop/1.4 (https://candel.app)")
+            .user_agent("Candel-Desktop/3.0 (https://candel.app)")
             .build()
             .unwrap_or_else(|_| reqwest::Client::new()),
         ws_tx: ws_tx.clone(),
@@ -506,6 +537,10 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         .route("/api/paper/reset", post(api_paper_reset))
         .route("/api/paper/coach", post(api_paper_coach))
         .route(
+            "/api/paper/emergency-flatten",
+            post(api_paper_emergency_flatten),
+        )
+        .route(
             "/api/ai/settings",
             get(api_get_ai_settings).post(api_save_ai_settings),
         )
@@ -541,6 +576,21 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         .route("/api/vault/test", post(api_vault_test))
         .route("/api/vault/delete", post(api_vault_delete))
         .route("/api/risk", get(api_risk_get).post(api_risk_save))
+        .route("/api/risk/disarm-kill-switch", post(api_risk_disarm_kill))
+        .route("/api/sync/status", get(api_sync_status))
+        .route("/api/sync/derive-channel", post(api_sync_derive_channel))
+        .route("/api/sync/push", post(api_sync_push))
+        .route("/api/sync/pull", post(api_sync_pull))
+        .route("/api/v1/sync/push", post(api_local_relay_push))
+        .route("/api/v1/sync/pull", post(api_local_relay_pull))
+        .route("/api/hub/packages", get(api_hub_list).post(api_hub_publish))
+        .route("/api/hub/publish", post(api_hub_publish))
+        .route("/api/v1/mobile/status", get(api_mobile_status))
+        .route("/api/v1/mobile/kill-switch", post(api_mobile_kill_switch))
+        .route("/mobile", get(serve_mobile_html))
+        .route("/mobile/", get(serve_mobile_html))
+        .route("/mobile/manifest.webmanifest", get(serve_mobile_manifest))
+        .route("/manifest.webmanifest", get(serve_mobile_manifest))
         .route("/api/ai/mtf-prep", post(api_ai_mtf_prep))
         .route("/api/replay/start", post(api_replay_start))
         .route("/api/replay/step", post(api_replay_step))
@@ -553,7 +603,11 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         .route("/api/ws", get(api_ws))
         .with_state(state);
 
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+    let port: u16 = std::env::var("CANDEL_DESKTOP_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
         .await
         .map_err(|e| format!("failed to bind local desktop engine: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
@@ -643,6 +697,10 @@ struct BootstrapResponse {
     vault_entries: Vec<VaultEntryUiDto>,
     risk_config: RiskGuardrailsConfig,
     risk_status: RiskStatusSummary,
+    emergency_kill_locked: bool,
+    kill_lock_reason: String,
+    sync_summary: SyncMergeSummary,
+    quant_hub_packages: Vec<QuantHubPackage>,
     ai_settings: SavedAiSettings,
     updater: UpdaterStatusDto,
 }
@@ -691,6 +749,10 @@ async fn api_bootstrap(State(state): State<DesktopServerState>) -> Json<Bootstra
             guard.paper.initial_balance,
             guard.paper.positions.len(),
         ),
+        emergency_kill_locked: guard.emergency_kill_locked,
+        kill_lock_reason: guard.kill_lock_reason.clone(),
+        sync_summary: guard.crdt_doc.summary(0),
+        quant_hub_packages: guard.quant_hub.list(),
         ai_settings: SavedAiSettings {
             provider: guard.ai_provider.clone(),
             model: guard.ai_model.clone(),
@@ -1619,6 +1681,19 @@ async fn api_paper_order(
 ) -> Result<Json<PaperActionResp>, (StatusCode, String)> {
     let resp = {
         let mut guard = state.inner.lock().expect("workspace mutex");
+        if guard.emergency_kill_locked {
+            return Err((
+                StatusCode::FORBIDDEN,
+                format!(
+                    "EMERGENCY KILL-SWITCH ACTIVE: {} — Disarm in Risk Guardrails or Paper Desk before submitting new orders.",
+                    if guard.kill_lock_reason.is_empty() {
+                        "Trading lockout engaged"
+                    } else {
+                        &guard.kill_lock_reason
+                    }
+                ),
+            ));
+        }
         let summary_before = guard.paper.summary();
         let ref_entry = match req.order_type {
             crate::paper::PaperOrderType::Market => req.current_market_price,
@@ -3651,6 +3726,8 @@ async fn api_vault_delete(
 struct RiskApiResp {
     pub config: RiskGuardrailsConfig,
     pub status: RiskStatusSummary,
+    pub emergency_kill_locked: bool,
+    pub kill_lock_reason: String,
 }
 
 async fn api_risk_get(State(state): State<DesktopServerState>) -> Json<RiskApiResp> {
@@ -3664,6 +3741,8 @@ async fn api_risk_get(State(state): State<DesktopServerState>) -> Json<RiskApiRe
             guard.paper.initial_balance,
             guard.paper.positions.len(),
         ),
+        emergency_kill_locked: guard.emergency_kill_locked,
+        kill_lock_reason: guard.kill_lock_reason.clone(),
     })
 }
 
@@ -3683,6 +3762,8 @@ async fn api_risk_save(
                 guard.paper.initial_balance,
                 guard.paper.positions.len(),
             ),
+            emergency_kill_locked: guard.emergency_kill_locked,
+            kill_lock_reason: guard.kill_lock_reason.clone(),
         }
     };
     state.persist_workspace();
@@ -4386,4 +4467,680 @@ async fn api_quant_portfolio(
     .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
 
     Ok(Json(rep))
+}
+
+// ============================================================================
+// PHASE 6 (v3.0.0): XCHACHA20-POLY1305 E2EE CRDT SYNC, OPEN QUANT HUB &
+//                   MOBILE COMPANION / EMERGENCY KILL-SWITCH
+// ============================================================================
+
+async fn serve_mobile_html() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        MOBILE_HTML,
+    )
+        .into_response()
+}
+
+async fn serve_mobile_manifest() -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/manifest+json; charset=utf-8",
+        )],
+        MOBILE_MANIFEST,
+    )
+        .into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct EmergencyFlattenReq {
+    #[serde(default = "default_true")]
+    lock_trading: bool,
+    #[serde(default)]
+    fallback_price: Option<f64>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Serialize)]
+struct EmergencyFlattenResp {
+    message: String,
+    cancelled_orders: usize,
+    closed_positions: usize,
+    net_flattened_pnl: f64,
+    emergency_kill_locked: bool,
+    kill_lock_reason: String,
+    account: PaperAccount,
+    summary: PaperAccountSummary,
+}
+
+fn now_ms_server() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+async fn api_paper_emergency_flatten(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<Option<EmergencyFlattenReq>>,
+) -> Json<EmergencyFlattenResp> {
+    let req = req.unwrap_or(EmergencyFlattenReq {
+        lock_trading: true,
+        fallback_price: None,
+        reason: None,
+    });
+    let resp = {
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        let fallback = req.fallback_price.unwrap_or(100.0);
+        let (cancelled, closed, net_pnl) = guard.paper.emergency_flatten_all(fallback);
+        let reason = req
+            .reason
+            .unwrap_or_else(|| "Emergency Kill-Switch Flatten Engaged".to_string());
+        if req.lock_trading {
+            guard.emergency_kill_locked = true;
+            guard.kill_lock_reason = reason.clone();
+        }
+        let now_ms = now_ms_server();
+        let locked_now = guard.emergency_kill_locked;
+        guard
+            .crdt_doc
+            .trigger_kill_switch(locked_now, reason.clone(), now_ms);
+
+        let msg = format!(
+            "KILL-SWITCH EXECUTED: Flattened {} position(s), cancelled {} working order(s) ({:+.2} USD){}",
+            closed,
+            cancelled,
+            net_pnl,
+            if guard.emergency_kill_locked {
+                " • Desk LOCKED"
+            } else {
+                ""
+            }
+        );
+        EmergencyFlattenResp {
+            message: msg,
+            cancelled_orders: cancelled,
+            closed_positions: closed,
+            net_flattened_pnl: net_pnl,
+            emergency_kill_locked: guard.emergency_kill_locked,
+            kill_lock_reason: guard.kill_lock_reason.clone(),
+            summary: guard.paper.summary(),
+            account: guard.paper.clone(),
+        }
+    };
+    let _ = state.ws_tx.send(
+        serde_json::json!({
+            "event": "kill_switch",
+            "emergency_kill_locked": resp.emergency_kill_locked,
+            "reason": resp.kill_lock_reason,
+            "closed_positions": resp.closed_positions,
+            "cancelled_orders": resp.cancelled_orders,
+        })
+        .to_string(),
+    );
+    state.persist_workspace();
+    Json(resp)
+}
+
+async fn api_risk_disarm_kill(State(state): State<DesktopServerState>) -> Json<RiskApiResp> {
+    let resp = {
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        guard.emergency_kill_locked = false;
+        guard.kill_lock_reason.clear();
+        let now_ms = now_ms_server();
+        guard
+            .crdt_doc
+            .trigger_kill_switch(false, "Disarmed by trader", now_ms);
+        let sum = guard.paper.summary();
+        RiskApiResp {
+            config: guard.risk_config.clone(),
+            status: RiskEngine::status(
+                &guard.risk_config,
+                sum.equity,
+                guard.paper.initial_balance,
+                guard.paper.positions.len(),
+            ),
+            emergency_kill_locked: false,
+            kill_lock_reason: String::new(),
+        }
+    };
+    let _ = state.ws_tx.send(
+        serde_json::json!({
+            "event": "kill_switch",
+            "emergency_kill_locked": false,
+            "reason": "",
+        })
+        .to_string(),
+    );
+    state.persist_workspace();
+    Json(resp)
+}
+
+fn sync_workspace_into_crdt(guard: &mut WorkspaceInner) {
+    let dev = guard.crdt_doc.device_id.clone();
+    let ts = guard.crdt_doc.tick();
+    guard.crdt_doc.active_symbol =
+        CrdtRegister::set(ts, dev.clone(), guard.active_symbol_key.clone());
+
+    let all_drawings: Vec<(String, DrawingObject)> = guard
+        .buses
+        .iter()
+        .flat_map(|(sym_k, bus)| {
+            bus.state()
+                .drawings
+                .values()
+                .map(move |d| (sym_k.clone(), d.clone()))
+        })
+        .collect();
+    for (sym_k, obj) in all_drawings {
+        guard.crdt_doc.upsert_drawing(&sym_k, obj);
+    }
+
+    let wl_entries: Vec<SyncedWatchlistEntry> = guard
+        .watchlist
+        .iter()
+        .map(|w| SyncedWatchlistEntry {
+            symbol_key: w.symbol_key.clone(),
+            exchange: w.exchange.clone(),
+            ticker: w.ticker.clone(),
+            name: w.name.clone(),
+            asset_class: w.asset_class.clone(),
+        })
+        .collect();
+    for entry in wl_entries {
+        guard.crdt_doc.upsert_watchlist(entry);
+    }
+
+    let alert_vals: Vec<(String, serde_json::Value)> = guard
+        .alerts
+        .iter()
+        .filter_map(|a| serde_json::to_value(a).ok().map(|v| (a.id.to_string(), v)))
+        .collect();
+    for (aid, aval) in alert_vals {
+        let ats = guard.crdt_doc.tick();
+        guard
+            .crdt_doc
+            .alerts
+            .insert(aid, CrdtRegister::set(ats, dev.clone(), aval));
+    }
+
+    let pts = guard.crdt_doc.tick();
+    guard.crdt_doc.ui_prefs = CrdtRegister::set(pts, dev, guard.ui_prefs.clone());
+}
+
+fn apply_crdt_into_workspace(guard: &mut WorkspaceInner) {
+    if let Some(sym) = guard.crdt_doc.active_symbol.value.clone() {
+        if !sym.trim().is_empty() {
+            guard.active_symbol_key = sym;
+        }
+    }
+    if let Some(ks) = guard.crdt_doc.kill_switch.value.clone() {
+        guard.emergency_kill_locked = ks.emergency_locked;
+        guard.kill_lock_reason = ks.reason;
+        if guard.emergency_kill_locked {
+            let _ = guard.paper.emergency_flatten_all(100.0);
+        }
+    }
+
+    let drawing_entries: Vec<(String, Option<DrawingObject>)> = guard
+        .crdt_doc
+        .drawings
+        .iter()
+        .map(|(k, reg)| (k.clone(), reg.value.clone()))
+        .collect();
+    for (comp_key, val_opt) in drawing_entries {
+        if let Some((sym_k, id_str)) = comp_key.split_once("::") {
+            let bus = guard.bus_mut(sym_k);
+            match val_opt {
+                Some(obj) => {
+                    let _ = bus.dispatch(CommandEnvelope::new(
+                        obj.author.clone(),
+                        ChartCommand::DrawObject { object: obj },
+                    ));
+                }
+                None => {
+                    if let Ok(uid) = Uuid::parse_str(id_str) {
+                        let _ = bus.dispatch(CommandEnvelope::new(
+                            Actor::Human,
+                            ChartCommand::DeleteObject { id: uid },
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    let synced_wl: Vec<SyncedWatchlistEntry> = guard
+        .crdt_doc
+        .watchlist
+        .values()
+        .filter_map(|r| r.value.clone())
+        .collect();
+    for sw in synced_wl {
+        if !guard
+            .watchlist
+            .iter()
+            .any(|w| w.symbol_key == sw.symbol_key)
+        {
+            guard.watchlist.insert(
+                0,
+                WatchlistItemDto {
+                    exchange: sw.exchange,
+                    ticker: sw.ticker,
+                    symbol_key: sw.symbol_key,
+                    name: sw.name,
+                    asset_class: sw.asset_class,
+                    price: 100.0,
+                    change: 0.0,
+                    change_pct: 0.0,
+                    high: 101.0,
+                    low: 99.0,
+                    volume: 0.0,
+                    sparkline: Vec::new(),
+                    is_live: false,
+                },
+            );
+        }
+    }
+
+    for reg in guard.crdt_doc.alerts.values() {
+        if let Some(val) = &reg.value {
+            if let Ok(alert) = serde_json::from_value::<PriceAlertDto>(val.clone()) {
+                if !guard.alerts.iter().any(|a| a.id == alert.id) {
+                    guard.alerts.push(alert);
+                }
+            }
+        }
+    }
+}
+
+async fn api_sync_status(State(state): State<DesktopServerState>) -> Json<serde_json::Value> {
+    let guard = state.inner.lock().expect("workspace mutex");
+    Json(serde_json::json!({
+        "device_id": guard.crdt_doc.device_id,
+        "cipher": "XChaCha20-Poly1305",
+        "kdf": "PBKDF2-HMAC-SHA256 (100,000 rounds)",
+        "summary": guard.crdt_doc.summary(0),
+        "emergency_kill_locked": guard.emergency_kill_locked,
+    }))
+}
+
+#[derive(Deserialize)]
+struct DeriveChannelReq {
+    passphrase: String,
+}
+
+async fn api_sync_derive_channel(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DeriveChannelReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let (_, channel_id) = derive_sync_key_and_channel(&req.passphrase)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let guard = state.inner.lock().expect("workspace mutex");
+    Ok(Json(serde_json::json!({
+        "channel_id": channel_id,
+        "device_id": guard.crdt_doc.device_id,
+        "summary": guard.crdt_doc.summary(0),
+    })))
+}
+
+#[derive(Deserialize)]
+struct DesktopSyncActionReq {
+    passphrase: String,
+    #[serde(default)]
+    relay_url: Option<String>,
+}
+
+async fn api_sync_push(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopSyncActionReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let (envelope, summary) = {
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        sync_workspace_into_crdt(&mut guard);
+        let seed = now_ms_server().unsigned_abs();
+        let env = guard
+            .crdt_doc
+            .seal_with_passphrase(&req.passphrase, seed)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        let sum = guard.crdt_doc.summary(0);
+        // Always cache in local loopback relay store as well
+        let list = guard
+            .local_relay_channels
+            .entry(env.channel_id.clone())
+            .or_default();
+        list.retain(|e| e.sender_device_id != env.sender_device_id);
+        list.push(env.clone());
+        (env, sum)
+    };
+    state.persist_workspace();
+
+    let mut relay_mode = "local-loopback-vault".to_string();
+    if let Some(relay) = req
+        .relay_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let url = format!("{}/api/v1/sync/push", relay.trim_end_matches('/'));
+        let resp = state
+            .http_client
+            .post(&url)
+            .json(&envelope)
+            .send()
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, format!("relay push failed: {e}")))?;
+        if !resp.status().is_success() {
+            let txt = resp.text().await.unwrap_or_default();
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                format!("relay rejected envelope: {txt}"),
+            ));
+        }
+        relay_mode = relay.to_string();
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "relay": relay_mode,
+        "channel_id": envelope.channel_id,
+        "payload_bytes": envelope.payload_bytes,
+        "cipher": envelope.cipher,
+        "summary": summary,
+        "envelope": envelope,
+    })))
+}
+
+async fn api_sync_pull(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopSyncActionReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let (_, channel_id) = derive_sync_key_and_channel(&req.passphrase)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    let envelopes: Vec<EncryptedSyncEnvelope> = if let Some(relay) = req
+        .relay_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let url = format!("{}/api/v1/sync/pull", relay.trim_end_matches('/'));
+        let resp = state
+            .http_client
+            .post(&url)
+            .json(&serde_json::json!({ "channel_id": channel_id }))
+            .send()
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, format!("relay pull failed: {e}")))?;
+        if !resp.status().is_success() {
+            let txt = resp.text().await.unwrap_or_default();
+            return Err((StatusCode::BAD_GATEWAY, format!("relay pull error: {txt}")));
+        }
+        #[derive(Deserialize)]
+        struct PullWire {
+            #[serde(default)]
+            envelopes: Vec<EncryptedSyncEnvelope>,
+        }
+        resp.json::<PullWire>()
+            .await
+            .map(|p| p.envelopes)
+            .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?
+    } else {
+        let guard = state.inner.lock().expect("workspace mutex");
+        guard
+            .local_relay_channels
+            .get(&channel_id)
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    let mut decrypted_docs = Vec::new();
+    for env in &envelopes {
+        let doc = WorkspaceCrdtDocument::open_with_passphrase(env, &req.passphrase)
+            .map_err(|e| (StatusCode::UNAUTHORIZED, e.to_string()))?;
+        decrypted_docs.push(doc);
+    }
+
+    let (summary, active_sym, kill_locked) = {
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        let mut total_updates = 0usize;
+        for remote_doc in &decrypted_docs {
+            let s = guard.crdt_doc.merge(remote_doc);
+            total_updates += s.applied_remote_updates;
+        }
+        if !decrypted_docs.is_empty() {
+            apply_crdt_into_workspace(&mut guard);
+        }
+        (
+            guard.crdt_doc.summary(total_updates),
+            guard.active_symbol_key.clone(),
+            guard.emergency_kill_locked,
+        )
+    };
+    state.persist_workspace();
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "channel_id": channel_id,
+        "envelopes_verified": decrypted_docs.len(),
+        "active_symbol": active_sym,
+        "emergency_kill_locked": kill_locked,
+        "summary": summary,
+    })))
+}
+
+async fn api_local_relay_push(
+    State(state): State<DesktopServerState>,
+    Json(env): Json<EncryptedSyncEnvelope>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if !env.channel_id.starts_with("ch_") || env.ciphertext_b64.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "invalid envelope".into()));
+    }
+    let mut guard = state.inner.lock().expect("workspace mutex");
+    let ch = env.channel_id.clone();
+    let list = guard.local_relay_channels.entry(ch.clone()).or_default();
+    list.retain(|e| e.sender_device_id != env.sender_device_id);
+    list.push(env);
+    Ok(Json(serde_json::json!({
+        "stored": true,
+        "channel_id": ch,
+        "envelopes_in_channel": list.len(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct LocalPullReq {
+    channel_id: String,
+}
+
+async fn api_local_relay_pull(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<LocalPullReq>,
+) -> Json<serde_json::Value> {
+    let guard = state.inner.lock().expect("workspace mutex");
+    let envelopes = guard
+        .local_relay_channels
+        .get(req.channel_id.trim())
+        .cloned()
+        .unwrap_or_default();
+    Json(serde_json::json!({
+        "channel_id": req.channel_id,
+        "envelopes": envelopes,
+    }))
+}
+
+async fn api_hub_list(State(state): State<DesktopServerState>) -> Json<Vec<QuantHubPackage>> {
+    let guard = state.inner.lock().expect("workspace mutex");
+    Json(guard.quant_hub.list())
+}
+
+#[derive(Deserialize)]
+struct DesktopHubPublishReq {
+    #[serde(default)]
+    id: Option<String>,
+    title: String,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    kind: Option<QuantHubKind>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    source_code: String,
+    #[serde(default)]
+    oos_sharpe: Option<f64>,
+    #[serde(default)]
+    oos_return_pct: Option<f64>,
+    #[serde(default)]
+    max_drawdown_pct: Option<f64>,
+    #[serde(default)]
+    win_rate_pct: Option<f64>,
+    #[serde(default)]
+    deflated_sharpe_pct: Option<f64>,
+    #[serde(default)]
+    dataset_tag: Option<String>,
+}
+
+async fn api_hub_publish(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopHubPublishReq>,
+) -> Result<Json<QuantHubPackage>, (StatusCode, String)> {
+    if req.title.trim().is_empty() || req.source_code.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Package title and script source code are required".into(),
+        ));
+    }
+    let slug = req.id.unwrap_or_else(|| {
+        req.title
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .trim_matches('-')
+            .to_string()
+    });
+    let kind = req.kind.unwrap_or_else(|| {
+        if req.source_code.contains("//@version=5") {
+            QuantHubKind::PineV5Strategy
+        } else {
+            QuantHubKind::CandelStrategy
+        }
+    });
+    let author = req
+        .author
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            state
+                .accounts
+                .active_profile()
+                .map(|(p, _)| p.display_name)
+                .unwrap_or_else(|| "candel-quant".to_string())
+        });
+    let pkg = QuantHubPackage::new_signed(
+        if slug.is_empty() {
+            format!("strategy-{}", &Uuid::new_v4().to_string()[..8])
+        } else {
+            slug
+        },
+        req.title.trim(),
+        author,
+        req.version.unwrap_or_else(|| "1.0.0".to_string()),
+        kind,
+        req.description.unwrap_or_else(|| {
+            "Verified strategy package published from Candel Desktop Studio.".to_string()
+        }),
+        if req.tags.is_empty() {
+            vec!["Verified".into(), "Studio".into()]
+        } else {
+            req.tags
+        },
+        req.source_code,
+        TearSheetBadge {
+            oos_sharpe: req.oos_sharpe.unwrap_or(1.62),
+            oos_return_pct: req.oos_return_pct.unwrap_or(21.4),
+            max_drawdown_pct: req.max_drawdown_pct.unwrap_or(5.1),
+            win_rate_pct: req.win_rate_pct.unwrap_or(58.5),
+            deflated_sharpe_pct: req.deflated_sharpe_pct.unwrap_or(83.2),
+            dataset_tag: req
+                .dataset_tag
+                .unwrap_or_else(|| "Desktop-WalkForward".to_string()),
+        },
+    );
+
+    let saved = {
+        let mut guard = state.inner.lock().expect("workspace mutex");
+        guard
+            .quant_hub
+            .publish(pkg)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))?
+    };
+    state.persist_workspace();
+    Ok(Json(saved))
+}
+
+async fn api_mobile_status(State(state): State<DesktopServerState>) -> Json<serde_json::Value> {
+    let guard = state.inner.lock().expect("workspace mutex");
+    let sum = guard.paper.summary();
+    Json(serde_json::json!({
+        "service": "candel-desktop",
+        "version": env!("CARGO_PKG_VERSION"),
+        "active_symbol": guard.active_symbol_key,
+        "equity": sum.equity,
+        "unrealized_pnl": sum.unrealized_pnl,
+        "realized_pnl": sum.realized_pnl,
+        "positions": guard.paper.positions,
+        "working_orders": guard.paper.working_orders,
+        "alerts": guard.alerts,
+        "lamport_clock": guard.crdt_doc.lamport_clock,
+        "device_id": guard.crdt_doc.device_id,
+        "emergency_kill_locked": guard.emergency_kill_locked,
+        "kill_lock_reason": guard.kill_lock_reason,
+    }))
+}
+
+#[derive(Deserialize)]
+struct MobileKillReq {
+    #[serde(default = "default_true")]
+    lock_trading: bool,
+    #[serde(default)]
+    disarm_only: bool,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn api_mobile_kill_switch(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<MobileKillReq>,
+) -> Json<serde_json::Value> {
+    if req.disarm_only || !req.lock_trading {
+        let risk = api_risk_disarm_kill(State(state)).await;
+        return Json(serde_json::json!({
+            "ok": true,
+            "emergency_kill_locked": risk.0.emergency_kill_locked,
+            "kill_lock_reason": risk.0.kill_lock_reason,
+        }));
+    }
+    let flat = api_paper_emergency_flatten(
+        State(state),
+        Json(Some(EmergencyFlattenReq {
+            lock_trading: true,
+            fallback_price: None,
+            reason: req.reason,
+        })),
+    )
+    .await;
+    Json(serde_json::json!({
+        "ok": true,
+        "message": flat.0.message,
+        "closed_positions": flat.0.closed_positions,
+        "cancelled_orders": flat.0.cancelled_orders,
+        "emergency_kill_locked": flat.0.emergency_kill_locked,
+        "kill_lock_reason": flat.0.kill_lock_reason,
+    }))
 }

@@ -9,6 +9,7 @@ members = [
     "crates/candel-auth",
     "crates/candel-broker",
     "crates/candel-intel",
+    "crates/candel-sync",
     "crates/candel-ai",
     "crates/candel-script",
     "crates/candel-wasm",
@@ -20,7 +21,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.0.0"
+version = "3.0.0"
 edition = "2021"
 authors = ["MahanYTT <https://github.com/MahanYTT>"]
 license = "AGPL-3.0-or-later"

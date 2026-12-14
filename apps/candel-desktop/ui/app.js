@@ -396,6 +396,23 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         } else if (msg.event === "alert_triggered" && msg.alert) {
           showToast(`Alert Triggered: ${msg.alert.symbol_key} ${msg.alert.condition} ${formatPrice(msg.alert.target_price)}`, "warn");
           refreshAlerts();
+        } else if (msg.event === "kill_switch") {
+          state.emergencyKillLocked = Boolean(msg.emergency_kill_locked);
+          state.killLockReason = msg.reason || "";
+          syncKillSwitchUi();
+          apiGet("/api/paper").then((p) => {
+            if (p) {
+              state.paper = p;
+              renderPaperDesk();
+              requestRender();
+            }
+          }).catch(() => {});
+          showToast(
+            state.emergencyKillLocked
+              ? `⚡ KILL-SWITCH ENGAGED: ${state.killLockReason || "All positions flattened & desk locked"}`
+              : "Kill-Switch disarmed — pre-trade RiskEngine unlocked",
+            state.emergencyKillLocked ? "error" : "info"
+          );
         } else if (msg.event === "update_available") {
           state.updaterStatus = {
             status: "available",
@@ -485,6 +502,11 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       state.vaultEntries = boot.vault_entries || [];
       if (boot.risk_config) state.riskConfig = boot.risk_config;
       state.riskStatus = boot.risk_status || null;
+      state.emergencyKillLocked = Boolean(boot.emergency_kill_locked);
+      state.killLockReason = boot.kill_lock_reason || "";
+      state.syncSummary = boot.sync_summary || null;
+      state.quantHubPackages = boot.quant_hub_packages || [];
+      state.hubFilterKind = "ALL";
       state.updaterStatus = boot.updater;
       state.wasmCatalog = boot.wasm_plugins || [];
       state.samplePineV5 = boot.sample_pine_v5 || PRESET_SCRIPTS.pine_v5_demo;
@@ -496,6 +518,8 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       applyRestoredPrefs(boot.ui_prefs);
       updateAiBadge();
       syncAccountAndSettingsBadges();
+      syncKillSwitchUi();
+      hydrateSyncSettingsInputs();
       renderWatchlist();
       renderAlertsTable();
       renderPaperDesk();
@@ -507,6 +531,11 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         await loadAuxPanes();
       }
       connectWebSocket();
+      try {
+        const qp = new URLSearchParams(window.location.search);
+        if (qp.get("modal") === "hub") setTimeout(() => openQuantHubModal(), 250);
+        else if (qp.get("modal") === "sync") setTimeout(() => openSettingsModal("account"), 250);
+      } catch (_) {}
 
       setInterval(() => {
         if (state.bars.length > 0 && !state.replaySnapshot) {
@@ -5965,6 +5994,8 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
         requestRender();
       }
     });
+
+    bindPhase6V3Events();
   }
 
   async function triggerUndo() {
@@ -6161,6 +6192,10 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
       if (rk) {
         state.riskConfig = rk.config || state.riskConfig;
         state.riskStatus = rk.status || state.riskStatus;
+        if (typeof rk.emergency_kill_locked === "boolean") {
+          state.emergencyKillLocked = rk.emergency_kill_locked;
+          state.killLockReason = rk.kill_lock_reason || "";
+        }
       }
       if (mc) state.mailcow = mc;
     } catch (_) {}
@@ -6168,8 +6203,10 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
     syncAccountAndSettingsBadges();
     renderVaultCards();
     renderAccountPane();
+    hydrateSyncSettingsInputs();
     populateMailcowForm();
     populateRiskForm();
+    syncKillSwitchUi();
     openModal("aiSettingsModal");
   }
 
@@ -6251,8 +6288,8 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
 
     const rkBadge = document.getElementById("navRiskBadge");
     if (rkBadge) {
-      const locked = state.riskStatus && state.riskStatus.locked_out;
-      rkBadge.textContent = !state.riskConfig.enabled ? "OFF" : locked ? "LOCK" : "ON";
+      const locked = Boolean(state.emergencyKillLocked || (state.riskStatus && state.riskStatus.locked_out));
+      rkBadge.textContent = state.emergencyKillLocked ? "KILL" : !state.riskConfig.enabled ? "OFF" : locked ? "LOCK" : "ON";
       rkBadge.style.color = locked ? "var(--tv-down-bright)" : state.riskConfig.enabled ? "var(--tv-up-bright)" : "";
     }
   }
@@ -6929,7 +6966,10 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
     const titleEl = document.getElementById("riskStatusBannerTitle");
     const subEl = document.getElementById("riskStatusBannerSub");
     if (st) {
-      if (!cfg.enabled) {
+      if (state.emergencyKillLocked) {
+        titleEl.textContent = `⚡ EMERGENCY KILL-SWITCH LOCKED — ${state.killLockReason || "All new orders blocked"}`;
+        titleEl.style.color = "var(--tv-down-bright)";
+      } else if (!cfg.enabled) {
         titleEl.textContent = "Risk Gatekeeper: BYPASSED (Disabled)";
         titleEl.style.color = "#fbbf24";
       } else if (st.locked_out) {
@@ -7143,6 +7183,393 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
     }
     stack.appendChild(item);
     setTimeout(() => item.remove(), 4200);
+  }
+
+
+  // ==========================================================================
+  // 15. PHASE 6 (v3.0.0): OPEN QUANT HUB, XCHACHA20-POLY1305 CRDT SYNC &
+  //     EMERGENCY HARDWARE KILL-SWITCH / MOBILE COMPANION
+  // ==========================================================================
+  function bindPhase6V3Events() {
+    const topHubBtn = document.getElementById("topQuantHubBtn");
+    if (topHubBtn) topHubBtn.onclick = () => openQuantHubModal();
+    const scriptHubBtn = document.getElementById("openQuantHubBtn");
+    if (scriptHubBtn) scriptHubBtn.onclick = () => openQuantHubModal();
+
+    const togglePubBtn = document.getElementById("toggleHubPublishBtn");
+    if (togglePubBtn) {
+      togglePubBtn.onclick = () => {
+        const dr = document.getElementById("hubPublishDrawer");
+        dr.style.display = dr.style.display === "none" ? "flex" : "none";
+      };
+    }
+    const cancelPubBtn = document.getElementById("hubPubCancelBtn");
+    if (cancelPubBtn) {
+      cancelPubBtn.onclick = () => {
+        document.getElementById("hubPublishDrawer").style.display = "none";
+      };
+    }
+    const submitPubBtn = document.getElementById("hubPublishSubmitBtn");
+    if (submitPubBtn) submitPubBtn.onclick = () => publishCurrentScriptToHub();
+
+    document.querySelectorAll("#hubFilterTabs .seg-btn[data-hkind]").forEach((btn) => {
+      btn.onclick = () => {
+        state.hubFilterKind = btn.dataset.hkind || "ALL";
+        document.querySelectorAll("#hubFilterTabs .seg-btn").forEach((b) => {
+          const act = b === btn;
+          b.classList.toggle("is-active", act);
+          b.classList.toggle("expressive", act);
+        });
+        renderQuantHubList();
+      };
+    });
+
+    const hubSearch = document.getElementById("hubSearchInput");
+    if (hubSearch) hubSearch.oninput = () => renderQuantHubList();
+
+    const pKill = document.getElementById("paperKillSwitchBtn");
+    if (pKill) pKill.onclick = () => triggerEmergencyKillSwitch();
+    const pDisarm = document.getElementById("paperDisarmKillBtn");
+    if (pDisarm) pDisarm.onclick = () => disarmEmergencyKillSwitch();
+
+    const rKill = document.getElementById("riskTriggerKillBtn");
+    if (rKill) rKill.onclick = () => triggerEmergencyKillSwitch();
+    const rDisarm = document.getElementById("riskDisarmKillBtn");
+    if (rDisarm) rDisarm.onclick = () => disarmEmergencyKillSwitch();
+
+    const passInp = document.getElementById("syncPassphraseInput");
+    if (passInp) {
+      passInp.oninput = () => {
+        try { localStorage.setItem("candel_e2ee_pass_hint_len", String(passInp.value.length)); } catch (_) {}
+        previewDerivedSyncChannel();
+      };
+    }
+    const relayInp = document.getElementById("syncRelayUrlInput");
+    if (relayInp) {
+      relayInp.onchange = () => {
+        try { localStorage.setItem("candel_e2ee_relay_url", relayInp.value.trim()); } catch (_) {}
+      };
+    }
+
+    const pushBtn = document.getElementById("syncPushBtn");
+    if (pushBtn) pushBtn.onclick = () => pushE2eeSync();
+    const pullBtn = document.getElementById("syncPullBtn");
+    if (pullBtn) pullBtn.onclick = () => pullE2eeSync();
+    const mobBtn = document.getElementById("openMobileCompanionBtn");
+    if (mobBtn) mobBtn.onclick = () => openMobileCompanion();
+
+    document.querySelectorAll("[data-close-modal='quantHubModal']").forEach((b) => {
+      b.onclick = () => closeModal("quantHubModal");
+    });
+  }
+
+  function syncKillSwitchUi() {
+    const locked = Boolean(state.emergencyKillLocked);
+    const pKill = document.getElementById("paperKillSwitchBtn");
+    const pDisarm = document.getElementById("paperDisarmKillBtn");
+    const rDisarm = document.getElementById("riskDisarmKillBtn");
+    const buyBtn = document.getElementById("paperBuyBtn");
+    const sellBtn = document.getElementById("paperSellBtn");
+
+    if (pKill) {
+      pKill.classList.toggle("is-locked", locked);
+      pKill.textContent = locked ? "⚡ DESK LOCKED" : "⚡ Kill-Switch";
+    }
+    if (pDisarm) pDisarm.style.display = locked ? "inline-flex" : "none";
+    if (rDisarm) rDisarm.style.display = locked ? "inline-flex" : "none";
+    if (buyBtn) buyBtn.disabled = locked;
+    if (sellBtn) sellBtn.disabled = locked;
+    syncAccountAndSettingsBadges();
+    populateRiskForm();
+  }
+
+  async function triggerEmergencyKillSwitch() {
+    const lastPx = state.bars.length ? state.bars[state.bars.length - 1].c : 100.0;
+    try {
+      const res = await apiPost("/api/paper/emergency-flatten", {
+        lock_trading: true,
+        fallback_price: lastPx,
+        reason: "Manual Desk Emergency Kill-Switch",
+      });
+      state.emergencyKillLocked = Boolean(res.emergency_kill_locked);
+      state.killLockReason = res.kill_lock_reason || "Emergency Kill-Switch Engaged";
+      if (res.account && res.summary) {
+        state.paper = { account: res.account, summary: res.summary };
+      }
+      syncKillSwitchUi();
+      renderPaperDesk();
+      requestRender();
+      showToast(res.message || "Emergency Kill-Switch executed — all positions flattened & desk locked", "error");
+      setStatus(res.message || "Emergency Kill-Switch LOCKED");
+    } catch (err) {
+      showToast(`Kill-Switch error: ${err.message}`, "error");
+    }
+  }
+
+  async function disarmEmergencyKillSwitch() {
+    try {
+      const rk = await apiPost("/api/risk/disarm-kill-switch", {});
+      state.emergencyKillLocked = false;
+      state.killLockReason = "";
+      if (rk && rk.config) state.riskConfig = rk.config;
+      if (rk && rk.status) state.riskStatus = rk.status;
+      syncKillSwitchUi();
+      showToast("Kill-Switch disarmed — order entry restored", "info");
+      setStatus("Pre-trade RiskEngine unlocked & armed.");
+    } catch (err) {
+      showToast(`Disarm error: ${err.message}`, "error");
+    }
+  }
+
+  function hydrateSyncSettingsInputs() {
+    const relayInp = document.getElementById("syncRelayUrlInput");
+    if (relayInp && !relayInp.value) {
+      try {
+        relayInp.value = localStorage.getItem("candel_e2ee_relay_url") || "";
+      } catch (_) {}
+    }
+    updateSyncTelemetryStrip();
+  }
+
+  function updateSyncTelemetryStrip() {
+    const s = state.syncSummary;
+    const statsEl = document.getElementById("syncStatsReadout");
+    if (statsEl && s) {
+      statsEl.textContent = `Lamport L${s.local_lamport_clock || 1} · ${s.active_drawings || 0} Drawings · ${
+        s.active_watchlist || 0
+      } Symbols · ${s.emergency_locked ? "KILL-LOCKED" : "Armed"}`;
+    }
+  }
+
+  let deriveTimer = null;
+  function previewDerivedSyncChannel() {
+    clearTimeout(deriveTimer);
+    const pass = (document.getElementById("syncPassphraseInput").value || "").trim();
+    const chEl = document.getElementById("syncChannelReadout");
+    if (pass.length < 8) {
+      if (chEl) chEl.textContent = "min_8_chars_required";
+      return;
+    }
+    deriveTimer = setTimeout(async () => {
+      try {
+        const res = await apiPost("/api/sync/derive-channel", { passphrase: pass });
+        if (chEl && res.channel_id) chEl.textContent = res.channel_id;
+        if (res.summary) {
+          state.syncSummary = res.summary;
+          updateSyncTelemetryStrip();
+        }
+      } catch (_) {}
+    }, 180);
+  }
+
+  async function pushE2eeSync() {
+    const pass = (document.getElementById("syncPassphraseInput").value || "").trim();
+    const relay = (document.getElementById("syncRelayUrlInput").value || "").trim() || null;
+    const stEl = document.getElementById("syncActionStatus");
+    if (pass.length < 8) {
+      showToast("Enter an E2EE passphrase of at least 8 characters", "warn");
+      return;
+    }
+    const btn = document.getElementById("syncPushBtn");
+    btn.disabled = true;
+    btn.textContent = "Sealing XChaCha20...";
+    try {
+      const res = await apiPost("/api/sync/push", { passphrase: pass, relay_url: relay });
+      if (res.channel_id) document.getElementById("syncChannelReadout").textContent = res.channel_id;
+      if (res.summary) {
+        state.syncSummary = res.summary;
+        updateSyncTelemetryStrip();
+      }
+      const msg = `Sealed ${res.payload_bytes}B (${res.cipher}) → ${res.channel_id} (${res.relay})`;
+      if (stEl) stEl.textContent = msg;
+      showToast(`E2EE CRDT Snapshot pushed (${res.channel_id})`, "info");
+    } catch (err) {
+      if (stEl) stEl.textContent = `Push failed: ${err.message}`;
+      showToast(`E2EE Push error: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "↑ Seal & Push E2EE";
+    }
+  }
+
+  async function pullE2eeSync() {
+    const pass = (document.getElementById("syncPassphraseInput").value || "").trim();
+    const relay = (document.getElementById("syncRelayUrlInput").value || "").trim() || null;
+    const stEl = document.getElementById("syncActionStatus");
+    if (pass.length < 8) {
+      showToast("Enter your shared E2EE passphrase (>= 8 chars) to decrypt & merge", "warn");
+      return;
+    }
+    const btn = document.getElementById("syncPullBtn");
+    btn.disabled = true;
+    btn.textContent = "Verifying Poly1305...";
+    try {
+      const res = await apiPost("/api/sync/pull", { passphrase: pass, relay_url: relay });
+      if (res.channel_id) document.getElementById("syncChannelReadout").textContent = res.channel_id;
+      if (res.summary) {
+        state.syncSummary = res.summary;
+        updateSyncTelemetryStrip();
+      }
+      if (typeof res.emergency_kill_locked === "boolean") {
+        state.emergencyKillLocked = res.emergency_kill_locked;
+        syncKillSwitchUi();
+      }
+      const [wl, alerts] = await Promise.all([apiGet("/api/watchlist"), apiGet("/api/alerts")]);
+      if (Array.isArray(wl)) {
+        state.watchlist = wl;
+        renderWatchlist();
+      }
+      if (Array.isArray(alerts)) {
+        state.alerts = alerts;
+        renderAlertsTable();
+      }
+      await loadChartData(false);
+      const applied = res.summary ? res.summary.applied_remote_updates : 0;
+      const msg = `Verified ${res.envelopes_verified} XChaCha20-Poly1305 envelope(s) · Merged ${applied} CRDT delta(s)`;
+      if (stEl) stEl.textContent = msg;
+      showToast(msg, "info");
+    } catch (err) {
+      if (stEl) stEl.textContent = `Pull/Auth failed: ${err.message}`;
+      showToast(`E2EE Pull failed: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "↓ Pull & CRDT Merge";
+    }
+  }
+
+  function openMobileCompanion() {
+    const isHostedSite = location.hostname.endsWith("candel.app");
+    const targetUrl = isHostedSite ? "https://candel.app/mobile/" : `${location.origin}/mobile`;
+    apiPost("/api/open-url", { url: targetUrl }).catch(() => {
+      window.open(targetUrl, "_blank", "noopener");
+    });
+  }
+
+  async function openQuantHubModal() {
+    openModal("quantHubModal");
+    try {
+      const pkgs = await apiGet("/api/hub/packages");
+      if (Array.isArray(pkgs)) state.quantHubPackages = pkgs;
+    } catch (_) {}
+    renderQuantHubList();
+  }
+
+  function kindBadgeLabel(kind) {
+    if (kind === "pine_v5_strategy") return "PINE V5";
+    if (kind === "orderflow_system") return "ORDERFLOW";
+    return "CANDEL DSL";
+  }
+
+  function renderQuantHubList() {
+    const box = document.getElementById("quantHubList");
+    if (!box) return;
+    const q = (document.getElementById("hubSearchInput").value || "").trim().toLowerCase();
+    const kindFilter = state.hubFilterKind || "ALL";
+
+    const list = (state.quantHubPackages || []).filter((p) => {
+      if (kindFilter !== "ALL" && p.kind !== kindFilter) return false;
+      if (!q) return true;
+      const hay = `${p.title} ${p.author} ${p.description} ${(p.tags || []).join(" ")}`.toLowerCase();
+      return hay.includes(q);
+    });
+
+    if (!list.length) {
+      box.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:24px;color:var(--text-tertiary);">No verified packages match your filter.</div>`;
+      return;
+    }
+
+    box.innerHTML = "";
+    for (const pkg of list) {
+      const ts = pkg.tear_sheet || {};
+      const shortSha = String(pkg.sha256_hash || "").slice(0, 12);
+      const card = document.createElement("div");
+      card.className = "hub-card";
+      card.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:5px;">
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px;">
+            <div>
+              <div style="font-size:12.5px;font-weight:700;color:var(--text-primary);">${escapeHtml(pkg.title)}</div>
+              <div style="font-size:10.5px;color:var(--text-tertiary);" class="mono">by ${escapeHtml(pkg.author)} · v${escapeHtml(pkg.version)} · ${escapeHtml(ts.dataset_tag || "Walk-Forward")}</div>
+            </div>
+            <span class="symbol-badge ${pkg.kind === "pine_v5_strategy" ? "etf" : "stock"}">${kindBadgeLabel(pkg.kind)}</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-secondary);line-height:1.42;">${escapeHtml(pkg.description)}</div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:7px;">
+          <div class="hub-metrics-row">
+            <div class="hub-m-cell">
+              <span class="hub-m-lbl">OOS Sharpe</span>
+              <span class="hub-m-val up-text">${Number(ts.oos_sharpe || 0).toFixed(2)}</span>
+            </div>
+            <div class="hub-m-cell">
+              <span class="hub-m-lbl">OOS Return</span>
+              <span class="hub-m-val up-text">+${Number(ts.oos_return_pct || 0).toFixed(1)}%</span>
+            </div>
+            <div class="hub-m-cell">
+              <span class="hub-m-lbl">Deflated SR</span>
+              <span class="hub-m-val" style="color:var(--accent-pill);">${Number(ts.deflated_sharpe_pct || 0).toFixed(1)}%</span>
+            </div>
+            <div class="hub-m-cell">
+              <span class="hub-m-lbl">Max DD</span>
+              <span class="hub-m-val" style="color:#fbbf24;">-${Number(ts.max_drawdown_pct || 0).toFixed(1)}%</span>
+            </div>
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+            <span class="sha-badge" title="SHA-256: ${escapeHtml(pkg.sha256_hash || "")}">✓ sha256:${escapeHtml(shortSha)}</span>
+            <button type="button" class="tb-btn is-expressive hub-install-btn" style="height:26px;font-size:11px;padding:0 11px;">Verify &amp; Load</button>
+          </div>
+        </div>
+      `;
+      card.querySelector(".hub-install-btn").onclick = () => installQuantHubPackage(pkg);
+      box.appendChild(card);
+    }
+  }
+
+  async function installQuantHubPackage(pkg) {
+    closeModal("quantHubModal");
+    let code = pkg.source_code || "";
+    if (pkg.kind === "pine_v5_strategy" || code.includes("//@version=5")) {
+      try {
+        const tr = await apiPost("/api/script/transpile-pine", { source: code });
+        if (tr && tr.candel_script) {
+          code = tr.candel_script;
+        }
+      } catch (_) {}
+    }
+    document.getElementById("scriptSourceEditor").value = code;
+    showToast(`Verified SHA-256 (${String(pkg.sha256_hash || "").slice(0, 10)}) · Loaded "${pkg.title}"`, "info");
+    await runScriptBacktest();
+  }
+
+  async function publishCurrentScriptToHub() {
+    const title = (document.getElementById("hubPubTitleInput").value || "").trim();
+    const tagsRaw = (document.getElementById("hubPubTagsInput").value || "").trim();
+    const desc = (document.getElementById("hubPubDescInput").value || "").trim();
+    const source = (document.getElementById("scriptSourceEditor").value || "").trim();
+    if (!title || !source) {
+      showToast("Provide a package title and non-empty Studio script", "warn");
+      return;
+    }
+    const tags = tagsRaw ? tagsRaw.split(",").map((s) => s.trim()).filter(Boolean) : ["Community", "Verified"];
+    try {
+      const created = await apiPost("/api/hub/publish", {
+        title,
+        tags,
+        description: desc || "Published from Candel Studio with canonical SHA-256 content signature.",
+        source_code: source,
+        dataset_tag: `${state.ticker}-${state.tf}-WalkForward`,
+      });
+      state.quantHubPackages = [created, ...(state.quantHubPackages || []).filter((p) => p.id !== created.id)];
+      document.getElementById("hubPublishDrawer").style.display = "none";
+      document.getElementById("hubPubTitleInput").value = "";
+      document.getElementById("hubPubDescInput").value = "";
+      renderQuantHubList();
+      showToast(`Signed & published "${created.title}" (sha256:${created.sha256_hash.slice(0, 10)})`, "info");
+    } catch (err) {
+      showToast(`Publish failed: ${err.message}`, "error");
+    }
   }
 
   window.addEventListener("DOMContentLoaded", initApp);

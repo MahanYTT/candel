@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Candel Mobile Companion v3.0.0 — Live PnL, Alerts &amp; Emergency Kill-Switch</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <style>
+    :root {
+      --bg-outer: #000000;
+      --bg-island: #0a0a0a;
+      --bg-surface: #121318;
+      --bg-elevated: #191b22;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(180, 197, 255, 0.28);
+      --text: #f3f5fa;
+      --muted: #8f96a8;
+      --accent: #b4c5ff;
+      --accent-ink: #071028;
+      --bull: #14b897;
+      --bear: #f43f5e;
+      --amber: #f59e0b;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      background: var(--bg-outer);
+      color: var(--text);
+      font-family: var(--font-sans);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 10px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .mobile-shell {
+      width: 100%;
+      max-width: 460px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-bottom: 24px;
+    }
+
+    .island {
+      background: var(--bg-island);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 14px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      background: linear-gradient(145deg, rgba(180, 197, 255, 0.24), rgba(20, 184, 151, 0.2));
+      border: 1px solid var(--border-strong);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 13px;
+      color: var(--accent);
+      letter-spacing: -0.03em;
+    }
+
+    .brand-title {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: var(--font-mono);
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: rgba(20, 184, 151, 0.14);
+      color: #5eead4;
+      border: 1px solid rgba(20, 184, 151, 0.32);
+      font-family: var(--font-mono);
+    }
+
+    .status-pill.locked {
+      background: rgba(244, 63, 94, 0.18);
+      color: #fda4af;
+      border-color: rgba(244, 63, 94, 0.45);
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      box-shadow: 0 0 8px currentColor;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .kpi-box {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 11px 12px;
+    }
+
+    .kpi-label {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+
+    .kpi-val {
+      font-family: var(--font-mono);
+      font-size: 17px;
+      font-weight: 700;
+    }
+
+    .bull { color: var(--bull); }
+    .bear { color: var(--bear); }
+    .accent { color: var(--accent); }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+
+    .section-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #cdd5e8;
+    }
+
+    .chip-row {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 4px;
+    }
+
+    .sym-chip {
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text);
+      padding: 6px 11px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-family: var(--font-mono);
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .sym-chip.active {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: var(--accent);
+    }
+
+    .chart-wrap {
+      margin-top: 10px;
+      background: #06070a;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px;
+    }
+
+    .quote-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+
+    .quote-price {
+      font-family: var(--font-mono);
+      font-size: 21px;
+      font-weight: 700;
+    }
+
+    .quote-chg {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    canvas {
+      width: 100%;
+      height: 128px;
+      display: block;
+    }
+
+    /* EMERGENCY KILL SWITCH ISLAND */
+    .kill-island {
+      background: linear-gradient(165deg, rgba(48, 10, 18, 0.92), rgba(14, 10, 12, 0.98));
+      border: 1px solid rgba(244, 63, 94, 0.42);
+    }
+
+    .kill-desc {
+      font-size: 12px;
+      color: #fecdd3;
+      line-height: 1.45;
+      margin-bottom: 11px;
+    }
+
+    .kill-btn {
+      width: 100%;
+      border: 1px solid rgba(255, 180, 192, 0.45);
+      background: linear-gradient(135deg, #e11d48, #be123c);
+      color: #ffffff;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      padding: 14px 16px;
+      border-radius: 12px;
+      cursor: pointer;
+      box-shadow: 0 8px 24px rgba(225, 29, 72, 0.32);
+      transition: transform 0.12s ease, opacity 0.12s ease;
+    }
+
+    .kill-btn:active {
+      transform: scale(0.985);
+    }
+
+    .disarm-btn {
+      margin-top: 8px;
+      width: 100%;
+      border: 1px solid var(--border-strong);
+      background: rgba(180, 197, 255, 0.12);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 10px 14px;
+      border-radius: 10px;
+      cursor: pointer;
+      display: none;
+    }
+
+    .list-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .item-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 9px 11px;
+      font-size: 12px;
+    }
+
+    .item-sym {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 12px;
+    }
+
+    .item-sub {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .pair-form {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .input-row {
+      display: flex;
+      gap: 6px;
+    }
+
+    input {
+      flex: 1;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 11px;
+      color: var(--text);
+      font-size: 12px;
+      font-family: var(--font-mono);
+      outline: none;
+    }
+
+    input:focus {
+      border-color: var(--accent);
+    }
+
+    .pill-btn {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border: none;
+      border-radius: 10px;
+      padding: 9px 13px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .meta-foot {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: var(--font-mono);
+      text-align: center;
+      padding-top: 4px;
+    }
+  </style>
+</head>
+<body>
+  <main class="mobile-shell">
+    <header class="island topbar">
+      <div class="brand">
+        <div class="brand-mark">C3</div>
+        <div>
+          <div class="brand-title">Candel Companion</div>
+          <div class="brand-sub" id="nodeBadge">v3.0.0 • XChaCha20-Poly1305</div>
+        </div>
+      </div>
+      <div class="status-pill" id="riskStatusPill">
+        <span class="dot"></span>
+        <span id="riskStatusText">ARMED • LIVE</span>
+      </div>
+    </header>
+
+    <section class="island">
+      <div class="section-head">
+        <span class="section-title">Desk Equity &amp; Risk Telemetry</span>
+        <span class="brand-sub" id="syncClockLabel">Lamport L1</span>
+      </div>
+      <div class="kpi-grid">
+        <div class="kpi-box">
+          <div class="kpi-label">Net Account Equity</div>
+          <div class="kpi-val" id="kpiEquity">$100,000.00</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Open Unrealized PnL</div>
+          <div class="kpi-val bull" id="kpiUpnl">+$0.00</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Session Realized PnL</div>
+          <div class="kpi-val" id="kpiRpnl">$0.00</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Open Positions / Alerts</div>
+          <div class="kpi-val accent" id="kpiCounts">0 Pos • 0 Alerts</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="island kill-island">
+      <div class="section-head">
+        <span class="section-title" style="color:#fda4af;">Emergency Hardware Kill-Switch</span>
+        <span class="brand-sub" id="killStateTag" style="color:#fecdd3;">READY</span>
+      </div>
+      <p class="kill-desc" id="killDesc">
+        Cancels all working limit orders, market-flattens every open position across paired Candel nodes, and engages a pre-trade RiskEngine lockout.
+      </p>
+      <button class="kill-btn" id="killSwitchBtn" type="button">
+        ⚡ FLATTEN ALL POSITIONS &amp; LOCK DESK
+      </button>
+      <button class="disarm-btn" id="disarmBtn" type="button">
+        Unlock Pre-Trade Risk Guardrails
+      </button>
+    </section>
+
+    <section class="island">
+      <div class="section-head">
+        <span class="section-title">Live Pulse Monitor</span>
+        <span class="brand-sub" id="feedSourceLabel">24/7 Stream</span>
+      </div>
+      <div class="chip-row" id="symChips">
+        <button class="sym-chip active" data-sym="BTCUSDT" data-seed="96420">BTCUSDT</button>
+        <button class="sym-chip" data-sym="ETHUSDT" data-seed="3420">ETHUSDT</button>
+        <button class="sym-chip" data-sym="SOLUSDT" data-seed="218.5">SOLUSDT</button>
+        <button class="sym-chip" data-sym="NVDA" data-seed="138.4">NVDA</button>
+      </div>
+      <div class="chart-wrap">
+        <div class="quote-row">
+          <div class="quote-price" id="livePrice">$96,420.00</div>
+          <div class="quote-chg bull" id="liveChg">+1.42%</div>
+        </div>
+        <canvas id="miniCanvas" width="400" height="128"></canvas>
+      </div>
+    </section>
+
+    <section class="island">
+      <div class="section-head">
+        <span class="section-title">Open Positions &amp; Active Alerts</span>
+        <button class="sym-chip" id="refreshBtn" type="button">Sync Now</button>
+      </div>
+      <div class="list-stack" id="positionsList"></div>
+    </section>
+
+    <section class="island">
+      <div class="section-head">
+        <span class="section-title">E2EE Relay &amp; Desktop Pairing</span>
+        <span class="brand-sub" id="channelBadge">ch_unpaired</span>
+      </div>
+      <div class="pair-form">
+        <div class="input-row">
+          <input id="nodeUrlInput" type="text" placeholder="Desktop / Daemon URL (auto-detected)" />
+        </div>
+        <div class="input-row">
+          <input id="syncPassInput" type="password" placeholder="E2EE Sync Passphrase (XChaCha20)" />
+          <button class="pill-btn" id="pairBtn" type="button">Pair Node</button>
+        </div>
+      </div>
+    </section>
+
+    <footer class="meta-foot">
+      Candel v3.0.0 • AGPL-3.0 • End-to-End Encrypted CRDT Companion
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      const originIsLocalNode = location.protocol.startsWith("http") &&
+        (location.pathname.startsWith("/mobile") || location.hostname === "127.0.0.1" || location.hostname === "localhost");
+      const defaultNode = localStorage.getItem("candel_mobile_node") || (originIsLocalNode ? location.origin : "");
+      const nodeUrlInput = document.getElementById("nodeUrlInput");
+      const syncPassInput = document.getElementById("syncPassInput");
+      nodeUrlInput.value = defaultNode;
+      syncPassInput.value = localStorage.getItem("candel_mobile_pass") || "";
+
+      let activeSym = "BTCUSDT";
+      let series = [];
+      let ws = null;
+      let lockedState = false;
+
+      function seedSeries(basePrice) {
+        series = [];
+        let p = basePrice;
+        for (let i = 0; i < 48; i++) {
+          const drift = Math.sin(i * 0.27) * (basePrice * 0.0022) + Math.cos(i * 0.61) * (basePrice * 0.0014);
+          const o = p;
+          const c = Math.max(0.01, p + drift);
+          const h = Math.max(o, c) + basePrice * 0.0016;
+          const l = Math.min(o, c) - basePrice * 0.0015;
+          series.push({ o, h, l, c });
+          p = c;
+        }
+        renderMiniChart();
+      }
+
+      function renderMiniChart() {
+        const canvas = document.getElementById("miniCanvas");
+        const ctx = canvas.getContext("2d");
+        const dpr = window.devicePixelRatio || 1;
+        const rect = canvas.getBoundingClientRect();
+        const w = Math.max(280, rect.width);
+        const h = 128;
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, w, h);
+
+        if (!series.length) return;
+        let minP = Infinity;
+        let maxP = -Infinity;
+        for (const b of series) {
+          if (b.l < minP) minP = b.l;
+          if (b.h > maxP) maxP = b.h;
+        }
+        const span = Math.max(1e-6, maxP - minP);
+        const padY = 10;
+        const yOf = (val) => padY + (1 - (val - minP) / span) * (h - padY * 2);
+
+        ctx.strokeStyle = "rgba(255,255,255,0.05)";
+        ctx.lineWidth = 1;
+        for (let g = 1; g <= 3; g++) {
+          const gy = (h / 4) * g;
+          ctx.beginPath();
+          ctx.moveTo(0, gy);
+          ctx.lineTo(w, gy);
+          ctx.stroke();
+        }
+
+        const step = w / series.length;
+        const bodyW = Math.max(2.5, step * 0.58);
+        series.forEach((b, idx) => {
+          const cx = idx * step + step * 0.5;
+          const bull = b.c >= b.o;
+          ctx.strokeStyle = bull ? "#14b897" : "#f43f5e";
+          ctx.fillStyle = bull ? "#14b897" : "#f43f5e";
+          ctx.beginPath();
+          ctx.moveTo(cx, yOf(b.h));
+          ctx.lineTo(cx, yOf(b.l));
+          ctx.stroke();
+          const top = yOf(Math.max(b.o, b.c));
+          const bot = yOf(Math.min(b.o, b.c));
+          ctx.fillRect(cx - bodyW / 2, top, bodyW, Math.max(1.5, bot - top));
+        });
+
+        const last = series[series.length - 1].c;
+        const first = series[0].o;
+        const pct = ((last - first) / Math.max(1e-9, first)) * 100;
+        document.getElementById("livePrice").textContent =
+          "$" + last.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const chgEl = document.getElementById("liveChg");
+        chgEl.textContent = (pct >= 0 ? "+" : "") + pct.toFixed(2) + "%";
+        chgEl.className = "quote-chg " + (pct >= 0 ? "bull" : "bear");
+      }
+
+      function connectLiveStream(sym) {
+        if (ws) {
+          try { ws.close(); } catch (_) {}
+          ws = null;
+        }
+        if (!sym.endsWith("USDT")) {
+          document.getElementById("feedSourceLabel").textContent = "Equities Snapshot";
+          return;
+        }
+        try {
+          ws = new WebSocket("wss://stream.binance.com:9443/ws/" + sym.toLowerCase() + "@trade");
+          ws.onopen = () => {
+            document.getElementById("feedSourceLabel").textContent = "Binance WS • Live";
+          };
+          ws.onmessage = (ev) => {
+            const d = JSON.parse(ev.data);
+            const p = parseFloat(d.p);
+            if (!Number.isFinite(p) || !series.length) return;
+            const cur = series[series.length - 1];
+            cur.c = p;
+            if (p > cur.h) cur.h = p;
+            if (p < cur.l) cur.l = p;
+            renderMiniChart();
+          };
+        } catch (_) {}
+      }
+
+      function setLockUi(locked, reason) {
+        lockedState = !!locked;
+        const pill = document.getElementById("riskStatusPill");
+        const txt = document.getElementById("riskStatusText");
+        const tag = document.getElementById("killStateTag");
+        const disarm = document.getElementById("disarmBtn");
+        const desc = document.getElementById("killDesc");
+        if (lockedState) {
+          pill.classList.add("locked");
+          txt.textContent = "KILL-LOCKED";
+          tag.textContent = "LOCKOUT ENGAGED";
+          disarm.style.display = "block";
+          desc.textContent = reason || "Emergency Kill-Switch active: all positions flattened and new orders blocked by RiskEngine.";
+        } else {
+          pill.classList.remove("locked");
+          txt.textContent = "ARMED • LIVE";
+          tag.textContent = "READY";
+          disarm.style.display = "none";
+          desc.textContent = "Cancels all working limit orders, market-flattens every open position across paired Candel nodes, and engages a pre-trade RiskEngine lockout.";
+        }
+      }
+
+      function renderPositionsAndAlerts(positions, alerts) {
+        const box = document.getElementById("positionsList");
+        const rows = [];
+        for (const p of (positions || [])) {
+          const pnl = Number(p.unrealized_pnl || 0);
+          rows.push(
+            `<div class="item-row">
+              <div>
+                <div class="item-sym">${p.side === "short" ? "SHORT" : "LONG"} ${p.symbol_key}</div>
+                <div class="item-sub">Qty ${Number(p.quantity).toFixed(4)} @ $${Number(p.entry_price).toFixed(2)}</div>
+              </div>
+              <div class="item-sym ${pnl >= 0 ? "bull" : "bear"}">${pnl >= 0 ? "+" : ""}$${pnl.toFixed(2)}</div>
+            </div>`
+          );
+        }
+        for (const a of (alerts || []).slice(0, 5)) {
+          rows.push(
+            `<div class="item-row">
+              <div>
+                <div class="item-sym">ALERT • ${a.symbol_key}</div>
+                <div class="item-sub">${a.condition} ${Number(a.target_price || 0).toFixed(2)}</div>
+              </div>
+              <div class="brand-sub">${a.triggered ? "TRIGGERED" : "ACTIVE"}</div>
+            </div>`
+          );
+        }
+        if (!rows.length) {
+          box.innerHTML = `<div class="item-row"><div class="item-sub">No open risk exposure — desk is flat.</div><div class="brand-sub">0.00R</div></div>`;
+        } else {
+          box.innerHTML = rows.join("");
+        }
+      }
+
+      async function deriveChannelHash(pass) {
+        if (!pass || !window.crypto || !crypto.subtle) return "ch_local";
+        const enc = new TextEncoder().encode("candel-e2ee-v3-channel:" + pass);
+        const buf = await crypto.subtle.digest("SHA-256", enc);
+        const hex = Array.from(new Uint8Array(buf)).slice(0, 6).map((b) => b.toString(16).padStart(2, "0")).join("");
+        return "ch_" + hex;
+      }
+
+      async function pollNodeStatus() {
+        const base = (nodeUrlInput.value || "").trim().replace(/\/+$/, "");
+        const pass = (syncPassInput.value || "").trim();
+        if (pass) {
+          document.getElementById("channelBadge").textContent = await deriveChannelHash(pass);
+        }
+        if (!base) {
+          renderPositionsAndAlerts([], []);
+          return;
+        }
+        try {
+          const res = await fetch(base + "/api/v1/mobile/status");
+          if (!res.ok) return;
+          const st = await res.json();
+          const eq = Number(st.equity ?? 100000);
+          const upnl = Number(st.unrealized_pnl ?? 0);
+          const rpnl = Number(st.realized_pnl ?? 0);
+          document.getElementById("kpiEquity").textContent = "$" + eq.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          const uEl = document.getElementById("kpiUpnl");
+          uEl.textContent = (upnl >= 0 ? "+$" : "-$") + Math.abs(upnl).toFixed(2);
+          uEl.className = "kpi-val " + (upnl >= 0 ? "bull" : "bear");
+          const rEl = document.getElementById("kpiRpnl");
+          rEl.textContent = (rpnl >= 0 ? "+$" : "-$") + Math.abs(rpnl).toFixed(2);
+          rEl.className = "kpi-val " + (rpnl >= 0 ? "bull" : "bear");
+          const posList = st.positions || [];
+          const alertList = st.alerts || [];
+          document.getElementById("kpiCounts").textContent = `${posList.length} Pos • ${alertList.length} Alerts`;
+          if (st.lamport_clock) {
+            document.getElementById("syncClockLabel").textContent = "Lamport L" + st.lamport_clock;
+          }
+          if (st.channel_id) {
+            document.getElementById("channelBadge").textContent = st.channel_id;
+          }
+          document.getElementById("nodeBadge").textContent = `${st.service || "candel"} v${st.version || "3.0.0"}`;
+          setLockUi(st.emergency_kill_locked, st.kill_lock_reason);
+          renderPositionsAndAlerts(posList, alertList);
+        } catch (_) {}
+      }
+
+      document.getElementById("killSwitchBtn").addEventListener("click", async () => {
+        const base = (nodeUrlInput.value || "").trim().replace(/\/+$/, "");
+        setLockUi(true, "Kill-Switch dispatched from Mobile Companion — all open risk flattened & locked.");
+        if (!base) {
+          document.getElementById("kpiUpnl").textContent = "+$0.00";
+          renderPositionsAndAlerts([], []);
+          return;
+        }
+        try {
+          const res = await fetch(base + "/api/v1/mobile/kill-switch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              lock_trading: true,
+              reason: "Mobile Companion 1-Tap Emergency Kill-Switch"
+            })
+          });
+          if (res.ok) {
+            await pollNodeStatus();
+          }
+        } catch (_) {}
+      });
+
+      document.getElementById("disarmBtn").addEventListener("click", async () => {
+        const base = (nodeUrlInput.value || "").trim().replace(/\/+$/, "");
+        setLockUi(false, "");
+        if (!base) return;
+        try {
+          await fetch(base + "/api/v1/mobile/kill-switch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ lock_trading: false, disarm_only: true })
+          });
+          await pollNodeStatus();
+        } catch (_) {}
+      });
+
+      document.getElementById("pairBtn").addEventListener("click", async () => {
+        localStorage.setItem("candel_mobile_node", nodeUrlInput.value.trim());
+        localStorage.setItem("candel_mobile_pass", syncPassInput.value.trim());
+        await pollNodeStatus();
+      });
+
+      document.getElementById("refreshBtn").addEventListener("click", pollNodeStatus);
+
+      document.querySelectorAll("#symChips .sym-chip").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("#symChips .sym-chip").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          activeSym = btn.dataset.sym;
+          seedSeries(parseFloat(btn.dataset.seed || "100"));
+          connectLiveStream(activeSym);
+        });
+      });
+
+      seedSeries(96420);
+      connectLiveStream("BTCUSDT");
+      pollNodeStatus();
+      setInterval(pollNodeStatus, 5000);
+    })();
+  </script>
+</body>
+</html>

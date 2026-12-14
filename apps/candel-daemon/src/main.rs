@@ -6,10 +6,11 @@ mod mcp;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Query, State,
+        Query, Request, State,
     },
-    http::StatusCode,
-    response::IntoResponse,
+    http::{header, Method, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -24,8 +25,25 @@ use candel_core::{Candle, ChartState, CommandBus, Symbol, Timeframe};
 use candel_feed::{BinanceFeed, FeedEvent, MarketRouter};
 use candel_script::{SandboxLimits, ScriptEngine, ScriptOutput};
 use candel_store::LocalCandleStore;
+use candel_sync::{EncryptedSyncEnvelope, QuantHubPackage, QuantHubRegistry};
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+const MOBILE_HTML: &str = include_str!("../../candel-site/mobile/index.html");
+const MOBILE_MANIFEST: &str = include_str!("../../candel-site/mobile/manifest.webmanifest");
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct DaemonRelayStore {
+    /// Keyed by blinded `channel_id` (`ch_<20 hex>`). Daemon never knows passphrase or plaintext.
+    channels: HashMap<String, Vec<EncryptedSyncEnvelope>>,
+    emergency_kill_locked: bool,
+    kill_lock_reason: String,
+}
 use tokio::sync::broadcast;
 use tracing::info;
 
@@ -39,6 +57,9 @@ struct AppState {
     copilot: ChartCopilot,
     council: MarketCouncil,
     accounts: AccountManager,
+    relay: Arc<Mutex<DaemonRelayStore>>,
+    quant_hub: Arc<Mutex<QuantHubRegistry>>,
+    data_dir: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -184,6 +205,15 @@ async fn main() {
         });
     }
 
+    let relay_init: DaemonRelayStore = std::fs::read_to_string(data_dir.join("e2ee_relay_v3.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let hub_init: QuantHubRegistry = std::fs::read_to_string(data_dir.join("quant_hub_v3.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(QuantHubRegistry::seeded);
+
     let state = AppState {
         cmd_tx,
         feed_tx,
@@ -193,6 +223,9 @@ async fn main() {
         copilot: ChartCopilot::new(),
         council: MarketCouncil::new(),
         accounts: AccountManager::new(data_dir.join("accounts_v1.json")),
+        relay: Arc::new(Mutex::new(relay_init)),
+        quant_hub: Arc::new(Mutex::new(hub_init)),
+        data_dir: data_dir.clone(),
     };
 
     let app = Router::new()
@@ -210,8 +243,22 @@ async fn main() {
         .route("/api/v1/auth/login", post(daemon_auth_login))
         .route("/api/v1/cluster/sweep", post(daemon_cluster_sweep))
         .route("/api/v1/cluster/portfolio", post(daemon_cluster_portfolio))
+        .route("/api/v1/sync/push", post(daemon_sync_push))
+        .route("/api/v1/sync/pull", post(daemon_sync_pull))
+        .route(
+            "/api/v1/hub/packages",
+            get(daemon_hub_list).post(daemon_hub_publish),
+        )
+        .route("/api/v1/hub/publish", post(daemon_hub_publish))
+        .route("/api/v1/mobile/status", get(daemon_mobile_status))
+        .route("/api/v1/mobile/kill-switch", post(daemon_mobile_kill))
+        .route("/mobile", get(serve_mobile_html))
+        .route("/mobile/", get(serve_mobile_html))
+        .route("/mobile/manifest.webmanifest", get(serve_mobile_manifest))
+        .route("/manifest.webmanifest", get(serve_mobile_manifest))
         .route("/mcp", post(mcp_handler))
         .route("/api/v1/ws", get(ws_handler))
+        .layer(middleware::from_fn(cors_layer))
         .with_state(state);
 
     let port: u16 = std::env::var("CANDEL_PORT")
@@ -789,4 +836,239 @@ async fn daemon_cluster_portfolio(
         candel_backtest::run_portfolio_backtest(&req.assets, &req.script_source, &req.config)
             .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     Ok(Json(report))
+}
+
+async fn cors_layer(req: Request, next: Next) -> Response {
+    if req.method() == Method::OPTIONS {
+        return (
+            StatusCode::NO_CONTENT,
+            [
+                (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+                (header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, OPTIONS"),
+                (
+                    header::ACCESS_CONTROL_ALLOW_HEADERS,
+                    "Content-Type, Authorization",
+                ),
+            ],
+        )
+            .into_response();
+    }
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        header::HeaderValue::from_static("*"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        header::HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        header::HeaderValue::from_static("Content-Type, Authorization"),
+    );
+    res
+}
+
+async fn serve_mobile_html() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        MOBILE_HTML,
+    )
+        .into_response()
+}
+
+async fn serve_mobile_manifest() -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/manifest+json; charset=utf-8",
+        )],
+        MOBILE_MANIFEST,
+    )
+        .into_response()
+}
+
+#[derive(Serialize)]
+struct SyncRelayPushResp {
+    stored: bool,
+    channel_id: String,
+    envelopes_in_channel: usize,
+}
+
+async fn daemon_sync_push(
+    State(state): State<AppState>,
+    Json(env): Json<EncryptedSyncEnvelope>,
+) -> Result<Json<SyncRelayPushResp>, (StatusCode, String)> {
+    if !env.channel_id.starts_with("ch_") || env.ciphertext_b64.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "invalid blinded XChaCha20-Poly1305 sync envelope".into(),
+        ));
+    }
+    let (ch, count, raw_opt) = {
+        let mut guard = state
+            .relay
+            .lock()
+            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "relay mutex".into()))?;
+        let ch = env.channel_id.clone();
+        let list = guard.channels.entry(ch.clone()).or_default();
+        // Replace older snapshot from same sender device, retain up to 16 peer envelopes
+        list.retain(|e| e.sender_device_id != env.sender_device_id);
+        list.push(env);
+        if list.len() > 16 {
+            let drain = list.len() - 16;
+            list.drain(0..drain);
+        }
+        let count = list.len();
+        let raw = serde_json::to_string_pretty(&*guard).ok();
+        (ch, count, raw)
+    };
+    if let Some(raw) = raw_opt {
+        let _ = std::fs::write(state.data_dir.join("e2ee_relay_v3.json"), raw);
+    }
+    Ok(Json(SyncRelayPushResp {
+        stored: true,
+        channel_id: ch,
+        envelopes_in_channel: count,
+    }))
+}
+
+#[derive(Deserialize)]
+struct SyncRelayPullReq {
+    channel_id: String,
+}
+
+#[derive(Serialize)]
+struct SyncRelayPullResp {
+    channel_id: String,
+    envelopes: Vec<EncryptedSyncEnvelope>,
+}
+
+async fn daemon_sync_pull(
+    State(state): State<AppState>,
+    Json(req): Json<SyncRelayPullReq>,
+) -> Result<Json<SyncRelayPullResp>, (StatusCode, String)> {
+    let envelopes = {
+        let guard = state
+            .relay
+            .lock()
+            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "relay mutex".into()))?;
+        guard
+            .channels
+            .get(req.channel_id.trim())
+            .cloned()
+            .unwrap_or_default()
+    };
+    Ok(Json(SyncRelayPullResp {
+        channel_id: req.channel_id,
+        envelopes,
+    }))
+}
+
+async fn daemon_hub_list(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<QuantHubPackage>>, (StatusCode, String)> {
+    let guard = state
+        .quant_hub
+        .lock()
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "hub mutex".into()))?;
+    Ok(Json(guard.list()))
+}
+
+async fn daemon_hub_publish(
+    State(state): State<AppState>,
+    Json(pkg): Json<QuantHubPackage>,
+) -> Result<Json<QuantHubPackage>, (StatusCode, String)> {
+    let (saved, raw_opt) = {
+        let mut guard = state
+            .quant_hub
+            .lock()
+            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "hub mutex".into()))?;
+        let saved = guard
+            .publish(pkg)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        let raw = serde_json::to_string_pretty(&*guard).ok();
+        (saved, raw)
+    };
+    if let Some(raw) = raw_opt {
+        let _ = std::fs::write(state.data_dir.join("quant_hub_v3.json"), raw);
+    }
+    Ok(Json(saved))
+}
+
+async fn daemon_mobile_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let (locked, reason, channel_count) = state
+        .relay
+        .lock()
+        .map(|g| {
+            (
+                g.emergency_kill_locked,
+                g.kill_lock_reason.clone(),
+                g.channels.len(),
+            )
+        })
+        .unwrap_or((false, String::new(), 0));
+    Json(serde_json::json!({
+        "service": "candel-daemon",
+        "version": env!("CARGO_PKG_VERSION"),
+        "equity": 100_000.0,
+        "unrealized_pnl": 0.0,
+        "realized_pnl": 0.0,
+        "positions": [],
+        "alerts": [],
+        "relay_channels": channel_count,
+        "emergency_kill_locked": locked,
+        "kill_lock_reason": reason,
+    }))
+}
+
+#[derive(Deserialize)]
+struct DaemonMobileKillReq {
+    #[serde(default = "default_true")]
+    lock_trading: bool,
+    #[serde(default)]
+    disarm_only: bool,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn daemon_mobile_kill(
+    State(state): State<AppState>,
+    Json(req): Json<DaemonMobileKillReq>,
+) -> Json<serde_json::Value> {
+    let (locked, reason, raw_opt) = {
+        let mut guard = state.relay.lock().expect("relay mutex");
+        if req.disarm_only || !req.lock_trading {
+            guard.emergency_kill_locked = false;
+            guard.kill_lock_reason.clear();
+        } else {
+            guard.emergency_kill_locked = true;
+            guard.kill_lock_reason = req
+                .reason
+                .unwrap_or_else(|| "Daemon Emergency Kill-Switch Engaged".into());
+        }
+        let raw = serde_json::to_string_pretty(&*guard).ok();
+        (
+            guard.emergency_kill_locked,
+            guard.kill_lock_reason.clone(),
+            raw,
+        )
+    };
+    if let Some(raw) = raw_opt {
+        let _ = std::fs::write(state.data_dir.join("e2ee_relay_v3.json"), raw);
+    }
+    let _ = state.cmd_tx.send(
+        serde_json::json!({
+            "event": "kill_switch",
+            "emergency_kill_locked": locked,
+            "reason": reason,
+        })
+        .to_string(),
+    );
+    Json(serde_json::json!({
+        "ok": true,
+        "emergency_kill_locked": locked,
+        "kill_lock_reason": reason,
+    }))
 }

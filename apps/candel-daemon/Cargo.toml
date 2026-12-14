@@ -6,7 +6,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Ultra-lean ARM64/x86_64 backend daemon, Mailcow account server & MCP host for Candel (candel.app)."
+description = "Ultra-lean ARM64/x86_64 backend daemon, Mailcow account server, E2EE XChaCha20-Poly1305 CRDT relay & MCP host for Candel (candel.app)."
 
 [dependencies]
 candel-ai = { path = "../../crates/candel-ai" }
@@ -16,6 +16,7 @@ candel-core = { path = "../../crates/candel-core" }
 candel-feed = { path = "../../crates/candel-feed" }
 candel-script = { path = "../../crates/candel-script" }
 candel-store = { path = "../../crates/candel-store" }
+candel-sync = { path = "../../crates/candel-sync" }
 axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -115,7 +115,11 @@ fn main() {
     let addr = rt
         .block_on(server::start_loopback_server())
         .expect("failed to start Candel loopback engine");
-    let app_url = format!("http://{addr}/");
+    let boot_path = std::env::var("CANDEL_BOOT_PATH")
+        .ok()
+        .filter(|s| s.starts_with('/'))
+        .unwrap_or_else(|| "/".to_string());
+    let app_url = format!("http://{addr}{boot_path}");
 
     let event_loop = EventLoopBuilder::<ShellEvent>::with_user_event().build();
     let window = WindowBuilder::new()

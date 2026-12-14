@@ -1,4 +1,8 @@
-# Candel (`candel.app`) — Master Engineering Roadmap (`v1.0` → `v3.0`)
+# Candel (`candel.app`) — Master Engineering Roadmap (`v1.0` → `v5.0`)
+
+---
+
+# Part I: Generation I Platform (`v1.0` → `v3.0`) — 100% Shipped
 
 ## Shipped Baseline: `v1.0.0` GA *(Completed)*
 - **Core & Compute (`candel-core`, `candel-compute`, `candel-store`):** `1e-8` fixed-point `Price`/`Quantity`, unified `ChartCommand` event bus with 100% Human–AI parity, `O(1)` incremental indicators, Daily Session & Click-to-Anchor VWAP (`AVWAP`), Visible Range & Fixed-Range Volume Profile (`VPVR`/`FRVP` with POC & 70% Value Area), Heikin Ashi / Renko / Line Break / Kagi transforms, and local binary candle store.
@@ -40,25 +44,82 @@
   - 1-click **`1D→4H→15m Desk Prep`** fetches Daily, 4-Hour, and 15-Minute structure simultaneously in Rust, maps institutional HTF swings onto the active chart via `CommandBus`, and synthesizes a multi-timeframe confluence briefing.
 
 ## Phase 5 (`v1.9` – `v2.0`): Distributed Quant Cluster, Portfolio Backtester & Browser WASM/WebGPU Terminal *(Completed in `v2.0.0`)*
+- **`v1.9` — Multi-Core `rayon` 2D Parameter Surface Sweeps (`DSR`/`CPCV`) & Portfolio Engine (`crates/candel-backtest`):**
+  - Parallel `rayon` 2D parameter sweeps (`sweep.rs`) with LAN `candel-daemon` worker offload (`/api/v1/cluster/sweep`), 8-neighbor parameter plateau scoring, Bailey & López de Prado Deflated Sharpe Ratio (`DSR %`), and Combinatorial Purged Cross-Validation (`CPCV` Median OOS Sharpe & `PBO %`).
+  - Cross-sectional multi-asset portfolio engine (`portfolio.rs`) supporting Equal-Weight, Inverse-Volatility Risk Parity (`1/σ`), and Momentum-Tilted Parity with `N × N` Pearson correlation matrices, Diversification Ratio, and Effective Bets (`N_eff`).
+- **`v2.0` — Standalone `wasm32-unknown-unknown` Browser Terminal (`crates/candel-web-wasm` → `candel.app/app/`):**
+  - Zero-install ~900 KB standalone Rust WebAssembly engine running `CommandBus`, `candel-compute`, `candel-orderflow`, `candel-intel`, `candel-script`, `candel-backtest`, and `candel-sync` inside the browser with IndexedDB persistence and live Binance/Coinbase CORS feeds.
 
-### `v1.9` — Multi-Asset Portfolio Backtester & Parameter Surface Heatmaps
-- **Cross-Sectional Portfolio Engine:**
-  - Backtest multi-symbol rotation, pairs trading / stat-arb cointegration, dynamic Kelly/volatility-targeted sizing, funding-rate carry, and realistic L2 orderbook queue-position fill simulation.
-- **3D Parameter Stability & Walk-Forward Matrix:**
-  - Parallel `rayon` multi-core parameter sweep across 10,000+ combinations in seconds, rendering parameter plateau heatmaps + Deflated Sharpe Ratio (`DSR`) & Combinatorial Purged Cross-Validation (`CPCV`).
-- **Distributed LAN Worker Offload:**
-  - Offload massive tick-level sweeps or local `vLLM` agent council batches from a thin laptop to a home server or `candel-daemon` node over mDNS/TLS.
+## Phase 6 (`v2.5` – `v3.0`): E2EE `XChaCha20-Poly1305` CRDT Sync, Mobile Companion Kill-Switch & Open Quant Hub *(Completed in `v3.0.0`)*
+- **`v2.5` — End-to-End Encrypted CRDT Workspace Sync (`crates/candel-sync/src/{xchacha20poly1305,crdt}.rs`):**
+  - Pure-Rust IETF CFRG `XChaCha20-Poly1305` AEAD (192-bit nonce, `HChaCha20` 256-bit subkey derivation, constant-time `Poly1305` `mod 2^130 - 5` MAC, 100,000-round `PBKDF2-HMAC-SHA256` key + blinded `ch_<hex>` channel derivation).
+  - Lamport-clocked `LWW-Element-Map` CRDT (`WorkspaceCrdtDocument`) commutatively merging drawings, tombstones, watchlists, alerts, and kill-switch state across `candel-desktop`, headless `candel-daemon` blinded relays (`/api/v1/sync/{push,pull}`), and browser WASM (`candel.app/app/`).
+- **`v2.8` — Content-Addressed Open Quant Hub (`crates/candel-sync/src/hub.rs`):**
+  - Canonical SHA-256 content-addressed strategy & walk-forward tear-sheet registry (`QuantHubPackage` / `QuantHubRegistry`) with OOS Sharpe, OOS Return, Deflated Sharpe (`DSR %`), and Max Drawdown badges, 1-click SHA-256 verification + auto-transpilation in Studio, and 1-click strategy signing & publishing (`/api/hub/publish`).
+- **`v3.0` — Installable Mobile Companion PWA & 1-Tap Emergency Hardware Kill-Switch (`candel.app/mobile/` & `/mobile`):**
+  - Installable `MA Music` OLED pitch-black Mobile Companion served at `https://candel.app/mobile/` and embedded directly inside `candel-desktop` (`/mobile`) and `candel-daemon` (`/mobile`), featuring live WebSocket pulse candlesticks, desk equity/PnL & alert telemetry, E2EE pairing, and a **1-Tap Emergency Flatten All & Pre-Trade RiskEngine Lockout Kill-Switch** (`/api/paper/emergency-flatten` & `/api/v1/mobile/kill-switch`).
 
-### `v2.0` — Full Offline-Capable Browser WASM/WebGPU Terminal (`candel.app/app`) & Signed Builds
-- **Zero-Install Browser Terminal (`crates/*` compiled to `wasm32-unknown-unknown`):**
-  - Run the exact same Rust `CommandBus`, `candel-compute`, `candel-orderflow`, `candel-script`, and `candel-backtest` Monte Carlo engine inside `candel.app/app` on GitHub Pages with IndexedDB workspace persistence.
-- **EV Code Signing & Apple Notarization:**
-  - Automated Authenticode signing for Windows `.exe`, Apple Developer ID notarization for macOS Universal (`.dmg` `x86_64` + `aarch64`), and Flathub / WinGet / Homebrew Cask official package formulas.
+---
 
-## Phase 6 (`v2.5` – `v3.0`): Encrypted P2P Sync, Mobile Companion & Open Quant Ecosystem
-- **End-to-End Encrypted P2P Workspace Sync (`XChaCha20-Poly1305` + CRDT `CommandBus` Log):**
-  - Zero-cloud-custody encrypted sync of drawings, watchlists, alerts, and paper/live journals between desktop, headless `candel-daemon` home server, and mobile companion via WireGuard/Tailscale or relay-blinded encrypted snapshots.
-- **Mobile Companion (`iOS` & `Android` via `wry`/`tauri-mobile`):**
-  - Instant push notifications with rendered chart PNG snapshots when `candel-daemon` fires a structural alert, live position PnL monitor, and 1-tap emergency position flatten / kill-switch.
-- **Open Quant Hub:**
-  - Git-backed decentralized registry for sharing verified `.candel` strategies, `.wasm` orderflow indicators, and reproducible walk-forward tear sheets with cryptographic dataset hashes.
+# Part II: Generation II Institutional Master Roadmap (`v3.1` → `v5.0`, Phases 7–12)
+
+Now that the complete Generation I native + WebAssembly + mobile + E2EE sync foundation (`v1.0` → `v3.0`) is live, Generation II elevates Candel from a retail/prosumer trading terminal into a **sub-millisecond institutional quant, options volatility, algorithmic execution, and multi-agent research workstation**.
+
+## Phase 7 (`v3.1` – `v3.2`): Sub-Millisecond Tick Lakehouse, `wgpu` Compute Shaders & L3 MBO Replay (`crates/candel-lake`)
+- **Zero-Copy Columnar Tick & L2/L3 Parquet Lakehouse:**
+  - Embedded Apache Arrow / Parquet & memory-mapped ring-buffer storage (`mmap` + `zstd` dictionary compression) capable of ingesting, indexing, and replaying **100M+ historical trades and L2/L3 Market-By-Order (`MBO`) events** per symbol on local NVMe storage without external database daemons.
+- **Lock-Free `SPSC` Feed Pipeline & Deterministic Nanosecond Event Loop:**
+  - Replace heap-allocated JSON tick channels on hot paths with cache-line-aligned (`#[repr(align(64))]`) lock-free single-producer/single-consumer ring buffers and `simd-json` / zero-alloc binary wire parsers (`itch` / `sbe`) targeting `< 25 µs` tick-to-command latency.
+- **GPU Compute Shader Backtesting & Decimation (`wgpu` WGSL Compute):**
+  - Offload `1,000,000+` candle min-max-open-close viewport decimation and **100,000-cell 3D parameter sweeps** directly onto GPU compute shaders (`Vulkan` / `DirectX 12` / `Metal` / `WebGPU`), delivering `50×` faster sweeps than CPU `rayon` alone.
+- **Sub-Second & Tick-Chart Modes (`100t`, `500t`, `2000t`, Volume Bars, Dollar-Imbalance Bars):**
+  - López de Prado information-driven bars (**Volume Bars**, **Dollar Bars**, **Tick-Imbalance Bars `TIB`**, and **Volume-Synchronized Probability of Informed Trading `VPIN`**) to normalize heteroskedastic market microstructure.
+
+## Phase 8 (`v3.3` – `v3.5`): Full 3D Options Volatility Surface, Multi-Leg Payoff Desk & Greeks Engine (`crates/candel-options`)
+- **Arbitrage-Free Volatility Surface Calibration (`SVI` & `SABR`):**
+  - Real-time Gatheral `SVI` (Stochastic Volatility Inspired) and `SABR` implied-volatility surface fitting across strikes and expiries (`0DTE` through `LEAPS`), detecting calendar/butterfly arbitrage kinks and rich/cheap vol skew percentiles (`25Δ Risk Reversal` & `25Δ Butterfly`).
+- **Exact First-, Second- & Third-Order Greeks Engine:**
+  - Closed-form `Black-Scholes-Merton`, `Barone-Adesi-Whaley` / Cox-Ross-Rubinstein binomial American early-exercise pricing, and full portfolio net Greeks: **`Δ` (Delta)**, **`Γ` (Gamma)**, **`Θ` (Theta)**, **`ν` (Vega)**, **`Vanna` (`∂Δ/∂σ`)**, **`Charm` (`∂Δ/∂t`)**, **`Vomma` (`∂ν/∂σ`)**, and **`Speed` (`∂Γ/∂S`)**.
+- **Interactive Multi-Leg Strategy Builder & Scenario Stress Matrix:**
+  - Drag-and-drop multi-leg ticket & visual payoff curve across `Spot × IV × Time-to-Expiry` for **Iron Condors**, **Broken-Wing Butterflies**, **Calendar / Diagonal Spreads**, **Straddles/Strangles**, **Ratio Backspreads**, and **Delta-Hedged Gamma Scalps**.
+- **Options-Capable Live Broker Integrations:**
+  - Native Rust connectors for **Interactive Brokers (`IBKR TWS` & `Client Portal`)**, **Tastytrade**, **Tradier**, and **Deribit** (crypto options & portfolio margin).
+
+## Phase 9 (`v3.6` – `v3.8`): Institutional Execution Algos (`TWAP`, `VWAP`, `POV`, `Almgren-Chriss`) & Smart Order Router (`crates/candel-exec`)
+- **Microstructure-Aware Parent→Child Execution Slicers:**
+  - Built-in Rust execution state machines slicing large parent orders into passive/post-only child slices: **Time-Weighted (`TWAP`)**, **Historical/Intraday Volume-Curve (`VWAP`)**, **Percentage-of-Volume (`POV`)**, **Synthetic Iceberg / Reserve**, and **Almgren-Chriss Implementation Shortfall (`IS`)** optimal trajectory execution.
+- **Queue-Position Simulator & Adverse-Selection Toxicity Guards:**
+  - Real-time limit-order queue-position estimation (`FIFO` / `Pro-Rata`), orderbook imbalance (`OBI`) & Order Flow Imbalance (`OFI`) short-horizon alpha signals that dynamically skew peg offsets or pull resting bids milliseconds before toxic sweeps.
+- **Cross-Venue Smart Order Router (`SOR`) & Unified Margin View:**
+  - Simultaneously aggregate L2 books across **Binance**, **Bybit**, **Coinbase**, **Kraken**, **OKX**, and **Hyperliquid L1**, routing taker/maker child legs to the venue offering best net fee-adjusted effective price while tracking cross-exchange delta neutrality and perp funding-rate basis arbitrage.
+- **Post-Trade Transaction Cost Analysis (`TCA` Attribution):**
+  - Automated per-order decomposition of **Arrival Mid Slippage**, **Spread Capture**, **Market Impact**, **Timing Delay**, and **Maker Rebate / Taker Fee Drag**.
+
+## Phase 10 (`v3.9` – `v4.0`): Autonomous Multi-Agent Quant Research Lab, Factor Zoo & Pure-Rust `burn` ML (`crates/candel-alpha`)
+- **24/7 Autonomous Alpha Discovery Pipeline (Closed-Loop Agentic Quant Lab):**
+  - Background daemon workflow orchestrating 5 specialized agents:
+    1. **Literature & Microstructure Hypothesis Agent** (proposes structural/orderflow/cross-asset features),
+    2. **Symbolic AST Genetic Evolver** (mutates tree-structured alpha formulas `rank(ts_corr(vwap, volume, 16))`),
+    3. **Purged & Embargoed `CPCV` + `DSR` Auditor** (rejects data-mined p-hacked candidates with `PBO > 20%`),
+    4. **L2 Queue & Slippage Stress-Tester** (injects latency spikes, 3× spread widening, and regime crash periods),
+    5. **Shadow-Paper Forward Validator** (graduates surviving alphas into live zero-capital forward tracking before alerting the trader).
+- **Cross-Sectional Equity & Crypto Factor Risk Model:**
+  - Multi-factor covariance decomposition (**Market Beta**, **Size**, **Momentum**, **Short-Term Reversal**, **Residual Volatility**, **Liquidity**, **Perp Funding Carry**) with quadratic portfolio optimization maximizing `E[α] - λ · wᵀ Σ w` under dollar-neutral and sector/factor-neutral constraints.
+- **Embedded Pure-Rust Tensor & Regime Inference (`burn` / `tract-onnx`):**
+  - First-class `ml_infer("model.onnx", features)` primitive inside `candel-script` and `.wasm` plugins, plus online **Hidden Markov Model (`HMM`)** and **BOCPD** (Bayesian Online Changepoint Detection) volatility regime classifiers.
+
+## Phase 11 (`v4.1` – `v4.5`): Macro Liquidity, SEC EDGAR Filings, On-Chain Whale Flow & Time-Aligned RAG (`crates/candel-macro`)
+- **Point-in-Time Fundamental, Macro & Central-Bank Terminal:**
+  - Zero-lookahead point-in-time (`as-reported` timestamped) ingestion of **SEC EDGAR** (`10-K`, `10-Q`, `8-K`, `Form 4` insider buys/sells, `13F` institutional holdings), **FRED / Treasury / ECB** sovereign yield curves, Net Liquidity (`Fed Balance Sheet - TGA - RRP`), SOFR spreads, and global PMI calendars.
+- **On-Chain Perp Liquidation & Smart-Money Flow Overlays:**
+  - Live Hyperliquid L1 vault/position leverage clusters, CEX+DEX aggregated open-interest (`OI`) delta, funding-rate term structure, and cross-chain whale wallet inflow/outflow alerts plotted directly on the candle timeline.
+- **Candle-Pinned Temporal RAG (Click Any Historical Spike → Explain Why It Moved):**
+  - Click any historical 5σ candle or gap to query a local vector-indexed timeline of earnings call transcripts, FOMC statements, 8-K filings, and macro prints strictly timestamp-filtered `<= bar.timestamp_ns` (enforcing zero future leakage during historical replay and research).
+
+## Phase 12 (`v4.6` – `v5.0`): Hardware Enclave Signing (`FIDO2`/YubiKey), Prop-Desk `QUIC` Mesh & `FIX 4.4` Gateway (`crates/candel-fix`)
+- **Hardware-Attested Order & Vault Cryptography (`WebAuthn` / `FIDO2` / OS Secure Enclave):**
+  - Seal `vault_v1.json` and authorize live broker withdrawals, risk-limit raises, or kill-switch disarms using hardware security keys (**YubiKey**, **Windows Hello TPM 2.0**, **macOS Secure Enclave Touch ID**) with `Ed25519` cryptographic audit logs.
+- **Multi-Seat Prop-Desk Supervisor Console & `iroh` / `QUIC` P2P Mesh:**
+  - NAT-traversing, mutually authenticated `QUIC` (`TLS 1.3`) P2P mesh linking trader workstations to a Chief Risk Officer (`CRO`) supervisor view: real-time firm-wide VaR (`99% CVaR`), cross-pod position netting so Desk A doesn't cross spreads against Desk B externally (internal crossing engine), and sub-trader drawdown auto-throttling.
+- **Ultra-Low-Latency Institutional Wire Gateways (`FIX 4.4` / `FIX 5.0 SP2` / `SBE`):**
+  - Zero-allocation pure-Rust `FIX 4.4` session engine (sequence persistence, heartbeats, resend requests, drop-copy reconciliation) enabling direct connectivity to prime brokers, institutional FX ECNs (LMAX, Currenex), and futures clearing FCMs.

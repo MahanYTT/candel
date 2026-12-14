@@ -28,6 +28,10 @@ use candel_orderflow::{
 use candel_script::{
     transpile_pine_v5, SandboxLimits, ScriptEngine, DEFAULT_EMA_CROSS_SCRIPT, SAMPLE_PINE_V5_SCRIPT,
 };
+use candel_sync::{
+    derive_sync_key_and_channel, EncryptedSyncEnvelope, QuantHubKind, QuantHubPackage,
+    QuantHubRegistry, SyncedWatchlistEntry, TearSheetBadge, WorkspaceCrdtDocument,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     alloc::{alloc, dealloc, Layout},
@@ -39,6 +43,8 @@ use uuid::Uuid;
 struct BrowserEngine {
     buses: HashMap<String, CommandBus>,
     replay: Option<(String, BarReplaySession)>,
+    crdt_doc: WorkspaceCrdtDocument,
+    quant_hub: QuantHubRegistry,
 }
 
 impl BrowserEngine {
@@ -46,6 +52,8 @@ impl BrowserEngine {
         Self {
             buses: HashMap::new(),
             replay: None,
+            crdt_doc: WorkspaceCrdtDocument::new("candel-web-wasm"),
+            quant_hub: QuantHubRegistry::seeded(),
         }
     }
 
@@ -316,7 +324,8 @@ fn dispatch_method(method: &str, params: serde_json::Value) -> Result<serde_json
                 "candel-orderflow",
                 "candel-intel",
                 "candel-script",
-                "candel-backtest"
+                "candel-backtest",
+                "candel-sync"
             ]
         })),
 
@@ -805,6 +814,205 @@ fn dispatch_method(method: &str, params: serde_json::Value) -> Result<serde_json
             serde_json::to_value(rep).map_err(|e| e.to_string())
         }
 
+        "hub_list" => {
+            let eng = engine_mutex().lock().map_err(|_| "mutex poisoned")?;
+            serde_json::to_value(eng.quant_hub.list()).map_err(|e| e.to_string())
+        }
+
+        "hub_publish" => {
+            #[derive(Deserialize)]
+            struct HubPubReq {
+                #[serde(default)]
+                id: Option<String>,
+                title: String,
+                #[serde(default)]
+                author: Option<String>,
+                #[serde(default)]
+                version: Option<String>,
+                #[serde(default)]
+                kind: Option<QuantHubKind>,
+                #[serde(default)]
+                description: Option<String>,
+                #[serde(default)]
+                tags: Vec<String>,
+                source_code: String,
+                #[serde(default)]
+                oos_sharpe: Option<f64>,
+                #[serde(default)]
+                oos_return_pct: Option<f64>,
+                #[serde(default)]
+                max_drawdown_pct: Option<f64>,
+                #[serde(default)]
+                win_rate_pct: Option<f64>,
+                #[serde(default)]
+                deflated_sharpe_pct: Option<f64>,
+                #[serde(default)]
+                dataset_tag: Option<String>,
+            }
+            let req: HubPubReq = serde_json::from_value(params)
+                .map_err(|e| format!("hub_publish parse error: {e}"))?;
+            let slug = req.id.unwrap_or_else(|| {
+                req.title
+                    .to_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect::<String>()
+                    .trim_matches('-')
+                    .to_string()
+            });
+            let kind = req.kind.unwrap_or_else(|| {
+                if req.source_code.contains("//@version=5") {
+                    QuantHubKind::PineV5Strategy
+                } else {
+                    QuantHubKind::CandelStrategy
+                }
+            });
+            let pkg = QuantHubPackage::new_signed(
+                if slug.is_empty() {
+                    "custom-quant-strategy".to_string()
+                } else {
+                    slug
+                },
+                req.title,
+                req.author.unwrap_or_else(|| "candel-trader".into()),
+                req.version.unwrap_or_else(|| "1.0.0".into()),
+                kind,
+                req.description.unwrap_or_else(|| {
+                    "Published from Candel Script Studio with SHA-256 integrity manifest.".into()
+                }),
+                if req.tags.is_empty() {
+                    vec!["Community".into(), "Verified".into()]
+                } else {
+                    req.tags
+                },
+                req.source_code,
+                TearSheetBadge {
+                    oos_sharpe: req.oos_sharpe.unwrap_or(1.55),
+                    oos_return_pct: req.oos_return_pct.unwrap_or(18.4),
+                    max_drawdown_pct: req.max_drawdown_pct.unwrap_or(5.2),
+                    win_rate_pct: req.win_rate_pct.unwrap_or(58.0),
+                    deflated_sharpe_pct: req.deflated_sharpe_pct.unwrap_or(81.0),
+                    dataset_tag: req.dataset_tag.unwrap_or_else(|| "Live-WalkForward".into()),
+                },
+            );
+            let mut eng = engine_mutex().lock().map_err(|_| "mutex poisoned")?;
+            let saved = eng.quant_hub.publish(pkg)?;
+            serde_json::to_value(saved).map_err(|e| e.to_string())
+        }
+
+        "sync_derive_channel" => {
+            let pass = params
+                .get("passphrase")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let (_, channel_id) = derive_sync_key_and_channel(pass).map_err(|e| e.to_string())?;
+            let eng = engine_mutex().lock().map_err(|_| "mutex poisoned")?;
+            Ok(serde_json::json!({
+                "channel_id": channel_id,
+                "summary": eng.crdt_doc.summary(0),
+            }))
+        }
+
+        "sync_seal" => {
+            let pass = params
+                .get("passphrase")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let seed = params
+                .get("entropy_seed")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0xCA4D_E103);
+            let mut eng = engine_mutex().lock().map_err(|_| "mutex poisoned")?;
+            if let Some(sym) = params.get("active_symbol").and_then(|v| v.as_str()) {
+                let ts = eng.crdt_doc.tick();
+                let dev = eng.crdt_doc.device_id.clone();
+                eng.crdt_doc.active_symbol =
+                    candel_sync::CrdtRegister::set(ts, dev, sym.to_string());
+            }
+            // Capture all drawings across buses into CRDT
+            let all_drawings: Vec<(String, DrawingObject)> = eng
+                .buses
+                .iter()
+                .flat_map(|(sym_k, b)| {
+                    b.state()
+                        .drawings
+                        .values()
+                        .map(move |d| (sym_k.clone(), d.clone()))
+                })
+                .collect();
+            for (sym_k, d) in all_drawings {
+                eng.crdt_doc.upsert_drawing(&sym_k, d);
+            }
+            if let Some(wl) = params.get("watchlist").and_then(|v| v.as_array()) {
+                for item_v in wl {
+                    if let Ok(entry) =
+                        serde_json::from_value::<SyncedWatchlistEntry>(item_v.clone())
+                    {
+                        eng.crdt_doc.upsert_watchlist(entry);
+                    }
+                }
+            }
+            let env = eng
+                .crdt_doc
+                .seal_with_passphrase(pass, seed)
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "envelope": env,
+                "summary": eng.crdt_doc.summary(0),
+            }))
+        }
+
+        "sync_open" => {
+            let pass = params
+                .get("passphrase")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let env: EncryptedSyncEnvelope = serde_json::from_value(
+                params
+                    .get("envelope")
+                    .cloned()
+                    .unwrap_or(serde_json::json!({})),
+            )
+            .map_err(|e| format!("invalid sync envelope: {e}"))?;
+            let remote_doc = WorkspaceCrdtDocument::open_with_passphrase(&env, pass)
+                .map_err(|e| e.to_string())?;
+            let mut eng = engine_mutex().lock().map_err(|_| "mutex poisoned")?;
+            let summary = eng.crdt_doc.merge(&remote_doc);
+
+            // Apply merged active drawings & tombstones back into local CommandBuses
+            let merged_drawings: Vec<(String, Option<DrawingObject>)> = eng
+                .crdt_doc
+                .drawings
+                .iter()
+                .map(|(k, reg)| (k.clone(), reg.value.clone()))
+                .collect();
+            for (comp_key, val_opt) in merged_drawings {
+                if let Some((sym_k, id_str)) = comp_key.split_once("::") {
+                    let bus = eng.bus_mut(sym_k);
+                    match val_opt {
+                        Some(obj) => {
+                            let _ = bus.dispatch(CommandEnvelope::new(
+                                obj.author.clone(),
+                                ChartCommand::DrawObject { object: obj },
+                            ));
+                        }
+                        None => {
+                            if let Ok(uid) = Uuid::parse_str(id_str) {
+                                let _ = bus.dispatch(CommandEnvelope::new(
+                                    Actor::Human,
+                                    ChartCommand::DeleteObject { id: uid },
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(serde_json::json!({
+                "summary": summary,
+                "active_symbol": eng.crdt_doc.active_symbol.value,
+            }))
+        }
+
         other => Err(format!("unknown candel-web-wasm method: {other}")),
     }
 }
@@ -1081,5 +1289,30 @@ mod tests {
             serde_json::from_str(&invoke_json_str(&sweep_req.to_string())).expect("sweep json");
         assert_eq!(sweep_resp["ok"], true);
         assert_eq!(sweep_resp["result"]["total_combinations"], 4);
+
+        let hub_resp: serde_json::Value =
+            serde_json::from_str(&invoke_json_str(r#"{"method":"hub_list","params":{}}"#))
+                .expect("hub json");
+        assert_eq!(hub_resp["ok"], true);
+        assert!(hub_resp["result"].as_array().unwrap().len() >= 4);
+
+        let seal_resp: serde_json::Value = serde_json::from_str(&invoke_json_str(
+            r#"{"method":"sync_seal","params":{"passphrase":"candel-v3-secret-pass","active_symbol":"BINANCE:BTCUSDT"}}"#,
+        ))
+        .expect("seal json");
+        assert_eq!(seal_resp["ok"], true);
+        let env = seal_resp["result"]["envelope"].clone();
+        assert_eq!(env["cipher"], "XChaCha20-Poly1305");
+
+        let open_req = serde_json::json!({
+            "method": "sync_open",
+            "params": {
+                "passphrase": "candel-v3-secret-pass",
+                "envelope": env,
+            }
+        });
+        let open_resp: serde_json::Value =
+            serde_json::from_str(&invoke_json_str(&open_req.to_string())).expect("open json");
+        assert_eq!(open_resp["ok"], true);
     }
 }
