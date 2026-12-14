@@ -1276,6 +1276,7 @@ fn run_cpcv_and_dsr_audit(
     let var_sr = sample_variance(&sr_non_ann).max(1e-4);
     let std_sr = var_sr.sqrt();
     let eff_trials = (total_trials.max(m_count) as f64).max(4.0);
+    #[allow(clippy::approx_constant)]
     let euler_gamma = 0.577_215_664_901_532_9_f64;
     let z1 = inv_normal_cdf((1.0 - 1.0 / eff_trials).clamp(0.5, 0.9999));
     let z2 = inv_normal_cdf((1.0 - 1.0 / (eff_trials * std::f64::consts::E)).clamp(0.5, 0.9999));
