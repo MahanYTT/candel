@@ -100,7 +100,7 @@ pub struct CommandEnvelope {
 impl CommandEnvelope {
     pub fn new(actor: Actor, command: ChartCommand) -> Self {
         Self {
-            id: Uuid::new_v4(),
+            id: crate::next_entity_uuid(),
             actor,
             batch_id: None,
             command,

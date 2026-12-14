@@ -10,7 +10,9 @@ description = "L2 orderbook reconstruction, DOM execution ladder, BidxAsk Footpr
 
 [dependencies]
 candel-core = { path = "../candel-core" }
-reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest.workspace = true

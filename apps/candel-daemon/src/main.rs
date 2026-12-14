@@ -208,6 +208,8 @@ async fn main() {
         .route("/api/v1/auth/register", post(daemon_auth_register))
         .route("/api/v1/auth/verify", post(daemon_auth_verify))
         .route("/api/v1/auth/login", post(daemon_auth_login))
+        .route("/api/v1/cluster/sweep", post(daemon_cluster_sweep))
+        .route("/api/v1/cluster/portfolio", post(daemon_cluster_portfolio))
         .route("/mcp", post(mcp_handler))
         .route("/api/v1/ws", get(ws_handler))
         .with_state(state);
@@ -755,4 +757,36 @@ async fn daemon_auth_login(
         mailcow_sent: true,
         message: "Signed in".into(),
     }))
+}
+
+#[derive(Deserialize)]
+struct DaemonClusterSweepReq {
+    candles: Vec<Candle>,
+    request: candel_backtest::ParameterSweepRequest,
+}
+
+async fn daemon_cluster_sweep(
+    Json(req): Json<DaemonClusterSweepReq>,
+) -> Result<Json<candel_backtest::ParameterSweepReport>, (StatusCode, String)> {
+    let mut report = candel_backtest::run_parameter_sweep(&req.candles, &req.request, None)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    report.execution_backend = format!("lan-daemon-rayon ({} threads)", report.worker_threads);
+    Ok(Json(report))
+}
+
+#[derive(Deserialize)]
+struct DaemonClusterPortfolioReq {
+    assets: Vec<candel_backtest::PortfolioAssetSeries>,
+    script_source: String,
+    #[serde(default)]
+    config: candel_backtest::PortfolioBacktestConfig,
+}
+
+async fn daemon_cluster_portfolio(
+    Json(req): Json<DaemonClusterPortfolioReq>,
+) -> Result<Json<candel_backtest::PortfolioBacktestReport>, (StatusCode, String)> {
+    let report =
+        candel_backtest::run_portfolio_backtest(&req.assets, &req.script_source, &req.config)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(report))
 }

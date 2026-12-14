@@ -12,9 +12,11 @@ pub mod footprint;
 pub mod heatmap;
 pub mod tpo;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use book::fetch_or_synthesize_l2;
 pub use book::{
-    auto_ladder_tick_size, fetch_or_synthesize_l2, synthesize_book_from_candles, DomLadderSnapshot,
-    DomRung, L2OrderBook, MicrostructureSignals, OrderBookError,
+    auto_ladder_tick_size, synthesize_book_from_candles, DomLadderSnapshot, DomRung, L2OrderBook,
+    MicrostructureSignals, OrderBookError,
 };
 pub use footprint::{compute_footprints, FootprintBar, FootprintCell, FootprintSeries};
 pub use heatmap::{compute_liquidity_heatmap, LiquidityHeatmapDto};

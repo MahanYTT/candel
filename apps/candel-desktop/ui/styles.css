@@ -2195,3 +2195,63 @@ select.text-input option {
   background: rgba(20, 184, 151, 0.09);
   color: var(--text-primary);
 }
+
+/* Phase 5 v2.0 Quant Cluster (2D Parameter Surface Heatmap & Multi-Asset Portfolio Engine) */
+.dock-island.is-expanded.is-quant {
+  height: 292px;
+}
+.quant-layout {
+  display: flex;
+  width: 100%;
+  height: 100%;
+}
+.quant-sidebar {
+  width: 232px;
+  min-width: 232px;
+  padding: 8px 10px;
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.heatmap-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--fill-subtle);
+  overflow: hidden;
+  position: relative;
+}
+#sweepHeatmapCanvas,
+#portfolioEquityCanvas {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: block;
+}
+.heatmap-footer {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.corr-chip {
+  display: inline-block;
+  padding: 1px 5px;
+  margin-right: 4px;
+  border-radius: 4px;
+  font-size: 10px;
+  background: var(--fill);
+}

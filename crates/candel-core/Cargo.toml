@@ -12,5 +12,8 @@ description = "Core market data types, drawing catalog, and unified Human-AI Cha
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
-uuid.workspace = true
+uuid = { version = "1.11", default-features = false, features = ["std", "serde"] }
 thiserror.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+uuid.workspace = true

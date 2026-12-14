@@ -155,7 +155,7 @@
 
         <!-- Version / Auto-Updater Trigger -->
         <button class="tb-btn mono" id="updaterBtn" title="Check for Updates">
-          <span id="versionLabel">v1.8.0</span>
+          <span id="versionLabel">v2.0.0</span>
         </button>
 
         <!-- Account & Mailcow Verification Trigger -->
@@ -481,6 +481,7 @@
               <button class="dock-tab" data-dock="paper">Paper Trading <span id="paperPosBadge" class="mono" style="opacity:0.75;"></span></button>
               <button class="dock-tab" data-dock="script">Candel Script</button>
               <button class="dock-tab" data-dock="tester">Strategy Tester</button>
+              <button class="dock-tab" data-dock="quant">Quant Cluster <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;">v2.0</span></button>
               <button class="dock-tab" data-dock="screener">Market Screener</button>
               <button class="dock-tab" data-dock="alerts">Alerts <span id="alertsCountBadge" class="mono" style="opacity:0.7;">(0)</span></button>
             </div>
@@ -597,6 +598,96 @@
                         <tr><td colspan="7" style="text-align:center;color:var(--text-tertiary);padding:18px;">Click "Compile & Backtest" to run zero-lookahead simulation + 500-run Monte Carlo.</td></tr>
                       </tbody>
                     </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3.5 PHASE 5 QUANT CLUSTER: RAYON 2D PARAMETER SURFACE HEATMAP (DSR/CPCV) & MULTI-ASSET PORTFOLIO ENGINE -->
+            <div class="dock-pane" id="dock-quant">
+              <div class="quant-layout">
+                <div class="quant-sidebar">
+                  <div class="seg-control compact" id="quantModeTabs">
+                    <button type="button" class="seg-btn is-active expressive" data-qmode="sweep">2D Param Sweep</button>
+                    <button type="button" class="seg-btn" data-qmode="portfolio">Portfolio Basket</button>
+                  </div>
+
+                  <!-- Sweep Controls -->
+                  <div id="quantSweepControls" style="display:flex;flex-direction:column;gap:5px;">
+                    <select id="sweepTemplateSelect" class="text-input" style="height:26px;font-size:11px;">
+                      <option value="ema_cross">EMA Fast × Slow Crossover</option>
+                      <option value="rsi_mean_reversion">RSI × Baseline EMA Reversion</option>
+                      <option value="donchian_breakout">Donchian Entry × Exit Breakout</option>
+                    </select>
+                    <div class="paper-ticket-grid">
+                      <input type="text" id="sweepFastRangeInput" class="text-input mono" style="height:25px;font-size:11px;" value="5..23:2" title="Fast Min..Max:Step" />
+                      <input type="text" id="sweepSlowRangeInput" class="text-input mono" style="height:25px;font-size:11px;" value="16..52:4" title="Slow Min..Max:Step" />
+                    </div>
+                    <input type="text" id="quantWorkerUrlInput" class="text-input mono" style="height:25px;font-size:10.5px;" placeholder="LAN daemon URL (blank = local rayon)" />
+                    <div style="display:flex;gap:4px;">
+                      <button type="button" class="tb-btn is-expressive" id="runQuantSweepBtn" style="flex:1.2;height:27px;font-size:11px;">Run Sweep</button>
+                      <button type="button" class="tb-btn" id="applySweepWinnerBtn" style="flex:1;height:27px;background:var(--fill);font-size:10.5px;" title="Inject 8-Neighbor Plateau Optimal Script into Editor">Apply ★</button>
+                    </div>
+                  </div>
+
+                  <!-- Portfolio Controls -->
+                  <div id="quantPortfolioControls" style="display:none;flex-direction:column;gap:5px;">
+                    <select id="portPresetSelect" class="text-input" style="height:26px;font-size:11px;">
+                      <option value="NASDAQ:NVDA,NASDAQ:AAPL,NASDAQ:MSFT,AMEX:SPY">US Mega-Cap Tech + SPY</option>
+                      <option value="BINANCE:BTCUSDT,BINANCE:ETHUSDT,BINANCE:SOLUSDT">Crypto Majors (BTC / ETH / SOL)</option>
+                      <option value="NASDAQ:NVDA,AMEX:SPY,BINANCE:BTCUSDT,BINANCE:ETHUSDT">Cross-Asset Equities + Crypto</option>
+                    </select>
+                    <input type="text" id="portSymbolsInput" class="text-input mono" style="height:25px;font-size:10.5px;" value="NASDAQ:NVDA,NASDAQ:AAPL,NASDAQ:MSFT,AMEX:SPY" />
+                    <select id="portWeightingSelect" class="text-input" style="height:25px;font-size:11px;">
+                      <option value="inverse_volatility">Inverse-Vol Risk Parity (1/σ)</option>
+                      <option value="equal_weight">Equal Weight (1/N)</option>
+                      <option value="momentum_tilt">Momentum-Tilted Parity</option>
+                    </select>
+                    <button type="button" class="tb-btn is-expressive" id="runQuantPortfolioBtn" style="width:100%;height:27px;font-size:11px;">Run Portfolio Engine</button>
+                  </div>
+                </div>
+
+                <!-- Right Output Stage -->
+                <div class="tester-layout" style="padding:7px 11px;">
+                  <!-- Mode A: 2D Parameter Stability Surface Heatmap -->
+                  <div id="quantSweepStage" style="display:flex;flex-direction:column;gap:6px;height:100%;">
+                    <div class="kpi-strip" style="grid-template-columns:repeat(5,minmax(0,1fr));">
+                      <div class="kpi-card"><div class="kpi-lbl">Cluster Throughput</div><div class="kpi-val mono" id="qkpiSpeed" style="font-size:12px;">—</div></div>
+                      <div class="kpi-card"><div class="kpi-lbl">★ Plateau Winner</div><div class="kpi-val mono" id="qkpiPlateau" style="font-size:12px;color:#fbbf24;">—</div></div>
+                      <div class="kpi-card"><div class="kpi-lbl">Deflated Sharpe (DSR)</div><div class="kpi-val mono" id="qkpiDsr" style="font-size:12px;">—</div></div>
+                      <div class="kpi-card"><div class="kpi-lbl">CPCV Median OOS</div><div class="kpi-val mono" id="qkpiCpcv" style="font-size:12px;">—</div></div>
+                      <div class="kpi-card"><div class="kpi-lbl">Overfit Prob (PBO)</div><div class="kpi-val mono" id="qkpiPbo" style="font-size:12px;">—</div></div>
+                    </div>
+                    <div class="heatmap-stage">
+                      <canvas id="sweepHeatmapCanvas"></canvas>
+                      <div class="heatmap-footer mono" id="sweepCellDetailText">
+                        Click "Run Sweep" to evaluate 100+ parameter combinations across multi-core rayon threads with 8-neighbor plateau scoring, DSR &amp; CPCV.
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Mode B: Cross-Sectional Multi-Asset Portfolio Backtest & Correlation Matrix -->
+                  <div id="quantPortfolioStage" style="display:none;flex-direction:column;gap:6px;height:100%;">
+                    <div class="kpi-strip" style="grid-template-columns:repeat(5,minmax(0,1fr));">
+                      <div class="kpi-card"><div class="kpi-lbl">Portfolio Return</div><div class="kpi-val mono" id="pkpiRet" style="font-size:12px;">—</div></div>
+                      <div class="kpi-card"><div class="kpi-lbl">Portfolio Sharpe</div><div class="kpi-val mono" id="pkpiSharpe" style="font-size:12px;">—</div></div>
+                      <div class="kpi-card"><div class="kpi-lbl">Max Drawdown</div><div class="kpi-val mono" id="pkpiDd" style="font-size:12px;">—</div></div>
+                      <div class="kpi-card"><div class="kpi-lbl">Diversification Ratio</div><div class="kpi-val mono" id="pkpiDiv" style="font-size:12px;color:#22d3ee;">—</div></div>
+                      <div class="kpi-card"><div class="kpi-lbl">Effective Bets (N)</div><div class="kpi-val mono" id="pkpiBets" style="font-size:12px;">—</div></div>
+                    </div>
+                    <div class="tester-split" style="grid-template-columns:250px 1fr;min-height:110px;">
+                      <div class="equity-box"><canvas id="portfolioEquityCanvas"></canvas></div>
+                      <div class="data-table-wrap">
+                        <table class="data-table">
+                          <thead>
+                            <tr><th>Sleeve</th><th>Weight</th><th>Net PnL</th><th>Return</th><th>Sharpe</th><th>Ann Vol</th><th>Cross-Asset Correlations</th></tr>
+                          </thead>
+                          <tbody id="portfolioTableBody">
+                            <tr><td colspan="7" style="text-align:center;color:var(--text-tertiary);padding:16px;">Click "Run Portfolio Engine" to simulate risk-parity sleeves &amp; Pearson correlations.</td></tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1198,7 +1289,7 @@
             <div class="vault-card" id="settingsAboutUpdaterBox">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <div>
-                  <div style="font-size:13.5px;font-weight:700;">Candel Desktop <span class="mono" style="color:var(--accent-pill);" id="aboutVersionText">v1.8.0</span></div>
+                  <div style="font-size:13.5px;font-weight:700;">Candel Desktop <span class="mono" style="color:var(--accent-pill);" id="aboutVersionText">v2.0.0</span></div>
                   <div style="font-size:11.5px;color:var(--text-secondary);">GNU AGPL-3.0-or-later · Copyright (C) 2026 MahanYTT</div>
                 </div>
                 <button class="tb-btn is-expressive" id="aboutCheckUpdatesBtn" style="height:30px;">Check for Updates</button>

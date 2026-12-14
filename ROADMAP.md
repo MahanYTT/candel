@@ -39,7 +39,7 @@
 - **`v1.8` — Multi-Timeframe (`1D → 4H → 15m`) Autonomous Desk Prep (`/api/ai/mtf-prep`):**
   - 1-click **`1D→4H→15m Desk Prep`** fetches Daily, 4-Hour, and 15-Minute structure simultaneously in Rust, maps institutional HTF swings onto the active chart via `CommandBus`, and synthesizes a multi-timeframe confluence briefing.
 
-## Phase 5 (`v1.9` – `v2.0`): Distributed Quant Cluster, Portfolio Backtester & WebGPU Terminal
+## Phase 5 (`v1.9` – `v2.0`): Distributed Quant Cluster, Portfolio Backtester & Browser WASM/WebGPU Terminal *(Completed in `v2.0.0`)*
 
 ### `v1.9` — Multi-Asset Portfolio Backtester & Parameter Surface Heatmaps
 - **Cross-Sectional Portfolio Engine:**

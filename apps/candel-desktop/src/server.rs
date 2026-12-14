@@ -520,6 +520,8 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
             "/api/script/transpile-pine",
             post(api_script_transpile_pine),
         )
+        .route("/api/quant/sweep", post(api_quant_sweep))
+        .route("/api/quant/portfolio", post(api_quant_portfolio))
         .route("/api/wasm/plugins", get(api_wasm_list_plugins))
         .route("/api/wasm/install", post(api_wasm_install_plugin))
         .route("/api/auth/status", get(api_auth_status))
@@ -4238,4 +4240,150 @@ pub fn timeframe_seconds(tf: Timeframe) -> u64 {
         Timeframe::Months(m) => (m as u64) * 2_592_000,
         _ => 900,
     }
+}
+
+#[derive(Deserialize)]
+struct DesktopQuantSweepReq {
+    symbol: String,
+    tf: String,
+    #[serde(default)]
+    worker_url: Option<String>,
+    request: candel_backtest::ParameterSweepRequest,
+}
+
+async fn api_quant_sweep(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopQuantSweepReq>,
+) -> Result<Json<candel_backtest::ParameterSweepReport>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".to_string()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".to_string()))?;
+    let (candles, _, _) = load_series(&state, &sym, tf, 420, false).await;
+
+    if let Some(worker) = req
+        .worker_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let endpoint = format!("{}/api/v1/cluster/sweep", worker.trim_end_matches('/'));
+        let payload = serde_json::json!({
+            "candles": candles,
+            "request": req.request,
+        });
+        if let Ok(resp) = state
+            .http_client
+            .post(&endpoint)
+            .timeout(std::time::Duration::from_secs(12))
+            .json(&payload)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(remote_rep) = resp.json::<candel_backtest::ParameterSweepReport>().await {
+                    return Ok(Json(remote_rep));
+                }
+            }
+        }
+    }
+
+    let rep = tokio::task::spawn_blocking(move || {
+        candel_backtest::run_parameter_sweep(&candles, &req.request, None)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    Ok(Json(rep))
+}
+
+#[derive(Deserialize)]
+struct DesktopQuantPortfolioReq {
+    symbols: Vec<String>,
+    tf: String,
+    script_source: String,
+    #[serde(default)]
+    weighting: candel_backtest::PortfolioWeightingMode,
+    #[serde(default)]
+    target_annual_vol_pct: Option<f64>,
+    #[serde(default)]
+    worker_url: Option<String>,
+}
+
+async fn api_quant_portfolio(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopQuantPortfolioReq>,
+) -> Result<Json<candel_backtest::PortfolioBacktestReport>, (StatusCode, String)> {
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".to_string()))?;
+
+    let mut assets = Vec::new();
+    for raw_sym in req.symbols.iter().take(10) {
+        if let Some(sym) = parse_user_symbol(raw_sym) {
+            let (candles, _, _) = load_series(&state, &sym, tf, 320, false).await;
+            if candles.len() >= 30 {
+                assets.push(candel_backtest::PortfolioAssetSeries {
+                    symbol: format!("{}:{}", sym.exchange, sym.ticker),
+                    candles,
+                });
+            }
+        }
+    }
+    if assets.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "need at least 1 valid basket symbol with >= 30 bars".to_string(),
+        ));
+    }
+
+    let cfg = candel_backtest::PortfolioBacktestConfig {
+        initial_capital: 100_000.0,
+        weighting: req.weighting,
+        commission_bps: 4.0,
+        slippage_bps: 2.0,
+        allow_short: true,
+        target_annual_vol_pct: req.target_annual_vol_pct.or(Some(18.0)),
+    };
+
+    if let Some(worker) = req
+        .worker_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let endpoint = format!("{}/api/v1/cluster/portfolio", worker.trim_end_matches('/'));
+        let payload = serde_json::json!({
+            "assets": assets,
+            "script_source": req.script_source,
+            "config": cfg,
+        });
+        if let Ok(resp) = state
+            .http_client
+            .post(&endpoint)
+            .timeout(std::time::Duration::from_secs(12))
+            .json(&payload)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(remote_rep) = resp
+                    .json::<candel_backtest::PortfolioBacktestReport>()
+                    .await
+                {
+                    return Ok(Json(remote_rep));
+                }
+            }
+        }
+    }
+
+    let script_src = req.script_source;
+    let rep = tokio::task::spawn_blocking(move || {
+        candel_backtest::run_portfolio_backtest(&assets, &script_src, &cfg)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    Ok(Json(rep))
 }

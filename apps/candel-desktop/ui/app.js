@@ -1,4 +1,4 @@
-/* Candel v1.8.0 Desktop Frontend Engine — TradingView Pro Canvas + Orderflow + Options GEX + Accounts/Mailcow + 0600 API Vault */
+/* Candel v2.0.0 Desktop & WASM/WebGPU Frontend Engine — TradingView Pro Canvas + Orderflow + Options GEX + Accounts/Mailcow + 0600 API Vault */
 (() => {
   "use strict";
 
@@ -265,6 +265,10 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     },
     riskStatus: null,
     activeSettingsTab: "api-keys",
+    quantMode: "sweep",
+    sweepReport: null,
+    hoveredSweepCell: null,
+    portfolioReport: null,
     updaterStatus: null,
     rafPending: false,
     prefsTimer: null,
@@ -340,6 +344,9 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     }
     if (typeof prefs.settingsOpenTab === "string" && prefs.settingsOpenTab) {
       setTimeout(() => openSettingsModal(prefs.settingsOpenTab), 140);
+    }
+    if (typeof prefs.openDockOnBoot === "string" && prefs.openDockOnBoot) {
+      setTimeout(() => openDockTab(prefs.openDockOnBoot), 220);
     }
     if (Array.isArray(prefs.activeWasmPlugins)) {
       state.activeWasmPlugins = prefs.activeWasmPlugins;
@@ -458,6 +465,8 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     window.addEventListener("resize", () => {
       resizeCanvas();
       renderEquityCurve();
+      renderSweepHeatmap();
+      renderPortfolioEquityCurve();
     });
 
     try {
@@ -4206,7 +4215,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     document.getElementById("copilotFeed").innerHTML = `
       <div class="ai-card">
         <div class="ai-card-head">
-          <span style="font-weight:600;font-size:12px;">✦ Candel v1.0 Multimodal AI</span>
+          <span style="font-weight:600;font-size:12px;">✦ Candel v2.0 Multimodal AI</span>
           <span class="bias-pill neutral">READY</span>
         </div>
         <div class="ai-card-body">
@@ -4497,6 +4506,334 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     });
     ec.strokeStyle = col;
     ec.lineWidth = 1.8;
+    ec.stroke();
+    ec.restore();
+  }
+
+  function parseRangeSpec(raw, fallbackMin, fallbackMax, fallbackStep) {
+    const m = String(raw || "").trim().match(/^(\d+)\s*\.\.\s*(\d+)(?:\s*:\s*(\d+))?$/);
+    if (!m) return { min: fallbackMin, max: fallbackMax, step: fallbackStep };
+    return {
+      min: Math.max(2, Number(m[1])),
+      max: Math.max(Number(m[1]), Number(m[2])),
+      step: Math.max(1, Number(m[3] || fallbackStep)),
+    };
+  }
+
+  async function runQuantSweep() {
+    const btn = document.getElementById("runQuantSweepBtn");
+    if (btn) {
+      btn.textContent = "Sweeping...";
+      btn.disabled = true;
+    }
+    const fastSpec = parseRangeSpec(document.getElementById("sweepFastRangeInput").value, 5, 23, 2);
+    const slowSpec = parseRangeSpec(document.getElementById("sweepSlowRangeInput").value, 16, 52, 4);
+    const workerUrl = document.getElementById("quantWorkerUrlInput").value.trim() || null;
+    const template = document.getElementById("sweepTemplateSelect").value;
+
+    try {
+      setStatus(`Executing 2D Parameter Surface Sweep on ${state.symbol} (${state.tf})...`);
+      const rep = await apiPost("/api/quant/sweep", {
+        symbol: state.symbol,
+        tf: state.tf,
+        worker_url: workerUrl,
+        request: {
+          template,
+          fast_min: fastSpec.min,
+          fast_max: fastSpec.max,
+          fast_step: fastSpec.step,
+          slow_min: slowSpec.min,
+          slow_max: slowSpec.max,
+          slow_step: slowSpec.step,
+          cpcv_folds: 6,
+        },
+      });
+      state.sweepReport = rep;
+      state.hoveredSweepCell = rep.best_plateau_cell || rep.best_raw_cell || null;
+
+      document.getElementById("qkpiSpeed").textContent = `${rep.total_combinations} runs · ${Math.round(rep.combinations_per_sec).toLocaleString("en-US")}/s (${rep.worker_threads}T)`;
+      if (rep.best_plateau_cell) {
+        const w = rep.best_plateau_cell;
+        document.getElementById("qkpiPlateau").textContent = `${w.fast_param}/${w.slow_param} · SR ${w.sharpe_ratio.toFixed(2)}`;
+        document.getElementById("sweepCellDetailText").textContent = `★ Optimal 8-Neighbor Plateau: ${rep.fast_label}=${w.fast_param} × ${rep.slow_label}=${w.slow_param} · Plateau ${w.plateau_score.toFixed(2)} · Return ${w.total_return_pct >= 0 ? "+" : ""}${w.total_return_pct.toFixed(2)}% · Backend: ${rep.execution_backend} (${rep.elapsed_ms.toFixed(1)}ms)`;
+      }
+      const dsrEl = document.getElementById("qkpiDsr");
+      dsrEl.textContent = `${rep.deflated_sharpe_ratio_pct.toFixed(1)}%`;
+      dsrEl.style.color = rep.deflated_sharpe_ratio_pct >= 65 ? "var(--tv-up-bright)" : "#fbbf24";
+
+      const cpcvEl = document.getElementById("qkpiCpcv");
+      cpcvEl.textContent = `${rep.cpcv_median_oos_sharpe.toFixed(2)} SR`;
+      cpcvEl.style.color = rep.cpcv_median_oos_sharpe > 0 ? "var(--tv-up-bright)" : "var(--tv-down-bright)";
+
+      const pboEl = document.getElementById("qkpiPbo");
+      pboEl.textContent = `${rep.probability_of_backtest_overfitting_pct.toFixed(1)}%`;
+      pboEl.style.color = rep.probability_of_backtest_overfitting_pct <= 35 ? "var(--tv-up-bright)" : "var(--tv-down-bright)";
+
+      renderSweepHeatmap();
+      setStatus(`Quant Cluster completed ${rep.total_combinations} combinations on ${rep.execution_backend} in ${rep.elapsed_ms.toFixed(1)}ms`);
+    } catch (err) {
+      showToast(`Parameter sweep error: ${err.message}`, "error");
+    } finally {
+      if (btn) {
+        btn.textContent = "Run Sweep";
+        btn.disabled = false;
+      }
+    }
+  }
+
+  function sharpeToThermalColor(sr) {
+    if (sr >= 2.0) return "rgba(20, 184, 151, 0.92)";
+    if (sr >= 1.0) return "rgba(16, 158, 134, 0.72)";
+    if (sr >= 0.25) return "rgba(34, 211, 238, 0.42)";
+    if (sr >= -0.25) return "rgba(51, 65, 85, 0.52)";
+    if (sr >= -1.2) return "rgba(225, 29, 72, 0.46)";
+    return "rgba(244, 63, 94, 0.78)";
+  }
+
+  function renderSweepHeatmap() {
+    const hc = document.getElementById("sweepHeatmapCanvas");
+    const rep = state.sweepReport;
+    if (!hc || !rep || !rep.fast_values.length || !rep.slow_values.length) return;
+    const rect = hc.getBoundingClientRect();
+    if (rect.width < 40 || rect.height < 40) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    hc.width = Math.round(rect.width * dpr);
+    hc.height = Math.round(rect.height * dpr);
+    const c = hc.getContext("2d");
+    c.save();
+    c.scale(dpr, dpr);
+
+    const colors = getThemeColors();
+    c.clearRect(0, 0, rect.width, rect.height);
+
+    const padL = 44;
+    const padT = 8;
+    const padR = 10;
+    const padB = 20;
+    const rows = rep.fast_values.length;
+    const cols = rep.slow_values.length;
+    const gw = Math.max(20, rect.width - padL - padR);
+    const gh = Math.max(20, rect.height - padT - padB);
+    const cw = gw / cols;
+    const ch = gh / rows;
+
+    const winner = rep.best_plateau_cell;
+
+    for (let r = 0; r < rows; r++) {
+      for (let col = 0; col < cols; col++) {
+        const cell = rep.cells[r * cols + col];
+        const x = padL + col * cw;
+        const y = padT + r * ch;
+
+        roundRect(c, x + 1, y + 1, Math.max(2, cw - 2), Math.max(2, ch - 2), 3);
+        if (!cell || !cell.valid) {
+          c.fillStyle = "rgba(255, 255, 255, 0.03)";
+          c.fill();
+          continue;
+        }
+        c.fillStyle = sharpeToThermalColor(cell.sharpe_ratio);
+        c.fill();
+
+        const isWinner = winner && winner.row_idx === r && winner.col_idx === col;
+        const isHover = state.hoveredSweepCell && state.hoveredSweepCell.row_idx === r && state.hoveredSweepCell.col_idx === col;
+        if (isWinner || isHover) {
+          c.strokeStyle = isWinner ? "#fbbf24" : "#ffffff";
+          c.lineWidth = isWinner ? 2 : 1.4;
+          c.stroke();
+        }
+
+        if (cw >= 32 && ch >= 12) {
+          c.fillStyle = "#f8fafc";
+          c.font = `${isWinner ? "700" : "500"} 9.5px "JetBrains Mono", monospace`;
+          c.textAlign = "center";
+          c.textBaseline = "middle";
+          const lbl = isWinner ? `★${cell.sharpe_ratio.toFixed(1)}` : cell.sharpe_ratio.toFixed(2);
+          c.fillText(lbl, x + cw * 0.5, y + ch * 0.5);
+        }
+      }
+    }
+
+    // Y-Axis Fast Parameter Ticks
+    c.fillStyle = colors.textMuted;
+    c.font = '500 9.5px "JetBrains Mono", monospace';
+    c.textAlign = "right";
+    c.textBaseline = "middle";
+    for (let r = 0; r < rows; r++) {
+      if (rows > 10 && r % 2 === 1) continue;
+      c.fillText(`F${rep.fast_values[r]}`, padL - 6, padT + (r + 0.5) * ch);
+    }
+
+    // X-Axis Slow Parameter Ticks
+    c.textAlign = "center";
+    c.textBaseline = "top";
+    for (let col = 0; col < cols; col++) {
+      c.fillText(`S${rep.slow_values[col]}`, padL + (col + 0.5) * cw, padT + gh + 4);
+    }
+
+    c.restore();
+  }
+
+  async function applySweepWinnerToScript() {
+    if (!state.sweepReport) return;
+    document.getElementById("scriptSourceEditor").value = state.sweepReport.winning_script_source;
+    const w = state.sweepReport.best_plateau_cell;
+    showToast(
+      `Applied Plateau Winner (${w ? `${w.fast_param}/${w.slow_param}` : "Optimal"}) & launching 500-run Monte Carlo`,
+      "info"
+    );
+    await runScriptBacktest();
+  }
+
+  async function applySweepCellToScript(cell) {
+    if (!state.sweepReport || !cell || !cell.valid) return;
+    const tpl = state.sweepReport.template;
+    const f = cell.fast_param;
+    const s = cell.slow_param;
+    let src = state.sweepReport.winning_script_source;
+    if (tpl === "ema_cross") {
+      src = `// Candel Quant Cluster — Selected EMA ${f}/${s}
+let fast = ema(close, ${f})
+let slow = ema(close, ${s})
+let r = rsi(close, 14)
+plot(fast, "EMA ${f}", "#22d3ee")
+plot(slow, "EMA ${s}", "#f59e0b")
+signal_long(crossover(fast, slow) and r > 44, "EMA ${f}/${s} Bull")
+signal_short(crossunder(fast, slow) and r < 56, "EMA ${f}/${s} Bear")`;
+    } else if (tpl === "rsi_mean_reversion") {
+      src = `// Candel Quant Cluster — Selected RSI(${f}) + EMA(${s})
+let r = rsi(close, ${f})
+let base = ema(close, ${s})
+plot(base, "Baseline EMA ${s}", "#b4c5ff")
+signal_long(r < 34 and close > base * 0.95, "RSI Oversold")
+signal_short(r > 66 and close < base * 1.05, "RSI Overbought")`;
+    } else if (tpl === "donchian_breakout") {
+      src = `// Candel Quant Cluster — Selected Donchian ${f}/${s}
+let hi = highest(high, ${f})
+let lo = lowest(low, ${s})
+plot(hi, "Donchian High ${f}", "#14b897")
+plot(lo, "Donchian Low ${s}", "#f23645")
+signal_long(close > hi[1], "Donchian Breakout")
+signal_short(close < lo[1], "Donchian Breakdown")`;
+    }
+    document.getElementById("scriptSourceEditor").value = src;
+    showToast(`Applied cell (${f}/${s} · Sharpe ${cell.sharpe_ratio.toFixed(2)}) & running Strategy Tester`, "info");
+    await runScriptBacktest();
+  }
+
+  async function runQuantPortfolio() {
+    const btn = document.getElementById("runQuantPortfolioBtn");
+    if (btn) {
+      btn.textContent = "Simulating...";
+      btn.disabled = true;
+    }
+    const symbols = document
+      .getElementById("portSymbolsInput")
+      .value.split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const weighting = document.getElementById("portWeightingSelect").value;
+    const workerUrl = document.getElementById("quantWorkerUrlInput").value.trim() || null;
+    const scriptSource = document.getElementById("scriptSourceEditor").value || PRESET_SCRIPTS.ema_cross;
+
+    try {
+      setStatus(`Running Cross-Sectional Portfolio Engine across ${symbols.length} instruments...`);
+      const rep = await apiPost("/api/quant/portfolio", {
+        symbols,
+        tf: state.tf,
+        script_source: scriptSource,
+        weighting,
+        target_annual_vol_pct: 18.0,
+        worker_url: workerUrl,
+      });
+      state.portfolioReport = rep;
+
+      const retEl = document.getElementById("pkpiRet");
+      retEl.textContent = `${rep.total_return_pct >= 0 ? "+" : ""}${rep.total_return_pct.toFixed(2)}% ($${rep.net_profit.toFixed(0)})`;
+      retEl.style.color = rep.total_return_pct >= 0 ? "var(--tv-up-bright)" : "var(--tv-down-bright)";
+
+      document.getElementById("pkpiSharpe").textContent = rep.sharpe_ratio.toFixed(2);
+      document.getElementById("pkpiDd").textContent = `${rep.max_drawdown_pct.toFixed(2)}%`;
+      document.getElementById("pkpiDiv").textContent = `${rep.diversification_ratio.toFixed(2)}×`;
+      document.getElementById("pkpiBets").textContent = `${rep.effective_bets_n.toFixed(2)} / ${rep.asset_attributions.length}`;
+
+      const tbody = document.getElementById("portfolioTableBody");
+      tbody.innerHTML = "";
+      rep.asset_attributions.forEach((att, idx) => {
+        const up = att.net_pnl >= 0;
+        const corrRow = rep.correlation_matrix[idx] || [];
+        const corrBadges = rep.correlation_symbols
+          .map((sym, j) => {
+            if (j === idx) return "";
+            const shortSym = sym.split(":").pop();
+            const val = Number(corrRow[j] || 0);
+            return `<span class="corr-chip mono">${escapeHtml(shortSym)} ${val >= 0 ? "+" : ""}${val.toFixed(2)}</span>`;
+          })
+          .join("");
+
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td style="font-weight:600;color:var(--text-primary);">${escapeHtml(att.symbol)}</td>
+          <td class="mono" style="color:var(--accent-pill);">${att.weight_pct.toFixed(1)}%</td>
+          <td class="mono ${up ? "up-text" : "down-text"}">${up ? "+" : ""}$${att.net_pnl.toFixed(2)}</td>
+          <td class="mono ${up ? "up-text" : "down-text"}">${att.return_pct >= 0 ? "+" : ""}${att.return_pct.toFixed(2)}%</td>
+          <td class="mono">${att.sharpe_ratio.toFixed(2)}</td>
+          <td class="mono">${att.annualized_vol_pct.toFixed(1)}%</td>
+          <td>${corrBadges}</td>
+        `;
+        tr.onclick = async () => {
+          state.symbol = att.symbol;
+          await loadChartData(false, true);
+        };
+        tbody.appendChild(tr);
+      });
+
+      renderPortfolioEquityCurve();
+      setStatus(`Portfolio Engine complete: Sharpe ${rep.sharpe_ratio.toFixed(2)} · Diversification ${rep.diversification_ratio.toFixed(2)}× across ${rep.asset_attributions.length} sleeves`);
+    } catch (err) {
+      showToast(`Portfolio engine error: ${err.message}`, "error");
+    } finally {
+      if (btn) {
+        btn.textContent = "Run Portfolio Engine";
+        btn.disabled = false;
+      }
+    }
+  }
+
+  function renderPortfolioEquityCurve() {
+    const pc = document.getElementById("portfolioEquityCanvas");
+    const pts = (state.portfolioReport && state.portfolioReport.equity_curve) || [];
+    if (!pc || pts.length < 2) return;
+    const rect = pc.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    pc.width = Math.round(rect.width * dpr);
+    pc.height = Math.round(rect.height * dpr);
+    const ec = pc.getContext("2d");
+    ec.save();
+    ec.scale(dpr, dpr);
+    ec.clearRect(0, 0, rect.width, rect.height);
+
+    let minE = Infinity;
+    let maxE = -Infinity;
+    for (const p of pts) {
+      if (p.equity < minE) minE = p.equity;
+      if (p.equity > maxE) maxE = p.equity;
+    }
+    const span = Math.max(1, maxE - minE);
+    const isProfit = pts[pts.length - 1].equity >= pts[0].equity;
+    const col = isProfit ? "#22d3ee" : "#f43f5e";
+
+    ec.beginPath();
+    pts.forEach((p, idx) => {
+      const x = (idx / Math.max(1, pts.length - 1)) * (rect.width - 16) + 8;
+      const y = rect.height - 10 - ((p.equity - minE) / span) * (rect.height - 20);
+      if (idx === 0) ec.moveTo(x, y);
+      else ec.lineTo(x, y);
+    });
+    ec.strokeStyle = col;
+    ec.lineWidth = 1.9;
     ec.stroke();
     ec.restore();
   }
@@ -5285,6 +5622,72 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         showToast(err.message, "error");
       }
     };
+    // Phase 5 v2.0 Quant Cluster Controls (2D Parameter Surface Sweep + Multi-Asset Portfolio Engine)
+    document.querySelectorAll("#quantModeTabs [data-qmode]").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll("#quantModeTabs [data-qmode]").forEach((x) => x.classList.remove("is-active", "expressive"));
+        btn.classList.add("is-active", "expressive");
+        state.quantMode = btn.dataset.qmode;
+        const isSweep = state.quantMode === "sweep";
+        document.getElementById("quantSweepControls").style.display = isSweep ? "flex" : "none";
+        document.getElementById("quantPortfolioControls").style.display = isSweep ? "none" : "flex";
+        document.getElementById("quantSweepStage").style.display = isSweep ? "flex" : "none";
+        document.getElementById("quantPortfolioStage").style.display = isSweep ? "none" : "flex";
+        setTimeout(() => {
+          if (isSweep) {
+            if (!state.sweepReport) runQuantSweep();
+            else renderSweepHeatmap();
+          } else {
+            if (!state.portfolioReport) runQuantPortfolio();
+            else renderPortfolioEquityCurve();
+          }
+        }, 30);
+      };
+    });
+    document.getElementById("runQuantSweepBtn").onclick = () => runQuantSweep();
+    document.getElementById("applySweepWinnerBtn").onclick = () => applySweepWinnerToScript();
+    document.getElementById("portPresetSelect").onchange = (e) => {
+      document.getElementById("portSymbolsInput").value = e.target.value;
+    };
+    document.getElementById("runQuantPortfolioBtn").onclick = () => runQuantPortfolio();
+
+    const hmCanvas = document.getElementById("sweepHeatmapCanvas");
+    if (hmCanvas) {
+      hmCanvas.addEventListener("mousemove", (e) => {
+        if (!state.sweepReport) return;
+        const rect = hmCanvas.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const padL = 44;
+        const padT = 8;
+        const padR = 10;
+        const padB = 20;
+        const rows = state.sweepReport.fast_values.length;
+        const cols = state.sweepReport.slow_values.length;
+        const gw = rect.width - padL - padR;
+        const gh = rect.height - padT - padB;
+        if (mx < padL || my < padT || mx > padL + gw || my > padT + gh || !rows || !cols) return;
+        const c = Math.min(cols - 1, Math.max(0, Math.floor(((mx - padL) / gw) * cols)));
+        const r = Math.min(rows - 1, Math.max(0, Math.floor(((my - padT) / gh) * rows)));
+        const cell = state.sweepReport.cells[r * cols + c];
+        if (cell && state.hoveredSweepCell !== cell) {
+          state.hoveredSweepCell = cell;
+          renderSweepHeatmap();
+          const detail = document.getElementById("sweepCellDetailText");
+          if (cell.valid) {
+            detail.textContent = `${state.sweepReport.fast_label}=${cell.fast_param} × ${state.sweepReport.slow_label}=${cell.slow_param}  →  Sharpe ${cell.sharpe_ratio.toFixed(2)}  |  Plateau Score ${cell.plateau_score.toFixed(2)}  |  Return ${cell.total_return_pct >= 0 ? "+" : ""}${cell.total_return_pct.toFixed(2)}%  |  Max DD ${cell.max_drawdown_pct.toFixed(2)}%  |  Trades ${cell.trades}`;
+          } else {
+            detail.textContent = `${state.sweepReport.fast_label}=${cell.fast_param} × ${state.sweepReport.slow_label}=${cell.slow_param}  →  Skipped (Fast >= Slow ordering constraint)`;
+          }
+        }
+      });
+      hmCanvas.addEventListener("click", () => {
+        if (state.hoveredSweepCell && state.hoveredSweepCell.valid && state.sweepReport) {
+          applySweepCellToScript(state.hoveredSweepCell);
+        }
+      });
+    }
+
     document.querySelectorAll("#screenerRuleBtns button[data-rule]").forEach((btn) => {
       btn.onclick = () => {
         document.querySelectorAll("#screenerRuleBtns button").forEach((x) => x.classList.remove("is-expressive"));
@@ -5615,6 +6018,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   function openDockTab(dockId) {
     const dock = document.getElementById("bottomDock");
     dock.classList.add("is-expanded");
+    dock.classList.toggle("is-quant", dockId === "quant");
     document.querySelectorAll(".dock-tab[data-dock]").forEach((t) => {
       t.classList.toggle("is-active", t.dataset.dock === dockId);
     });
@@ -5624,10 +6028,15 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     if (dockId === "screener" && document.getElementById("screenerTableBody").children.length <= 1) {
       runScreener("breakout");
     }
+    if (dockId === "quant" && !state.sweepReport) {
+      setTimeout(() => runQuantSweep(), 90);
+    }
     setTimeout(() => {
       resizeCanvas();
       renderEquityCurve();
-    }, 200);
+      renderSweepHeatmap();
+      renderPortfolioEquityCurve();
+    }, 210);
   }
 
   function openSymbolModal(mode = "switch") {

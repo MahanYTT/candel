@@ -13,13 +13,14 @@ members = [
     "crates/candel-script",
     "crates/candel-wasm",
     "crates/candel-backtest",
+    "crates/candel-web-wasm",
     "crates/candel-render",
     "apps/candel-desktop",
     "apps/candel-daemon",
 ]
 
 [workspace.package]
-version = "1.8.0"
+version = "2.0.0"
 edition = "2021"
 authors = ["MahanYTT <https://github.com/MahanYTT>"]
 license = "AGPL-3.0-or-later"
@@ -28,6 +29,7 @@ homepage = "https://candel.app"
 
 [workspace.dependencies]
 base64 = "0.22"
+rayon = "1.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 schemars = { version = "0.8", features = ["uuid1"] }
@@ -55,7 +57,7 @@ lto = "thin"
 codegen-units = 1
 opt-level = 3
 
-# Ultra-lean profile for ARM64 / low-memory server deployments
+# Ultra-lean profile for ARM64 / low-memory server & wasm32 deployments
 [profile.rpi5]
 inherits = "release"
 lto = "fat"

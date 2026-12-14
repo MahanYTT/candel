@@ -219,7 +219,7 @@ impl DrawingObject {
         style: DrawingStyle,
     ) -> Self {
         Self {
-            id: Uuid::new_v4(),
+            id: crate::next_entity_uuid(),
             layer_id: layer_id.into(),
             author,
             tool,

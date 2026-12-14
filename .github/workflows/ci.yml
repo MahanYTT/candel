@@ -11,13 +11,14 @@ env:
 
 jobs:
   check-and-test:
-    name: Format, Clippy & Test
+    name: Format, Clippy, Native Tests & WASM32 Check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux GUI & WebKit2GTK build deps
         run: |
@@ -27,8 +28,10 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Run tests
+      - name: Run workspace unit tests
         run: cargo test --workspace
+      - name: Verify Browser WebAssembly target (wasm32-unknown-unknown)
+        run: cargo check --target wasm32-unknown-unknown -p candel-web-wasm
 
   build-arm64-daemon:
     name: Build candel-daemon (linux-aarch64)

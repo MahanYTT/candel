@@ -1,10 +1,13 @@
-name: Deploy candel.app to GitHub Pages
+name: Deploy candel.app & WebAssembly Terminal (/app) to GitHub Pages
 
 on:
   push:
     branches: [main]
     paths:
       - "apps/candel-site/**"
+      - "apps/candel-desktop/ui/**"
+      - "crates/**"
+      - "Cargo.toml"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -25,9 +28,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compile Candel v2.0 Rust WebAssembly Engine (wasm32-unknown-unknown)
+        run: cargo build --profile rpi5 --target wasm32-unknown-unknown -p candel-web-wasm
+
+      - name: Assemble candel.app + candel.app/app WebAssembly Terminal
+        run: |
+          mkdir -p _site/app/fonts
+          cp -r apps/candel-site/* _site/
+          cp target/wasm32-unknown-unknown/rpi5/candel_web_wasm.wasm _site/app/candel_web_wasm.wasm
+          cp apps/candel-desktop/ui/wasm-bridge.js _site/app/wasm-bridge.js
+          cp apps/candel-desktop/ui/app.js _site/app/app.js
+          sed 's|url("/fonts/|url("./fonts/|g' apps/candel-desktop/ui/styles.css > _site/app/styles.css
+          cp apps/candel-desktop/assets/fonts/*.ttf _site/app/fonts/
+          cp apps/candel-desktop/assets/icon.png _site/app/icon.png
+          sed -e 's|href="/styles.css"|href="./styles.css"|g' \
+              -e 's|<script src="/app.js"></script>|<script src="./wasm-bridge.js"></script>\n  <script src="./app.js"></script>|g' \
+              apps/candel-desktop/ui/index.html > _site/app/index.html
+          ls -lh _site/app/
+
       - uses: actions/configure-pages@v5
+
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: apps/candel-site
+          path: _site
+
       - id: deployment
         uses: actions/deploy-pages@v4

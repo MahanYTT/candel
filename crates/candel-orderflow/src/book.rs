@@ -373,6 +373,7 @@ pub fn auto_ladder_tick_size(price: f64) -> f64 {
 
 /// Fetches a live L2 orderbook snapshot from Binance Spot or Coinbase Exchange,
 /// falling back cleanly to candle-calibrated microstructure depth for Equities/ETFs or offline sessions.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn fetch_or_synthesize_l2(
     client: &reqwest::Client,
     exchange: &str,
@@ -447,6 +448,7 @@ pub async fn fetch_or_synthesize_l2(
     synthesize_book_from_candles(&sym_key, candles, tick, levels_per_side)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_price_qty_pairs(node: Option<&serde_json::Value>) -> Vec<(f64, f64)> {
     let Some(arr) = node.and_then(|v| v.as_array()) else {
         return Vec::new();

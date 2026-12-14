@@ -1,0 +1,23 @@
+[package]
+name = "candel-web-wasm"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Standalone wasm32-unknown-unknown browser WebAssembly engine for Candel (candel.app/app) combining CommandBus, Compute, Orderflow, Intel, Script, and Backtest."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+candel-core = { path = "../candel-core" }
+candel-compute = { path = "../candel-compute" }
+candel-orderflow = { path = "../candel-orderflow" }
+candel-intel = { path = "../candel-intel" }
+candel-script = { path = "../candel-script" }
+candel-backtest = { path = "../candel-backtest" }
+serde.workspace = true
+serde_json.workspace = true
+uuid = { version = "1.11", default-features = false, features = ["std", "serde"] }
