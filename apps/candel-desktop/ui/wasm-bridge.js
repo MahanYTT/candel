@@ -1,4 +1,4 @@
-/* Candel v3.5.0 Browser WebAssembly + WebGPU + IndexedDB Runtime Bridge (https://candel.app/app/)
+/* Candel v4.0.0 Browser WebAssembly + WebGPU + IndexedDB Runtime Bridge (https://candel.app/app/)
  * Powered by crates/candel-web-wasm (candel_web_wasm.wasm) — Zero-Install Browser Terminal.
  */
 (() => {
@@ -364,7 +364,7 @@
       const hubPkgs = await callRustWasm("hub_list", {});
 
       return jsonResponse({
-        version: info.version || "3.5.0",
+        version: info.version || "4.0.0",
         os: "wasm32-webgpu",
         active_symbol: activeSym,
         chart_state: savedDrawings || { drawings: {}, hidden_layers: [] },
@@ -386,7 +386,7 @@
         sync_summary: { local_lamport_clock: 1, active_drawings: 0, tombstone_drawings: 0, active_watchlist: watchlist.length, active_alerts: alerts.length, emergency_locked: killLocked, applied_remote_updates: 0 },
         quant_hub_packages: hubPkgs,
         ai_settings: aiSettings,
-        updater: { status: "up_to_date", current_version: "3.5.0", message: "Candel v3.5.0 Browser WASM/WebGPU Terminal is always live at candel.app/app." },
+        updater: { status: "up_to_date", current_version: "4.0.0", message: "Candel v4.0.0 Browser WASM/WebGPU Terminal is always live at candel.app/app." },
       });
     }
 
@@ -517,6 +517,28 @@
         roundtrip_ms: Math.max(0.2, performance.now() - t0),
         ...res,
       });
+    }
+
+    if (path === "/api/exec/simulate") {
+      const symObj = parseSymbol(body.symbol);
+      const feed = await fetchMarketBars(symObj, body.tf || "15m", 360);
+      const res = await callRustWasm("exec_simulate", {
+        symbol: symObj.symbol_key,
+        bars: feed.bars,
+        request: body.request || {},
+      });
+      return jsonResponse(res);
+    }
+
+    if (path === "/api/alpha/run") {
+      const symObj = parseSymbol(body.symbol);
+      const feed = await fetchMarketBars(symObj, body.tf || "15m", 360);
+      const res = await callRustWasm("alpha_run", {
+        symbol: symObj.symbol_key,
+        bars: feed.bars,
+        request: body.request || {},
+      });
+      return jsonResponse(res);
     }
 
     if (path === "/api/options/analyze") {
@@ -851,11 +873,14 @@
           return new Response("EMERGENCY KILL-SWITCH ACTIVE: Disarm Kill-Switch before placing new orders.", { status: 403 });
         }
         const px = body.order_type === "limit" && body.limit_price ? Number(body.limit_price) : Number(body.current_market_price || 100);
-        const qty = Math.max(0.01, (paper.summary.equity * ((body.risk_pct || 1) / 100)) / Math.max(px * 0.02, Math.abs(px - (body.stop_loss || px * 0.98))));
+        const normSide = body.side === "buy" ? "long" : body.side === "sell" ? "short" : (body.side || "long");
+        const qty = body.quantity && Number(body.quantity) > 0
+          ? Number(body.quantity)
+          : Math.max(0.01, (paper.summary.equity * ((body.risk_pct || 1) / 100)) / Math.max(px * 0.02, Math.abs(px - (body.stop_loss || px * 0.98))));
         paper.account.positions.unshift({
           id: `pos_${Date.now()}`,
           symbol_key: body.symbol_key,
-          side: body.side,
+          side: normSide,
           quantity: qty,
           entry_price: px,
           last_price: px,
@@ -897,7 +922,7 @@
     }
 
     if (path.startsWith("/api/updater")) {
-      return jsonResponse({ status: "up_to_date", current_version: "3.5.0", message: "Running latest Candel v3.5.0 WASM/WebGPU Web Terminal. Download native desktop installers at candel.app for OS Mailcow SMTP & raw TCP connectors." });
+      return jsonResponse({ status: "up_to_date", current_version: "4.0.0", message: "Running latest Candel v4.0.0 WASM/WebGPU Web Terminal. Download native desktop installers at candel.app for OS Mailcow SMTP & raw TCP connectors." });
     }
 
     if (path === "/api/wasm/plugins") {

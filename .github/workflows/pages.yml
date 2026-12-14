@@ -35,7 +35,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Compile Candel v3.5 Rust WebAssembly Engine (wasm32-unknown-unknown)
+      - name: Compile Candel v4.0 Rust WebAssembly Engine (wasm32-unknown-unknown)
         run: cargo build --profile rpi5 --target wasm32-unknown-unknown -p candel-web-wasm
 
       - name: Assemble candel.app + candel.app/app WebAssembly Terminal

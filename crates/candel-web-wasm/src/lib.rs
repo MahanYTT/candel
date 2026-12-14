@@ -7,6 +7,7 @@
 //! `candel-backtest` (`Monte Carlo`, `Portfolio`, `Parameter Sweep DSR/CPCV`) behind a zero-import
 //! WebAssembly linear-memory JSON-RPC ABI.
 
+use candel_alpha::{run_alpha_research_suite, AlphaSuiteRequest};
 use candel_backtest::{
     run_parameter_sweep, run_portfolio_backtest, BacktestConfig, BacktestEngine, BarReplaySession,
     ParameterSweepRequest, PortfolioAssetSeries, PortfolioBacktestConfig,
@@ -20,6 +21,7 @@ use candel_core::{
     generate_synthetic_candles, Actor, AnchorPoint, Candle, ChartCommand, ChartState, CommandBus,
     CommandEnvelope, DrawingObject, DrawingStyle, DrawingTool, Price, Quantity, Symbol, Timeframe,
 };
+use candel_exec::{simulate_execution_plan, ExecAlgoRequest};
 use candel_intel::{compute_intel_overlay, OptionsGexOverlay};
 use candel_lake::{
     build_information_bars, compute_vpin_series, run_tiled_3d_sweep,
@@ -335,7 +337,9 @@ fn dispatch_method(method: &str, params: serde_json::Value) -> Result<serde_json
                 "candel-backtest",
                 "candel-sync",
                 "candel-lake",
-                "candel-options"
+                "candel-options",
+                "candel-exec",
+                "candel-alpha"
             ]
         })),
 
@@ -1126,6 +1130,48 @@ fn dispatch_method(method: &str, params: serde_json::Value) -> Result<serde_json
                 "surface": surface,
                 "multileg": multileg,
             }))
+        }
+
+        "exec_simulate" => {
+            let sym_key = params
+                .get("symbol")
+                .and_then(|v| v.as_str())
+                .unwrap_or("NASDAQ:NVDA");
+            let bars: Vec<BarWireDto> = serde_json::from_value(
+                params.get("bars").cloned().unwrap_or(serde_json::json!([])),
+            )
+            .unwrap_or_default();
+            let candles: Vec<Candle> = bars.iter().map(BarWireDto::to_candle).collect();
+            let req: ExecAlgoRequest = serde_json::from_value(
+                params
+                    .get("request")
+                    .cloned()
+                    .unwrap_or(serde_json::json!({})),
+            )
+            .unwrap_or_default();
+            let rep = simulate_execution_plan(sym_key, &candles, &req)?;
+            serde_json::to_value(rep).map_err(|e| e.to_string())
+        }
+
+        "alpha_run" => {
+            let sym_key = params
+                .get("symbol")
+                .and_then(|v| v.as_str())
+                .unwrap_or("NASDAQ:NVDA");
+            let bars: Vec<BarWireDto> = serde_json::from_value(
+                params.get("bars").cloned().unwrap_or(serde_json::json!([])),
+            )
+            .unwrap_or_default();
+            let candles: Vec<Candle> = bars.iter().map(BarWireDto::to_candle).collect();
+            let req: AlphaSuiteRequest = serde_json::from_value(
+                params
+                    .get("request")
+                    .cloned()
+                    .unwrap_or(serde_json::json!({})),
+            )
+            .unwrap_or_default();
+            let rep = run_alpha_research_suite(sym_key, &candles, &req)?;
+            serde_json::to_value(rep).map_err(|e| e.to_string())
         }
 
         other => Err(format!("unknown candel-web-wasm method: {other}")),

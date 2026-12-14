@@ -20,6 +20,7 @@ use candel_ai::{
     MarketBias, MarketContext, MarketCouncil, MarketScanner, ProviderConfig, ScanRule, ScannerHit,
     StrategyLab, StrategyLabConfig, StrategyLabReport,
 };
+use candel_alpha::{run_alpha_research_suite, AlphaSuiteReport, AlphaSuiteRequest};
 use candel_auth::{
     send_mailcow_verification_email, verify_mailcow_connection, AccountManager, ApiKeyVault,
     AuthError, MailcowConfig, MailcowConfigUiDto, MailcowHealthReport, PublicUserProfile,
@@ -42,6 +43,7 @@ use candel_core::{
     CommandBus, CommandEnvelope, DrawingObject, DrawingStyle, DrawingTool, Price, Symbol,
     Timeframe,
 };
+use candel_exec::{simulate_execution_plan, ExecAlgoRequest, ExecSimulationReport};
 use candel_feed::{
     builtin_watchlist, classify_symbol, parse_user_symbol, AssetClass, BinanceFeed, FeedEvent,
     MarketRouter,
@@ -422,7 +424,7 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         wasm_registry: WasmPluginRegistry::new(data_dir.join("plugins")),
         http_client: reqwest::Client::builder()
             .timeout(Duration::from_secs(6))
-            .user_agent("Candel-Desktop/3.5 (https://candel.app)")
+            .user_agent("Candel-Desktop/4.0 (https://candel.app)")
             .build()
             .unwrap_or_else(|_| reqwest::Client::new()),
         ws_tx: ws_tx.clone(),
@@ -566,6 +568,8 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         .route("/api/quant/portfolio", post(api_quant_portfolio))
         .route("/api/lake/benchmark", post(api_lake_benchmark))
         .route("/api/options/analyze", post(api_options_analyze))
+        .route("/api/exec/simulate", post(api_exec_simulate))
+        .route("/api/alpha/run", post(api_alpha_run))
         .route("/api/wasm/plugins", get(api_wasm_list_plugins))
         .route("/api/wasm/install", post(api_wasm_install_plugin))
         .route("/api/auth/status", get(api_auth_status))
@@ -5347,4 +5351,68 @@ async fn api_options_analyze(
         "surface": surface,
         "multileg": multileg,
     })))
+}
+
+// ============================================================================
+// PHASES 9 & 10 (v4.0.0): INSTITUTIONAL EXECUTION ALGOS, CROSS-VENUE SOR,
+//                         POST-TRADE TCA & 5-AGENT AUTONOMOUS ALPHA / HMM LAB
+// ============================================================================
+
+#[derive(Deserialize)]
+struct DesktopExecSimReq {
+    symbol: String,
+    tf: String,
+    #[serde(default)]
+    request: ExecAlgoRequest,
+}
+
+async fn api_exec_simulate(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopExecSimReq>,
+) -> Result<Json<ExecSimulationReport>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let sym_key = format!("{}:{}", sym.exchange, sym.ticker);
+    let (candles, _, _) = load_series(&state, &sym, tf, 360, false).await;
+
+    let algo_req = req.request;
+    let rep =
+        tokio::task::spawn_blocking(move || simulate_execution_plan(&sym_key, &candles, &algo_req))
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    Ok(Json(rep))
+}
+
+#[derive(Deserialize)]
+struct DesktopAlphaRunReq {
+    symbol: String,
+    tf: String,
+    #[serde(default)]
+    request: AlphaSuiteRequest,
+}
+
+async fn api_alpha_run(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopAlphaRunReq>,
+) -> Result<Json<AlphaSuiteReport>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let sym_key = format!("{}:{}", sym.exchange, sym.ticker);
+    let (candles, _, _) = load_series(&state, &sym, tf, 360, false).await;
+
+    let alpha_req = req.request;
+    let rep = tokio::task::spawn_blocking(move || {
+        run_alpha_research_suite(&sym_key, &candles, &alpha_req)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    Ok(Json(rep))
 }

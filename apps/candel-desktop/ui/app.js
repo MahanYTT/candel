@@ -1,4 +1,4 @@
-/* Candel v2.0.0 Desktop & WASM/WebGPU Frontend Engine — TradingView Pro Canvas + Orderflow + Options GEX + Accounts/Mailcow + 0600 API Vault */
+/* Candel v4.0.0 Desktop & WASM/WebGPU Frontend Engine — TradingView Pro Canvas + Orderflow + Options GEX + Accounts/Mailcow + 0600 API Vault */
 (() => {
   "use strict";
 
@@ -269,6 +269,10 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     sweepReport: null,
     hoveredSweepCell: null,
     portfolioReport: null,
+    execReport: null,
+    execSymbol: null,
+    alphaReport: null,
+    alphaSymbol: null,
     updaterStatus: null,
     rafPending: false,
     prefsTimer: null,
@@ -486,6 +490,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       renderPortfolioEquityCurve();
       renderVolSurface3d();
       renderOptionsPayoffChart();
+      renderExecTrajectory();
     });
 
     try {
@@ -538,6 +543,8 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         if (qp.get("modal") === "hub") setTimeout(() => openQuantHubModal(), 250);
         else if (qp.get("modal") === "sync") setTimeout(() => openSettingsModal("account"), 250);
         else if (qp.get("dock") === "options") setTimeout(() => openDockTab("options"), 250);
+        else if (qp.get("dock") === "exec") setTimeout(() => openDockTab("exec"), 250);
+        else if (qp.get("dock") === "alpha") setTimeout(() => openDockTab("alpha"), 250);
         else if (qp.get("dock") === "lake") setTimeout(() => {
           openDockTab("quant");
           const lb = document.querySelector("#quantModeTabs [data-qmode='lake']");
@@ -642,6 +649,19 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
 
       if (state.layoutMode !== "1x1") {
         loadAuxPanes();
+      }
+      const dockEl = document.getElementById("bottomDock");
+      if (dockEl && dockEl.classList.contains("is-expanded")) {
+        const execPane = document.getElementById("dock-exec");
+        const alphaPane = document.getElementById("dock-alpha");
+        const optPane = document.getElementById("dock-options");
+        if (execPane && execPane.classList.contains("is-active") && state.execSymbol !== state.symbol) {
+          setTimeout(() => runExecSimulation(), 60);
+        } else if (alphaPane && alphaPane.classList.contains("is-active") && state.alphaSymbol !== state.symbol) {
+          setTimeout(() => runAlphaLabSuite(), 60);
+        } else if (optPane && optPane.classList.contains("is-active") && state.optionsSymbol !== state.symbol) {
+          setTimeout(() => runOptionsVolAnalysis(), 60);
+        }
       }
       setStatus(`${state.symbol} · ${state.bars.length} bars via ${state.sourceLabel} · Disk Workspace Synced`);
     } catch (err) {
@@ -5594,6 +5614,7 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
       setTimeout(() => {
         resizeCanvas();
         renderEquityCurve();
+        renderExecTrajectory();
       }, 200);
     };
 
@@ -6065,7 +6086,10 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
   function openDockTab(dockId) {
     const dock = document.getElementById("bottomDock");
     dock.classList.add("is-expanded");
-    dock.classList.toggle("is-quant", dockId === "quant" || dockId === "options");
+    dock.classList.toggle(
+      "is-quant",
+      dockId === "quant" || dockId === "options" || dockId === "exec" || dockId === "alpha"
+    );
     document.querySelectorAll(".dock-tab[data-dock]").forEach((t) => {
       t.classList.toggle("is-active", t.dataset.dock === dockId);
     });
@@ -6081,6 +6105,12 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
     if (dockId === "options" && (!state.optionsReport || state.optionsSymbol !== state.symbol)) {
       setTimeout(() => runOptionsVolAnalysis(), 70);
     }
+    if (dockId === "exec" && (!state.execReport || state.execSymbol !== state.symbol)) {
+      setTimeout(() => runExecSimulation(), 70);
+    }
+    if (dockId === "alpha" && (!state.alphaReport || state.alphaSymbol !== state.symbol)) {
+      setTimeout(() => runAlphaLabSuite(), 70);
+    }
     setTimeout(() => {
       resizeCanvas();
       renderEquityCurve();
@@ -6088,6 +6118,7 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
       renderPortfolioEquityCurve();
       renderVolSurface3d();
       renderOptionsPayoffChart();
+      renderExecTrajectory();
     }, 210);
   }
 
@@ -7284,6 +7315,7 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
     });
 
     bindPhase7And8V35Events();
+    bindPhase9And10V40Events();
   }
 
   function syncKillSwitchUi() {
@@ -8073,6 +8105,654 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
     c.fillText(formatPrice(maxSpot), w - padR, h - 3);
 
     c.restore();
+  }
+
+  // ==========================================================================
+  // 17. PHASES 9 & 10 (v4.0.0): INSTITUTIONAL EXECUTION ALGOS / CROSS-VENUE SOR
+  //     & 5-AGENT AUTONOMOUS ALPHA LAB + BARRA 6-FACTOR + 3-STATE HMM REGIME
+  // ==========================================================================
+  function bindPhase9And10V40Events() {
+    const runExecBtn = document.getElementById("runExecSimBtn");
+    if (runExecBtn) runExecBtn.onclick = () => runExecSimulation();
+
+    const algoSel = document.getElementById("execAlgoSelect");
+    if (algoSel) algoSel.onchange = () => runExecSimulation();
+
+    const sideSel = document.getElementById("execSideSelect");
+    if (sideSel) sideSel.onchange = () => runExecSimulation();
+
+    const sendPaperBtn = document.getElementById("execSendPaperBtn");
+    if (sendPaperBtn) sendPaperBtn.onclick = () => routeFirstExecSliceToPaper();
+
+    const runAlphaBtn = document.getElementById("runAlphaLabBtn");
+    if (runAlphaBtn) runAlphaBtn.onclick = () => runAlphaLabSuite();
+
+    const promoteBtn = document.getElementById("promoteAlphaWinnerBtn");
+    if (promoteBtn) promoteBtn.onclick = () => promoteAlphaWinnerToStudio();
+  }
+
+  async function runExecSimulation() {
+    const btn = document.getElementById("runExecSimBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Routing SOR...";
+    }
+
+    const algo = (document.getElementById("execAlgoSelect")?.value || "almgren_chriss").trim();
+    const side = (document.getElementById("execSideSelect")?.value || "buy").trim().toLowerCase();
+    const targetNotional = Math.max(
+      1000,
+      Number(document.getElementById("execNotionalInput")?.value || 250000)
+    );
+    const horizonSlices = Math.max(
+      2,
+      Math.min(64, Math.round(Number(document.getElementById("execSlicesInput")?.value || 16)))
+    );
+    const urgency = Math.max(
+      0.05,
+      Number(document.getElementById("execUrgencyInput")?.value || 1.2)
+    );
+
+    try {
+      const res = await apiPost("/api/exec/simulate", {
+        symbol: state.symbol,
+        tf: state.tf,
+        request: {
+          symbol: state.symbol,
+          algo,
+          side,
+          target_notional_usd: targetNotional,
+          horizon_slices: horizonSlices,
+          urgency,
+          max_pov_pct: 12.5,
+        },
+      });
+
+      state.execReport = res;
+      state.execSymbol = state.symbol;
+
+      const tca = res.tca || {};
+      const kappa = Number(res.almgren_chriss_kappa ?? tca.almgren_chriss_kappa ?? 0);
+      const isBps = Number(tca.implementation_shortfall_bps ?? 0);
+      const isUsd = Number(
+        tca.implementation_shortfall_usd ??
+          (Number(res.total_notional_usd || targetNotional) * isBps) / 10000
+      );
+      const vwapSlip = Number(tca.vwap_slippage_bps ?? 0);
+      const spreadBps = Number(tca.spread_capture_bps ?? 0);
+      const impactBps = Number(tca.market_impact_bps ?? 0);
+      const makerPct = Number(tca.maker_fill_ratio_pct ?? 0);
+      const feeBps = Number(tca.net_fee_rebate_bps ?? 0);
+      const repegs = Number(tca.toxicity_cancels_avoided ?? 0);
+
+      document.getElementById("ekpiFillArrival").textContent = `${formatPrice(
+        tca.avg_fill_price || 0
+      )} / ${formatPrice(tca.arrival_mid_price || 0)}`;
+
+      const isEl = document.getElementById("ekpiShortfall");
+      isEl.textContent = `${isBps >= 0 ? "+" : ""}${isBps.toFixed(2)} bps · ${
+        isUsd >= 0 ? "" : "-"
+      }$${Math.abs(isUsd).toFixed(0)}`;
+      isEl.style.color =
+        isBps <= 1.5 ? "#14b897" : isBps <= 8.0 ? "var(--text-primary)" : "#f43f5e";
+
+      const vwEl = document.getElementById("ekpiVwapSlip");
+      vwEl.textContent = `${vwapSlip >= 0 ? "+" : ""}${vwapSlip.toFixed(2)} bps`;
+      vwEl.style.color = vwapSlip <= 0 ? "#14b897" : vwapSlip <= 5.0 ? "#b4c5ff" : "#fbbf24";
+
+      document.getElementById("ekpiSpreadImpact").textContent = `${
+        spreadBps >= 0 ? "+" : ""
+      }${spreadBps.toFixed(1)} / ${impactBps.toFixed(1)} bps`;
+
+      const mfEl = document.getElementById("ekpiMakerFee");
+      mfEl.textContent = `${makerPct.toFixed(0)}% · ${feeBps >= 0 ? "+" : ""}${feeBps.toFixed(
+        2
+      )} bps`;
+      mfEl.style.color = makerPct >= 50 ? "#14b897" : "#fbbf24";
+
+      document.getElementById("ekpiToxicity").textContent = `${repegs} Re-Pegs · κ=${kappa.toFixed(
+        2
+      )}`;
+
+      const venues = Array.isArray(res.sor_venues) ? res.sor_venues : [];
+      const sorBadge = document.getElementById("execSorBadge");
+      if (sorBadge) sorBadge.textContent = `${venues.length || 4} Venues ✓`;
+
+      const trajTitle = document.getElementById("execTrajectoryTitle");
+      if (trajTitle) {
+        trajTitle.textContent = `${res.algo_label || algo.toUpperCase()} (${
+          (res.slices || []).length
+        } Slices)`;
+      }
+
+      const slices = Array.isArray(res.slices) ? res.slices : [];
+      const previewEl = document.getElementById("execSlicePreviewText");
+      if (previewEl && slices.length > 0) {
+        const s0 = slices[0];
+        const q0 = Number(s0.filled_qty ?? s0.target_slice_qty ?? 0);
+        previewEl.textContent = `Slice #1: ${side.toUpperCase()} ${q0.toFixed(3)} @ ${formatPrice(
+          s0.fill_price || tca.arrival_mid_price || 0
+        )} (${s0.venue || "SOR"})`;
+      }
+
+      const tbody = document.getElementById("execSorTableBody");
+      tbody.innerHTML = "";
+      venues.forEach((v, idx) => {
+        const tr = document.createElement("tr");
+        const vName = v.venue || v.venue_name || v.name || `VENUE_${idx + 1}`;
+        const bid = Number(v.best_bid ?? v.bid ?? 0);
+        const ask = Number(v.best_ask ?? v.ask ?? 0);
+        const mkBps = Number(v.maker_fee_bps ?? v.maker_bps ?? 0);
+        const tkBps = Number(v.taker_fee_bps ?? v.taker_bps ?? 0);
+        const routedUsd = Number(v.routed_notional_usd ?? v.notional_usd ?? 0);
+        const sharePct = Number(v.share_pct ?? v.allocation_pct ?? 0);
+        const effPx = Number(v.effective_price ?? v.eff_price ?? 0);
+
+        tr.innerHTML = `
+          <td class="mono" style="font-weight:600;color:${
+            idx === 0 ? "var(--accent-pill)" : "var(--text-primary)"
+          };">${escapeHtml(vName)}</td>
+          <td class="mono">${formatPrice(bid)} / ${formatPrice(ask)}</td>
+          <td class="mono" style="color:${mkBps <= 0 ? "#14b897" : "var(--text-secondary)"};">${
+          mkBps >= 0 ? "+" : ""
+        }${mkBps.toFixed(1)} / +${tkBps.toFixed(1)}</td>
+          <td class="mono">$${routedUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })}</td>
+          <td class="mono" style="font-weight:600;color:${
+            sharePct >= 30 ? "#14b897" : "var(--text-primary)"
+          };">${sharePct.toFixed(1)}%</td>
+          <td class="mono">${formatPrice(effPx)}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      renderExecTrajectory();
+      setStatus(
+        `Simulated ${res.algo_label || algo} ($${targetNotional.toLocaleString("en-US")}) across ${
+          venues.length
+        } SOR venues · IS ${isBps >= 0 ? "+" : ""}${isBps.toFixed(2)} bps`
+      );
+    } catch (err) {
+      showToast(`Algo Exec / SOR error: ${err.message}`, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Simulate & Route SOR";
+      }
+    }
+  }
+
+  function isExecSliceMaker(s) {
+    if (!s) return false;
+    if (s.ofi_toxicity_repeg === true || s.toxicity_repegged === true || s.repegged === true) {
+      return false;
+    }
+    if (typeof s.is_maker === "boolean") return s.is_maker;
+    const tag = String(s.liquidity || s.fill_type || s.order_type || "").toLowerCase();
+    if (tag.includes("taker") || tag.includes("repeg") || tag.includes("sweep")) return false;
+    if (tag.includes("maker") || tag.includes("passive")) return true;
+    return true;
+  }
+
+  function renderExecTrajectory() {
+    const cvs = document.getElementById("execTrajectoryCanvas");
+    if (!cvs || !state.execReport || !Array.isArray(state.execReport.slices)) return;
+    const slices = state.execReport.slices;
+    const rect = cvs.getBoundingClientRect();
+    if (rect.width < 40 || rect.height < 40 || slices.length === 0) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    cvs.width = Math.round(rect.width * dpr);
+    cvs.height = Math.round(rect.height * dpr);
+    const c = cvs.getContext("2d");
+    c.save();
+    c.scale(dpr, dpr);
+    c.clearRect(0, 0, rect.width, rect.height);
+
+    const w = rect.width;
+    const h = rect.height;
+    const padL = 30;
+    const padR = 10;
+    const padT = 8;
+    const padB = 16;
+    const pw = Math.max(10, w - padL - padR);
+    const ph = Math.max(10, h - padT - padB);
+
+    const startsAt100 = Number(slices[0].remaining_inventory_pct ?? 0) >= 99.5 && slices.length > 2;
+    const totalSteps = startsAt100 ? slices.length - 1 : slices.length;
+    const xOfStep = (step) => padL + (step / Math.max(1, totalSteps)) * pw;
+    const yOfPct = (pct) => padT + (1 - Math.max(0, Math.min(100, pct)) / 100) * ph;
+
+    // Horizontal reference grid lines (100%, 50%, 0%)
+    c.strokeStyle = "rgba(255, 255, 255, 0.08)";
+    c.lineWidth = 1;
+    for (const lvl of [100, 50, 0]) {
+      const gy = yOfPct(lvl);
+      c.beginPath();
+      c.moveTo(padL, gy);
+      c.lineTo(padL + pw, gy);
+      c.stroke();
+    }
+
+    // Linear TWAP diagonal dashed reference (100% -> 0%)
+    c.save();
+    c.setLineDash([4, 3]);
+    c.strokeStyle = "rgba(148, 163, 184, 0.55)";
+    c.lineWidth = 1.2;
+    c.beginPath();
+    c.moveTo(xOfStep(0), yOfPct(100));
+    c.lineTo(xOfStep(totalSteps), yOfPct(0));
+    c.stroke();
+    c.restore();
+
+    // Build remaining inventory trajectory curve points
+    const pts = [];
+    if (!startsAt100) {
+      pts.push({ x: xOfStep(0), y: yOfPct(100), slice: null });
+    }
+    slices.forEach((s, idx) => {
+      const step = startsAt100 ? idx : idx + 1;
+      const pct = Number(s.remaining_inventory_pct ?? 0);
+      pts.push({ x: xOfStep(step), y: yOfPct(pct), slice: s });
+    });
+
+    // Shaded translucent #b4c5ff area under liquidation curve
+    const grad = c.createLinearGradient(0, padT, 0, padT + ph);
+    grad.addColorStop(0, "rgba(180, 197, 255, 0.28)");
+    grad.addColorStop(1, "rgba(180, 197, 255, 0.02)");
+    c.beginPath();
+    pts.forEach((pt, i) => {
+      if (i === 0) c.moveTo(pt.x, pt.y);
+      else c.lineTo(pt.x, pt.y);
+    });
+    c.lineTo(pts[pts.length - 1].x, yOfPct(0));
+    c.lineTo(pts[0].x, yOfPct(0));
+    c.closePath();
+    c.fillStyle = grad;
+    c.fill();
+
+    // Solid #b4c5ff inventory liquidation curve
+    c.beginPath();
+    pts.forEach((pt, i) => {
+      if (i === 0) c.moveTo(pt.x, pt.y);
+      else c.lineTo(pt.x, pt.y);
+    });
+    c.strokeStyle = "#b4c5ff";
+    c.lineWidth = 2.0;
+    c.stroke();
+
+    // Child fill dots: Maker (#14b897) vs Taker / OFI Re-Peg (#fbbf24)
+    pts.forEach((pt) => {
+      if (!pt.slice) return;
+      const maker = isExecSliceMaker(pt.slice);
+      c.beginPath();
+      c.arc(pt.x, pt.y, 3.1, 0, Math.PI * 2);
+      c.fillStyle = maker ? "#14b897" : "#fbbf24";
+      c.fill();
+      c.strokeStyle = "#06070a";
+      c.lineWidth = 1.0;
+      c.stroke();
+    });
+
+    // Axis labels
+    c.fillStyle = "rgba(148, 163, 184, 0.85)";
+    c.font = '500 8.5px "JetBrains Mono", monospace';
+    c.textAlign = "right";
+    c.fillText("100%", padL - 4, yOfPct(100) + 3);
+    c.fillText("50%", padL - 4, yOfPct(50) + 3);
+    c.fillText("0%", padL - 4, yOfPct(0) + 2);
+
+    c.textAlign = "left";
+    c.fillText("t=0", padL, h - 3);
+    c.textAlign = "center";
+    c.fillStyle = "rgba(180, 197, 255, 0.88)";
+    c.fillText(`TWAP Ref (dashed) · κ=${Number(state.execReport.almgren_chriss_kappa || 0).toFixed(2)}`, padL + pw * 0.5, h - 3);
+    c.textAlign = "right";
+    c.fillStyle = "rgba(148, 163, 184, 0.85)";
+    c.fillText(`T=${slices.length}`, padL + pw, h - 3);
+
+    c.restore();
+  }
+
+  async function routeFirstExecSliceToPaper() {
+    if (!state.execReport || !Array.isArray(state.execReport.slices) || !state.execReport.slices.length) {
+      await runExecSimulation();
+    }
+    if (!state.execReport || !Array.isArray(state.execReport.slices) || !state.execReport.slices.length) {
+      showToast("Run execution simulation first", "warn");
+      return;
+    }
+    const first = state.execReport.slices[0];
+    const tca = state.execReport.tca || {};
+    const px = Number(
+      first.fill_price ??
+        tca.arrival_mid_price ??
+        (state.bars.length ? state.bars[state.bars.length - 1].c : 100)
+    );
+    const rawQty = Number(first.filled_qty ?? first.target_slice_qty ?? 0);
+    const qty = Math.max(0.0001, rawQty);
+    const rawSide = String(
+      state.execReport.side || document.getElementById("execSideSelect")?.value || "buy"
+    ).toLowerCase();
+    const paperSide = rawSide === "sell" || rawSide === "short" ? "short" : "long";
+
+    try {
+      const res = await apiPost("/api/paper/order", {
+        symbol_key: state.symbol,
+        side: paperSide,
+        order_type: "market",
+        current_market_price: px,
+        quantity: Number(qty.toFixed(4)),
+      });
+      state.paper = { account: res.account, summary: res.summary };
+      renderPaperDesk();
+      requestRender();
+      showToast(
+        `Routed Child Slice #1 (${first.venue || "SOR"}): ${paperSide.toUpperCase()} ${qty.toFixed(
+          4
+        )} ${state.ticker} @ ${formatPrice(px)}`,
+        "info"
+      );
+    } catch (err) {
+      showToast(`Slice routing rejected: ${err.message}`, "error");
+    }
+  }
+
+  function normalizePctValue(v) {
+    const num = Number(v ?? 0);
+    if (!Number.isFinite(num)) return 0;
+    return Math.abs(num) <= 1.0001 && Math.abs(num) > 0 ? num * 100 : num;
+  }
+
+  function formatAlphaFunnelSummary(stages) {
+    if (!stages) return "—";
+    if (typeof stages === "string") return stages;
+    if (Array.isArray(stages) && stages.length > 0) {
+      if (typeof stages[0] === "number") {
+        return `${stages.join(" → ")} ★`;
+      }
+      const counts = stages.map((st) =>
+        Number(
+          st.candidates_out ??
+            st.survivors ??
+            st.passed_count ??
+            st.output_count ??
+            st.count ??
+            0
+        )
+      );
+      return `${counts.join(" → ")} ★`;
+    }
+    return "—";
+  }
+
+  async function runAlphaLabSuite() {
+    const btn = document.getElementById("runAlphaLabBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Evolving AST...";
+    }
+
+    try {
+      const res = await apiPost("/api/alpha/run", {
+        symbol: state.symbol,
+        tf: state.tf,
+        request: {
+          symbol: state.symbol,
+          generations: 4,
+          max_pbo_pct: 25.0,
+          spread_stress_mult: 3.0,
+        },
+      });
+
+      state.alphaReport = res;
+      state.alphaSymbol = state.symbol;
+
+      // 1. Live 3-State HMM + BOCPD + Tensor MLP Regime Card
+      const reg = res.regime || {};
+      const regLabelRaw = String(reg.current_regime || "Balanced Mean-Rev");
+      const regLabel = regLabelRaw.includes("_")
+        ? regLabelRaw
+            .split("_")
+            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .join(" ")
+        : regLabelRaw;
+      const regEl = document.getElementById("alphaRegimeName");
+      regEl.textContent = regLabel;
+      const regLower = regLabel.toLowerCase();
+      regEl.style.color =
+        regLower.includes("crisis") || regLower.includes("bear") || regLower.includes("high")
+          ? "#f43f5e"
+          : regLower.includes("bull") || regLower.includes("low")
+          ? "#14b897"
+          : "#b4c5ff";
+
+      let pBull = Number(reg.prob_low_vol_bull ?? 0.34);
+      let pBal = Number(reg.prob_balanced_mean_rev ?? 0.33);
+      let pCrisis = Number(reg.prob_high_vol_crisis ?? 0.33);
+      if (pBull + pBal + pCrisis <= 1.5) {
+        pBull *= 100;
+        pBal *= 100;
+        pCrisis *= 100;
+      }
+      const pSum = Math.max(1e-6, pBull + pBal + pCrisis);
+      const wBull = (pBull / pSum) * 100;
+      const wBal = (pBal / pSum) * 100;
+      const wCrisis = Math.max(0, 100 - wBull - wBal);
+
+      document.getElementById("hmmProbBullBar").style.width = `${wBull.toFixed(1)}%`;
+      document.getElementById("hmmProbMeanRevBar").style.width = `${wBal.toFixed(1)}%`;
+      document.getElementById("hmmProbCrisisBar").style.width = `${wCrisis.toFixed(1)}%`;
+      document.getElementById("hmmProbLegend").innerHTML = `
+        <span style="color:#14b897;">Bull ${wBull.toFixed(0)}%</span>
+        <span style="color:#b4c5ff;">Bal ${wBal.toFixed(0)}%</span>
+        <span style="color:#f43f5e;">Crisis ${wCrisis.toFixed(0)}%</span>
+      `;
+
+      const rawBocpd =
+        reg.bocpd_changepoint_prob_pct ??
+        reg.bocpd_changepoint_prob ??
+        reg.changepoint_prob_pct ??
+        reg.changepoint_prob ??
+        reg.bocpd_prob_pct ??
+        reg.bocpd_prob ??
+        0;
+      const bocpdPct = normalizePctValue(rawBocpd);
+      const runLen = reg.bocpd_run_length ?? reg.expected_run_length ?? reg.run_length_bars ?? null;
+      const bocpdEl = document.getElementById("alphaBocpdVal");
+      bocpdEl.textContent =
+        runLen != null
+          ? `${bocpdPct.toFixed(1)}% · RL ${Math.round(Number(runLen))}`
+          : `${bocpdPct.toFixed(1)}%`;
+      bocpdEl.style.color = bocpdPct >= 45 ? "#f43f5e" : bocpdPct >= 25 ? "#fbbf24" : "var(--text-primary)";
+
+      const rawMlp =
+        reg.tensor_mlp_conviction_pct ??
+        reg.tensor_mlp_conviction ??
+        reg.mlp_conviction_pct ??
+        reg.mlp_conviction ??
+        reg.tensor_mlp_prob_up ??
+        reg.mlp_signal_score ??
+        res.tensor_mlp_conviction_pct ??
+        res.tensor_mlp_conviction ??
+        0;
+      const mlpPct = normalizePctValue(rawMlp);
+      const mlpDir = reg.tensor_mlp_bias || reg.mlp_direction || "";
+      const mlpEl = document.getElementById("alphaMlpVal");
+      mlpEl.textContent = mlpDir
+        ? `${mlpPct >= 0 ? "+" : ""}${mlpPct.toFixed(1)}% (${String(mlpDir).toUpperCase()})`
+        : `${mlpPct >= 0 ? "+" : "-"}${Math.abs(mlpPct).toFixed(1)}%`;
+      mlpEl.style.color =
+        mlpPct > 12 ? "#14b897" : mlpPct < -12 ? "#f43f5e" : "#b4c5ff";
+
+      const sizingMult = Number(reg.recommended_sizing_mult ?? 1.0);
+      const sizingTxt = `${sizingMult.toFixed(2)}×`;
+      document.getElementById("alphaSizingPill").textContent = sizingTxt;
+      document.getElementById("alphaSizingMultVal").textContent = sizingTxt;
+
+      // 2. Right Stage 5 KPI Strip
+      const win = res.winning_alpha || (res.candidates && res.candidates[0]) || {};
+      document.getElementById("akpiWinner").textContent = win.name || win.id || "—";
+      document.getElementById("akpiWinner").title = win.formula_expr || win.formula || win.name || "";
+
+      document.getElementById("akpiSharpe").textContent = `${Number(win.oos_sharpe ?? 0).toFixed(
+        2
+      )} / ${Number(win.stressed_3x_sharpe ?? 0).toFixed(2)} SR`;
+
+      const pboVal = Number(win.pbo_pct ?? 0);
+      const dsrVal = Number(win.deflated_sharpe_pct ?? 0);
+      const dsrEl = document.getElementById("akpiDsrPbo");
+      dsrEl.textContent = `DSR ${dsrVal.toFixed(0)}% · PBO ${pboVal.toFixed(1)}%`;
+      dsrEl.style.color = pboVal <= 25 ? "#14b897" : "#fbbf24";
+
+      const idioPct = Number(
+        res.idiosyncratic_alpha_annual_pct ??
+          (res.barra_attribution && res.barra_attribution.idiosyncratic_alpha_annual_pct) ??
+          0
+      );
+      const infoRatio = Number(
+        res.information_ratio ??
+          (res.barra_attribution && res.barra_attribution.information_ratio) ??
+          0
+      );
+      const idioEl = document.getElementById("akpiIdioIr");
+      idioEl.textContent = `${idioPct >= 0 ? "+" : ""}${idioPct.toFixed(
+        1
+      )}% · IR ${infoRatio.toFixed(2)}`;
+      idioEl.style.color = idioPct >= 0 ? "#14b897" : "#f43f5e";
+
+      const stages = res.pipeline_stages || res.stages || [];
+      document.getElementById("akpiFunnel").textContent = formatAlphaFunnelSummary(stages);
+
+      // 3. Left Table: Top Discovered Alpha Candidates (click row -> load candel_script!)
+      const candBody = document.getElementById("alphaCandidatesTableBody");
+      candBody.innerHTML = "";
+      const candidates = Array.isArray(res.candidates) ? res.candidates : [];
+      candidates.slice(0, 8).forEach((cand, idx) => {
+        const tr = document.createElement("tr");
+        const isWinner = idx === 0 || (win.id && cand.id === win.id);
+        const isPromoted = Boolean(
+          cand.promoted_shadow_paper ?? cand.promoted ?? (String(cand.status || "").toLowerCase().includes("promot"))
+        );
+        const formula = cand.formula_expr || cand.formula || "";
+        const oosSr = Number(cand.oos_sharpe ?? 0);
+        const stressSr = Number(cand.stressed_3x_sharpe ?? 0);
+        const cPbo = Number(cand.pbo_pct ?? 0);
+        const statusText = cand.status
+          ? String(cand.status)
+          : isWinner
+          ? "Promoted ★"
+          : isPromoted
+          ? "Shadow ✓"
+          : cPbo > 25
+          ? "High PBO"
+          : "Audited";
+        const badgeCls = isWinner || isPromoted
+          ? "is-promoted"
+          : cPbo > 30 || stressSr < 0
+          ? "is-rejected"
+          : "is-shadow";
+
+        tr.title = formula
+          ? `${cand.name} — ${formula} (Click to load Candel Script into Studio & run backtest)`
+          : "Click to load Candel Script into Studio & run backtest";
+        tr.innerHTML = `
+          <td style="max-width:215px;overflow:hidden;text-overflow:ellipsis;">
+            <span style="font-weight:600;color:${
+              isWinner ? "#fbbf24" : "var(--text-primary)"
+            };">${isWinner ? "★ " : ""}${escapeHtml(cand.name || `Alpha #${idx + 1}`)}</span>
+            ${
+              formula
+                ? `<span class="mono" style="font-size:9.8px;color:var(--text-tertiary);margin-left:5px;">${escapeHtml(
+                    formula
+                  )}</span>`
+                : ""
+            }
+          </td>
+          <td class="mono ${oosSr >= 0 ? "up-text" : "down-text"}" style="font-weight:600;">${oosSr.toFixed(2)}</td>
+          <td class="mono" style="color:${stressSr >= 0.5 ? "#14b897" : stressSr >= 0 ? "#b4c5ff" : "#f43f5e"};">${stressSr.toFixed(2)}</td>
+          <td class="mono" style="color:${cPbo <= 25 ? "#14b897" : "#fbbf24"};">${cPbo.toFixed(1)}%</td>
+          <td><span class="alpha-status-badge ${badgeCls}">${escapeHtml(statusText)}</span></td>
+        `;
+        tr.onclick = async () => {
+          const script = cand.candel_script || cand.script_source || "";
+          if (!script) return;
+          document.getElementById("scriptSourceEditor").value = script;
+          showToast(
+            `Loaded "${cand.name || "Alpha"}" into Candel Script Studio & running Strategy Tester`,
+            "info"
+          );
+          await runScriptBacktest();
+        };
+        candBody.appendChild(tr);
+      });
+
+      // 4. Right Table: 6 Barra Factors (Factor, Raw β, t-Stat, Attrib %, Neutral β)
+      const facBody = document.getElementById("alphaFactorsTableBody");
+      facBody.innerHTML = "";
+      const factors =
+        res.factor_exposures ||
+        (res.barra_attribution && res.barra_attribution.exposures) ||
+        [];
+      factors.forEach((f) => {
+        const tr = document.createElement("tr");
+        const fName = f.factor_name || f.factor || f.name || "Factor";
+        const rawBeta = Number(f.beta_loading ?? f.raw_beta ?? f.beta ?? 0);
+        const tStat = Number(f.t_stat ?? f.t_statistic ?? 0);
+        const attribPct = Number(
+          f.return_contribution_pct ?? f.attrib_pct ?? f.attribution_pct ?? 0
+        );
+        const neutralBeta = Number(
+          f.neutralized_loading ?? f.neutral_beta ?? f.post_neutral_beta ?? 0
+        );
+
+        tr.innerHTML = `
+          <td style="font-weight:600;color:var(--text-primary);">${escapeHtml(fName)}</td>
+          <td class="mono">${rawBeta >= 0 ? "+" : ""}${rawBeta.toFixed(2)}</td>
+          <td class="mono" style="color:${
+            Math.abs(tStat) >= 1.96 ? "#fbbf24" : "var(--text-secondary)"
+          };">${tStat >= 0 ? "+" : ""}${tStat.toFixed(2)}</td>
+          <td class="mono ${attribPct >= 0 ? "up-text" : "down-text"}">${
+          attribPct >= 0 ? "+" : ""
+        }${attribPct.toFixed(1)}%</td>
+          <td class="mono" style="color:#14b897;">${
+            neutralBeta >= 0 ? "+" : ""
+          }${neutralBeta.toFixed(3)}</td>
+        `;
+        facBody.appendChild(tr);
+      });
+
+      setStatus(
+        `5-Agent Alpha Lab promoted "${win.name || "Winner"}" (OOS SR ${Number(
+          win.oos_sharpe || 0
+        ).toFixed(2)}, 3× Stress ${Number(win.stressed_3x_sharpe || 0).toFixed(
+          2
+        )}) · HMM Regime: ${regLabel}`
+      );
+    } catch (err) {
+      showToast(`Alpha Lab / HMM error: ${err.message}`, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Run 5-Agent Lab";
+      }
+    }
+  }
+
+  async function promoteAlphaWinnerToStudio() {
+    if (!state.alphaReport || !state.alphaReport.winning_alpha) {
+      await runAlphaLabSuite();
+    }
+    const win = state.alphaReport && state.alphaReport.winning_alpha;
+    if (!win || !win.candel_script) {
+      showToast("Run the 5-Agent Alpha Lab first", "warn");
+      return;
+    }
+    document.getElementById("scriptSourceEditor").value = win.candel_script;
+    showToast(
+      `Promoted ★ "${win.name}" into Candel Script Studio & launching 500-path Monte Carlo`,
+      "info"
+    );
+    await runScriptBacktest();
   }
 
   window.addEventListener("DOMContentLoaded", initApp);

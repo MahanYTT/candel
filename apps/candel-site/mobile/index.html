@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#000000" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Candel Mobile Companion v3.5.0 — Live PnL, Alerts &amp; Emergency Kill-Switch</title>
+  <title>Candel Mobile Companion v4.0.0 — Live PnL, Alerts &amp; Emergency Kill-Switch</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <style>
     :root {
@@ -366,7 +366,7 @@
         <div class="brand-mark">C3</div>
         <div>
           <div class="brand-title">Candel Companion</div>
-          <div class="brand-sub" id="nodeBadge">v3.5.0 • XChaCha20-Poly1305</div>
+          <div class="brand-sub" id="nodeBadge">v4.0.0 • XChaCha20-Poly1305</div>
         </div>
       </div>
       <div class="status-pill" id="riskStatusPill">
@@ -461,7 +461,7 @@
     </section>
 
     <footer class="meta-foot">
-      Candel v3.5.0 • AGPL-3.0 • End-to-End Encrypted CRDT Companion
+      Candel v4.0.0 • AGPL-3.0 • End-to-End Encrypted CRDT Companion
     </footer>
   </main>
 
@@ -677,7 +677,7 @@
           if (st.channel_id) {
             document.getElementById("channelBadge").textContent = st.channel_id;
           }
-          document.getElementById("nodeBadge").textContent = `${st.service || "candel"} v${st.version || "3.5.0"}`;
+          document.getElementById("nodeBadge").textContent = `${st.service || "candel"} v${st.version || "4.0.0"}`;
           setLockUi(st.emergency_kill_locked, st.kill_lock_reason);
           renderPositionsAndAlerts(posList, alertList);
         } catch (_) {}

@@ -19,9 +19,11 @@ use candel_ai::{
     CopilotRequest, CouncilVerdict, EnvKeyStore, KeyStore, MarketCouncil, ProviderConfig,
     StrategyLab, StrategyLabConfig, StrategyLabReport,
 };
+use candel_alpha::{run_alpha_research_suite, AlphaSuiteReport, AlphaSuiteRequest};
 use candel_auth::{send_mailcow_verification_email, AccountManager, AuthError, PublicUserProfile};
 use candel_backtest::{BacktestConfig, BacktestEngine, BacktestReport};
 use candel_core::{Candle, ChartState, CommandBus, Symbol, Timeframe};
+use candel_exec::{simulate_execution_plan, ExecAlgoRequest, ExecSimulationReport};
 use candel_feed::{BinanceFeed, FeedEvent, MarketRouter};
 use candel_lake::{
     compute_vpin_series, run_tiled_3d_sweep, synthesize_mbo_session_from_candles, CubeSweepReport,
@@ -254,6 +256,8 @@ async fn main() {
         .route("/api/v1/cluster/portfolio", post(daemon_cluster_portfolio))
         .route("/api/v1/lake/benchmark", post(daemon_lake_benchmark))
         .route("/api/v1/options/analyze", post(daemon_options_analyze))
+        .route("/api/v1/exec/simulate", post(daemon_exec_simulate))
+        .route("/api/v1/alpha/run", post(daemon_alpha_run))
         .route("/api/v1/sync/push", post(daemon_sync_push))
         .route("/api/v1/sync/pull", post(daemon_sync_pull))
         .route(
@@ -1146,4 +1150,36 @@ async fn daemon_options_analyze(Json(req): Json<DaemonOptionsReq>) -> Json<serde
         "surface": surface,
         "multileg": multileg,
     }))
+}
+
+#[derive(Deserialize)]
+struct DaemonExecSimReq {
+    symbol: String,
+    candles: Vec<Candle>,
+    #[serde(default)]
+    request: ExecAlgoRequest,
+}
+
+async fn daemon_exec_simulate(
+    Json(req): Json<DaemonExecSimReq>,
+) -> Result<Json<ExecSimulationReport>, (StatusCode, String)> {
+    let rep = simulate_execution_plan(&req.symbol, &req.candles, &req.request)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(rep))
+}
+
+#[derive(Deserialize)]
+struct DaemonAlphaRunReq {
+    symbol: String,
+    candles: Vec<Candle>,
+    #[serde(default)]
+    request: AlphaSuiteRequest,
+}
+
+async fn daemon_alpha_run(
+    Json(req): Json<DaemonAlphaRunReq>,
+) -> Result<Json<AlphaSuiteReport>, (StatusCode, String)> {
+    let rep = run_alpha_research_suite(&req.symbol, &req.candles, &req.request)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(rep))
 }

@@ -2436,5 +2436,148 @@ select.text-input option {
   display: block;
 }
 
-.dock-tab, #quantModeTabs .seg-btn { white-space: nowrap; }
-#statusFooterText { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; display: inline-block; }
+/* ==========================================================================
+   PHASES 9 & 10 (v4.0.0): INSTITUTIONAL ALGO EXEC / SOR & 5-AGENT ALPHA / HMM
+   ========================================================================== */
+.dock-header {
+  gap: 8px;
+  overflow: hidden;
+}
+.dock-tabs {
+  gap: 2.5px;
+  flex-shrink: 0;
+}
+.dock-tab {
+  padding: 0 7.5px;
+  font-size: 11px;
+  gap: 4.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+#quantModeTabs .seg-btn {
+  white-space: nowrap;
+}
+#statusFooterText {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+  min-width: 0;
+  flex: 0 1 auto;
+  display: inline-block;
+}
+
+.exec-stage-grid {
+  display: grid;
+  grid-template-columns: 1.05fr 1.25fr;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 114px;
+  overflow: hidden;
+}
+
+.alpha-stage-grid {
+  display: grid;
+  grid-template-columns: 1.28fr 0.95fr;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 114px;
+  overflow: hidden;
+}
+
+#dock-exec .kpi-val,
+#dock-alpha .kpi-val {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.exec-stage-grid .data-table th,
+.exec-stage-grid .data-table td {
+  padding: 4.5px 7px;
+  font-size: 10.8px;
+  white-space: nowrap;
+}
+
+.alpha-stage-grid .data-table th,
+.alpha-stage-grid .data-table td {
+  padding: 3.1px 6.5px;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.hmm-regime-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+}
+
+.hmm-prob-bar {
+  display: flex;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.07);
+  gap: 1px;
+}
+
+.hmm-prob-seg {
+  height: 100%;
+  transition: width 220ms var(--ease-spring);
+}
+.hmm-prob-seg.bull {
+  background: #14b897;
+}
+.hmm-prob-seg.meanrev {
+  background: #b4c5ff;
+}
+.hmm-prob-seg.crisis {
+  background: #f43f5e;
+}
+
+.hmm-metrics-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10px;
+  padding-top: 2px;
+  border-top: 1px solid rgba(255, 255, 255, 0.055);
+}
+.hmm-metrics-list > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.hmm-metrics-list span {
+  color: var(--text-tertiary);
+}
+
+.alpha-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+.alpha-status-badge.is-promoted {
+  background: rgba(20, 184, 151, 0.16);
+  color: #14b897;
+  border: 1px solid rgba(20, 184, 151, 0.34);
+}
+.alpha-status-badge.is-shadow {
+  background: rgba(180, 197, 255, 0.14);
+  color: #b4c5ff;
+  border: 1px solid rgba(180, 197, 255, 0.28);
+}
+.alpha-status-badge.is-rejected {
+  background: rgba(244, 63, 94, 0.14);
+  color: #fda4af;
+  border: 1px solid rgba(244, 63, 94, 0.28);
+}

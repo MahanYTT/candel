@@ -12,6 +12,8 @@ members = [
     "crates/candel-sync",
     "crates/candel-lake",
     "crates/candel-options",
+    "crates/candel-exec",
+    "crates/candel-alpha",
     "crates/candel-ai",
     "crates/candel-script",
     "crates/candel-wasm",
@@ -23,7 +25,7 @@ members = [
 ]
 
 [workspace.package]
-version = "3.5.0"
+version = "4.0.0"
 edition = "2021"
 authors = ["MahanYTT <https://github.com/MahanYTT>"]
 license = "AGPL-3.0-or-later"

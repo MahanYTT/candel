@@ -85,30 +85,30 @@ Now that the complete Generation I native + WebAssembly + mobile + E2EE sync fou
 - **Options-Capable Live Broker Integrations:**
   - Native Rust connectors for **Interactive Brokers (`IBKR TWS` & `Client Portal`)**, **Tastytrade**, **Tradier**, and **Deribit** (crypto options & portfolio margin).
 
-## Phase 9 (`v3.6` – `v3.8`): Institutional Execution Algos (`TWAP`, `VWAP`, `POV`, `Almgren-Chriss`) & Smart Order Router (`crates/candel-exec`)
+## Phase 9 (`v3.6` – `v3.8`): Institutional Execution Algos (`TWAP`, `VWAP`, `POV`, `Iceberg`, `Almgren-Chriss`) & Smart Order Router (`crates/candel-exec`) *(Completed in `v4.0.0`)*
 - **Microstructure-Aware Parent→Child Execution Slicers:**
-  - Built-in Rust execution state machines slicing large parent orders into passive/post-only child slices: **Time-Weighted (`TWAP`)**, **Historical/Intraday Volume-Curve (`VWAP`)**, **Percentage-of-Volume (`POV`)**, **Synthetic Iceberg / Reserve**, and **Almgren-Chriss Implementation Shortfall (`IS`)** optimal trajectory execution.
-- **Queue-Position Simulator & Adverse-Selection Toxicity Guards:**
-  - Real-time limit-order queue-position estimation (`FIFO` / `Pro-Rata`), orderbook imbalance (`OBI`) & Order Flow Imbalance (`OFI`) short-horizon alpha signals that dynamically skew peg offsets or pull resting bids milliseconds before toxic sweeps.
-- **Cross-Venue Smart Order Router (`SOR`) & Unified Margin View:**
-  - Simultaneously aggregate L2 books across **Binance**, **Bybit**, **Coinbase**, **Kraken**, **OKX**, and **Hyperliquid L1**, routing taker/maker child legs to the venue offering best net fee-adjusted effective price while tracking cross-exchange delta neutrality and perp funding-rate basis arbitrage.
+  - Built-in Rust execution engines slicing parent orders into passive/post-only and urgency-scheduled child orders: **Time-Weighted (`TWAP`)**, **Intraday U-Curve Volume-Weighted (`VWAP`)**, **Percentage-of-Volume (`POV`)**, **Synthetic `Iceberg` / Reserve**, and **Almgren-Chriss Optimal Implementation Shortfall (`IS`)** trajectory execution.
+- **FIFO Queue-Position Simulator & `OFI` Adverse-Selection Toxicity Re-Pegging:**
+  - Real-time `FIFO` limit-order queue-position estimation paired with Order Flow Imbalance (`OFI`) and orderbook imbalance (`OBI`) adverse-selection toxicity guards that dynamically re-peg passive resting offsets or pull exposed quotes ahead of toxic sweeps.
+- **Cross-Venue Smart Order Router (`SOR`) Across Crypto & US Equities Venues:**
+  - Fee-, rebate-, queue-, and impact-adjusted Cross-Venue `SOR` simultaneously routing child legs across **Binance**, **Bybit**, **Coinbase**, **Hyperliquid**, and **OKX** for crypto alongside **NASDAQ**, **Arca**, **BZX**, and **IEX** for US equities.
 - **Post-Trade Transaction Cost Analysis (`TCA` Attribution):**
-  - Automated per-order decomposition of **Arrival Mid Slippage**, **Spread Capture**, **Market Impact**, **Timing Delay**, and **Maker Rebate / Taker Fee Drag**.
+  - Automated per-parent-order `TCA` attribution decomposing **Arrival Mid Slippage**, **VWAP Benchmark Slippage**, **Spread Capture**, **Temporary & Permanent Market Impact**, **Timing Delay**, and **Net Maker Rebate / Taker Fee Drag**.
 
-## Phase 10 (`v3.9` – `v4.0`): Autonomous Multi-Agent Quant Research Lab, Factor Zoo & Pure-Rust `burn` ML (`crates/candel-alpha`)
-- **24/7 Autonomous Alpha Discovery Pipeline (Closed-Loop Agentic Quant Lab):**
-  - Background daemon workflow orchestrating 5 specialized agents:
-    1. **Literature & Microstructure Hypothesis Agent** (proposes structural/orderflow/cross-asset features),
-    2. **Symbolic AST Genetic Evolver** (mutates tree-structured alpha formulas `rank(ts_corr(vwap, volume, 16))`),
-    3. **Purged & Embargoed `CPCV` + `DSR` Auditor** (rejects data-mined p-hacked candidates with `PBO > 20%`),
-    4. **L2 Queue & Slippage Stress-Tester** (injects latency spikes, 3× spread widening, and regime crash periods),
-    5. **Shadow-Paper Forward Validator** (graduates surviving alphas into live zero-capital forward tracking before alerting the trader).
-- **Cross-Sectional Equity & Crypto Factor Risk Model:**
-  - Multi-factor covariance decomposition (**Market Beta**, **Size**, **Momentum**, **Short-Term Reversal**, **Residual Volatility**, **Liquidity**, **Perp Funding Carry**) with quadratic portfolio optimization maximizing `E[α] - λ · wᵀ Σ w` under dollar-neutral and sector/factor-neutral constraints.
-- **Embedded Pure-Rust Tensor & Regime Inference (`burn` / `tract-onnx`):**
-  - First-class `ml_infer("model.onnx", features)` primitive inside `candel-script` and `.wasm` plugins, plus online **Hidden Markov Model (`HMM`)** and **BOCPD** (Bayesian Online Changepoint Detection) volatility regime classifiers.
+## Phase 10 (`v3.9` – `v4.0`): 5-Agent Autonomous Alpha Lab, Barra 6-Factor Risk Model & Pure-Rust `HMM`/`BOCPD` Tensor Regime Engine (`crates/candel-alpha`) *(Completed in `v4.0.0`)*
+- **5-Agent Closed-Loop Alpha Discovery Lab:**
+  - Autonomous pure-Rust quant discovery pipeline orchestrating 5 specialized stages:
+    1. **Microstructure & Cross-Asset Hypothesis Agent** (seeds structural, orderflow, and volatility hypotheses),
+    2. **Symbolic AST Genetic Evolver** (evolves and mutates tree-structured factor formulas with parsimony penalties),
+    3. **Purged `CPCV` / `DSR` Auditor** (enforces Combinatorial Purged Cross-Validation, `PBO` thresholds, and Bailey & López de Prado Deflated Sharpe Ratio auditing),
+    4. **`3×` Spread-Widening Stress-Tester** (injects `3×` bid-ask spread widening, queue latency spikes, and crash-regime slippage shocks),
+    5. **Shadow-Paper Candel Script Promoter** (compiles surviving alphas directly into executable Candel Script strategies for zero-capital Shadow-Paper forward validation).
+- **6-Factor Barra Risk Decomposition & Portfolio Neutralizer:**
+  - Cross-sectional **6-Factor Barra Risk Model** (**Market Beta**, **Size**, **Momentum**, **Short-Term Reversal**, **Residual Volatility**, and **Liquidity / Carry**) providing factor exposure attribution, idiosyncratic vs. systematic variance breakdown, and dollar/factor-neutral weight projection.
+- **Pure-Rust 3-State Gaussian `HMM` + `BOCPD` Changepoint + 2-Layer `GELU`/`tanh` Tensor Regime Scorer:**
+  - Zero-dependency pure-Rust **3-State Gaussian Hidden Markov Model (`HMM`)** (`Low-Vol Accumulation`, `Trending Expansion`, `High-Vol Stress`), Adams & MacKay **Bayesian Online Changepoint Detection (`BOCPD`)** run-length posterior hazard detector, and **2-Layer `GELU` → `tanh` Tensor MLP Regime Scorer**.
 
-## Phase 11 (`v4.1` – `v4.5`): Macro Liquidity, SEC EDGAR Filings, On-Chain Whale Flow & Time-Aligned RAG (`crates/candel-macro`)
+## Phase 11 (`v4.1` – `v4.5`): Macro Liquidity, SEC EDGAR Filings, On-Chain Whale Flow & Time-Aligned RAG (`crates/candel-macro`) *(Upcoming Generation II Milestone — Target `v4.5`)*
 - **Point-in-Time Fundamental, Macro & Central-Bank Terminal:**
   - Zero-lookahead point-in-time (`as-reported` timestamped) ingestion of **SEC EDGAR** (`10-K`, `10-Q`, `8-K`, `Form 4` insider buys/sells, `13F` institutional holdings), **FRED / Treasury / ECB** sovereign yield curves, Net Liquidity (`Fed Balance Sheet - TGA - RRP`), SOFR spreads, and global PMI calendars.
 - **On-Chain Perp Liquidation & Smart-Money Flow Overlays:**
@@ -116,7 +116,7 @@ Now that the complete Generation I native + WebAssembly + mobile + E2EE sync fou
 - **Candle-Pinned Temporal RAG (Click Any Historical Spike → Explain Why It Moved):**
   - Click any historical 5σ candle or gap to query a local vector-indexed timeline of earnings call transcripts, FOMC statements, 8-K filings, and macro prints strictly timestamp-filtered `<= bar.timestamp_ns` (enforcing zero future leakage during historical replay and research).
 
-## Phase 12 (`v4.6` – `v5.0`): Hardware Enclave Signing (`FIDO2`/YubiKey), Prop-Desk `QUIC` Mesh & `FIX 4.4` Gateway (`crates/candel-fix`)
+## Phase 12 (`v4.6` – `v5.0`): Hardware Enclave Signing (`FIDO2`/YubiKey), Prop-Desk `QUIC` Mesh & `FIX 4.4` Gateway (`crates/candel-fix`) *(Final Upcoming Generation II Milestone — Target `v5.0`)*
 - **Hardware-Attested Order & Vault Cryptography (`WebAuthn` / `FIDO2` / OS Secure Enclave):**
   - Seal `vault_v1.json` and authorize live broker withdrawals, risk-limit raises, or kill-switch disarms using hardware security keys (**YubiKey**, **Windows Hello TPM 2.0**, **macOS Secure Enclave Touch ID**) with `Ed25519` cryptographic audit logs.
 - **Multi-Seat Prop-Desk Supervisor Console & `iroh` / `QUIC` P2P Mesh:**

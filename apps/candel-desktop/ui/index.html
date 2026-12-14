@@ -163,7 +163,7 @@
 
         <!-- Version / Auto-Updater Trigger -->
         <button class="tb-btn mono" id="updaterBtn" title="Check for Updates">
-          <span id="versionLabel">v3.5.0</span>
+          <span id="versionLabel">v4.0.0</span>
         </button>
 
         <!-- Account & Mailcow Verification Trigger -->
@@ -489,12 +489,14 @@
               <button class="dock-tab" data-dock="paper">Paper Trading <span id="paperPosBadge" class="mono" style="opacity:0.75;"></span></button>
               <button class="dock-tab" data-dock="script">Candel Script</button>
               <button class="dock-tab" data-dock="tester">Strategy Tester</button>
-              <button class="dock-tab" data-dock="quant">Quant & Lake <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;">v3.5</span></button>
+              <button class="dock-tab" data-dock="quant">Quant & Lake <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;">v4.0</span></button>
               <button class="dock-tab" data-dock="options">Options & Vol <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;color:#5eead4;">SVI/3D</span></button>
+              <button class="dock-tab" data-dock="exec">Algo Exec <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;">SOR</span></button>
+              <button class="dock-tab" data-dock="alpha">Alpha Lab <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;color:#fbbf24;">HMM</span></button>
               <button class="dock-tab" data-dock="screener">Market Screener</button>
               <button class="dock-tab" data-dock="alerts">Alerts <span id="alertsCountBadge" class="mono" style="opacity:0.7;">(0)</span></button>
             </div>
-            <div style="display:flex;align-items:center;gap:8px;">
+            <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;justify-content:flex-end;">
               <span id="statusFooterText" style="font-size:11px;color:var(--text-tertiary);">Ready · Workspace Auto-Saved · Ctrl+J Inline Chart AI</span>
               <button class="tb-btn icon-only" id="dockToggleBtn" title="Expand / Collapse Dock">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -806,6 +808,140 @@
                           <tr><th>IV \ Spot</th><th>-15%</th><th>-10%</th><th>-5%</th><th>0%</th><th>+5%</th><th>+10%</th><th>+15%</th></tr>
                         </thead>
                         <tbody id="optStressTableBody"></tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3.9 PHASE 9 (v4.0): INSTITUTIONAL EXECUTION ALGOS, CROSS-VENUE SOR & POST-TRADE TCA -->
+            <div class="dock-pane" id="dock-exec">
+              <div class="quant-layout">
+                <div class="quant-sidebar" style="width:220px;min-width:220px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                    <span style="font-size:11px;font-weight:700;color:var(--text-secondary);white-space:nowrap;">Algo Exec · SOR</span>
+                    <span class="sha-badge" id="execSorBadge" style="font-size:9.5px;padding:1px 6px;">TCA · OFI</span>
+                  </div>
+                  <select id="execAlgoSelect" class="text-input" style="height:26px;font-size:11px;">
+                    <option value="almgren_chriss">Almgren-Chriss Optimal IS</option>
+                    <option value="vwap">Intraday U-Curve VWAP</option>
+                    <option value="twap">Uniform Time-Sliced TWAP</option>
+                    <option value="pov">Percentage of Volume (POV)</option>
+                    <option value="iceberg">Synthetic Iceberg Reserve</option>
+                  </select>
+                  <div class="paper-ticket-grid">
+                    <select id="execSideSelect" class="text-input" style="height:25px;font-size:11px;" title="Parent Order Side">
+                      <option value="buy">Buy / Accum</option>
+                      <option value="sell">Sell / Liquidate</option>
+                    </select>
+                    <input type="number" step="5000" min="1000" id="execNotionalInput" class="text-input mono" style="height:25px;font-size:11px;" value="250000" title="Target Notional ($ USD)" placeholder="Notional $" />
+                  </div>
+                  <div class="paper-ticket-grid">
+                    <input type="number" step="1" min="2" max="64" id="execSlicesInput" class="text-input mono" style="height:25px;font-size:11px;" value="16" title="Horizon Child Slices" placeholder="Slices" />
+                    <input type="number" step="0.1" min="0.1" max="5.0" id="execUrgencyInput" class="text-input mono" style="height:25px;font-size:11px;" value="1.2" title="Almgren-Chriss Urgency λ" placeholder="Urgency λ" />
+                  </div>
+                  <button type="button" class="tb-btn is-expressive" id="runExecSimBtn" style="width:100%;height:26px;font-size:11px;">Simulate &amp; Route SOR</button>
+                  <button type="button" class="tb-btn" id="execSendPaperBtn" style="width:100%;height:25px;background:rgba(20,184,151,0.14);color:#5eead4;border:1px solid rgba(20,184,151,0.3);font-size:11px;" title="Route First Child Slice into Live Paper Trading Desk">Route Slice → Paper</button>
+                  <div id="execSlicePreviewText" class="mono" style="font-size:10px;color:var(--text-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Slice #1 ready · Max POV 12.5%</div>
+                </div>
+
+                <div class="tester-layout" style="padding:7px 11px;gap:6px;overflow:hidden;">
+                  <div class="kpi-strip" style="grid-template-columns:repeat(6,minmax(0,1fr));">
+                    <div class="kpi-card"><div class="kpi-lbl">Avg Fill vs Arrival</div><div class="kpi-val mono" id="ekpiFillArrival" style="font-size:11.5px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">Impl. Shortfall (IS)</div><div class="kpi-val mono" id="ekpiShortfall" style="font-size:11.5px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">VWAP Alpha / Slippage</div><div class="kpi-val mono" id="ekpiVwapSlip" style="font-size:11.5px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">Spread &amp; Impact</div><div class="kpi-val mono" id="ekpiSpreadImpact" style="font-size:11.5px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">Maker Fill &amp; Fee</div><div class="kpi-val mono" id="ekpiMakerFee" style="font-size:11.5px;color:#14b897;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">OFI Toxicity Guards</div><div class="kpi-val mono" id="ekpiToxicity" style="font-size:11.5px;color:var(--accent-pill);">—</div></div>
+                  </div>
+
+                  <div class="exec-stage-grid">
+                    <div class="opt-canvas-card">
+                      <div class="opt-canvas-hdr mono">
+                        <span id="execTrajectoryTitle">Liquidation Trajectory (Rem. Inv % vs TWAP)</span>
+                        <span><span style="color:#14b897;">●</span> Maker · <span style="color:#fbbf24;">●</span> Taker/Re-Peg</span>
+                      </div>
+                      <canvas id="execTrajectoryCanvas"></canvas>
+                    </div>
+                    <div class="data-table-wrap" style="min-height:0;">
+                      <table class="data-table">
+                        <thead>
+                          <tr><th>Venue</th><th>Bid / Ask</th><th>Maker/Taker bps</th><th>Routed $</th><th>Share %</th><th>Eff. Price</th></tr>
+                        </thead>
+                        <tbody id="execSorTableBody">
+                          <tr><td colspan="6" style="text-align:center;color:var(--text-tertiary);padding:14px;">Click "Simulate &amp; Route SOR" to compute Almgren-Chriss schedule, cross-venue SOR split &amp; TCA.</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3.10 PHASE 10 (v4.0): 5-AGENT AUTONOMOUS ALPHA LAB, BARRA FACTORS & 3-STATE HMM REGIME -->
+            <div class="dock-pane" id="dock-alpha">
+              <div class="quant-layout">
+                <div class="quant-sidebar" style="width:224px;min-width:224px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                    <span style="font-size:11px;font-weight:700;color:var(--text-secondary);white-space:nowrap;">Alpha Lab · HMM</span>
+                    <span class="sha-badge" id="alphaShadowBadge" style="font-size:9.5px;padding:1px 6px;">Shadow ✓</span>
+                  </div>
+
+                  <div class="hmm-regime-card">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                      <span id="alphaRegimeName" style="font-size:11px;font-weight:700;color:#14b897;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">3-State HMM Regime</span>
+                      <span class="mono" id="alphaSizingPill" style="font-size:10px;font-weight:700;color:var(--accent-pill);">1.00×</span>
+                    </div>
+                    <div class="hmm-prob-bar" title="3-State HMM Posterior Probabilities (Bull / Balanced Mean-Rev / High-Vol Crisis)">
+                      <div class="hmm-prob-seg bull" id="hmmProbBullBar" style="width:34%;"></div>
+                      <div class="hmm-prob-seg meanrev" id="hmmProbMeanRevBar" style="width:33%;"></div>
+                      <div class="hmm-prob-seg crisis" id="hmmProbCrisisBar" style="width:33%;"></div>
+                    </div>
+                    <div id="hmmProbLegend" class="mono" style="font-size:9.5px;color:var(--text-tertiary);display:flex;justify-content:space-between;">
+                      <span style="color:#14b897;">Bull —%</span>
+                      <span style="color:#b4c5ff;">Bal —%</span>
+                      <span style="color:#f43f5e;">Crisis —%</span>
+                    </div>
+                    <div class="hmm-metrics-list mono">
+                      <div><span>BOCPD Changepoint</span><b id="alphaBocpdVal">—</b></div>
+                      <div><span>Tensor MLP Conviction</span><b id="alphaMlpVal">—</b></div>
+                      <div><span>Sizing Mult</span><b id="alphaSizingMultVal">—</b></div>
+                    </div>
+                  </div>
+
+                  <button type="button" class="tb-btn is-expressive" id="runAlphaLabBtn" style="width:100%;height:26px;font-size:11px;">Run 5-Agent Lab</button>
+                  <button type="button" class="tb-btn" id="promoteAlphaWinnerBtn" style="width:100%;height:25px;background:rgba(180,197,255,0.14);color:var(--accent-pill);border:1px solid rgba(180,197,255,0.28);font-size:11px;" title="Load Winning Alpha Candel Script into Studio & Run 500-Path Backtest">Promote ★ → Studio</button>
+                </div>
+
+                <div class="tester-layout" style="padding:7px 11px;gap:6px;overflow:hidden;">
+                  <div class="kpi-strip" style="grid-template-columns:repeat(5,minmax(0,1fr));">
+                    <div class="kpi-card"><div class="kpi-lbl">★ Promoted Alpha</div><div class="kpi-val mono" id="akpiWinner" style="font-size:11.5px;color:#fbbf24;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">OOS / 3× Stress SR</div><div class="kpi-val mono" id="akpiSharpe" style="font-size:11.5px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">DSR / Overfit PBO</div><div class="kpi-val mono" id="akpiDsrPbo" style="font-size:11.5px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">Idiosyncratic Alpha</div><div class="kpi-val mono" id="akpiIdioIr" style="font-size:11.5px;color:#14b897;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">5-Agent Funnel</div><div class="kpi-val mono" id="akpiFunnel" style="font-size:11.5px;color:var(--accent-pill);">—</div></div>
+                  </div>
+
+                  <div class="alpha-stage-grid">
+                    <div class="data-table-wrap" style="min-height:0;">
+                      <table class="data-table">
+                        <thead>
+                          <tr><th>Formula / Alpha</th><th>OOS SR</th><th>3× Stress</th><th>PBO %</th><th>Status</th></tr>
+                        </thead>
+                        <tbody id="alphaCandidatesTableBody">
+                          <tr><td colspan="5" style="text-align:center;color:var(--text-tertiary);padding:14px;">Click "Run 5-Agent Lab" to evolve AST formulas, stress 3× spread &amp; select top alphas.</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                    <div class="data-table-wrap" style="min-height:0;">
+                      <table class="data-table">
+                        <thead>
+                          <tr><th>Factor</th><th>Raw β</th><th>t-Stat</th><th>Attrib %</th><th>Neutral β</th></tr>
+                        </thead>
+                        <tbody id="alphaFactorsTableBody">
+                          <tr><td colspan="5" style="text-align:center;color:var(--text-tertiary);padding:14px;">6-Factor Barra OLS attribution &amp; orthogonalization.</td></tr>
+                        </tbody>
                       </table>
                     </div>
                   </div>
@@ -1460,7 +1596,7 @@
             <div class="vault-card" id="settingsAboutUpdaterBox">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <div>
-                  <div style="font-size:13.5px;font-weight:700;">Candel Desktop <span class="mono" style="color:var(--accent-pill);" id="aboutVersionText">v3.5.0</span></div>
+                  <div style="font-size:13.5px;font-weight:700;">Candel Desktop <span class="mono" style="color:var(--accent-pill);" id="aboutVersionText">v4.0.0</span></div>
                   <div style="font-size:11.5px;color:var(--text-secondary);">GNU AGPL-3.0-or-later · Copyright (C) 2026 MahanYTT</div>
                 </div>
                 <button class="tb-btn is-expressive" id="aboutCheckUpdatesBtn" style="height:30px;">Check for Updates</button>
