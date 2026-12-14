@@ -23,6 +23,11 @@ use candel_auth::{send_mailcow_verification_email, AccountManager, AuthError, Pu
 use candel_backtest::{BacktestConfig, BacktestEngine, BacktestReport};
 use candel_core::{Candle, ChartState, CommandBus, Symbol, Timeframe};
 use candel_feed::{BinanceFeed, FeedEvent, MarketRouter};
+use candel_lake::{
+    compute_vpin_series, run_tiled_3d_sweep, synthesize_mbo_session_from_candles, CubeSweepReport,
+    CubeSweepRequest,
+};
+use candel_options::{calibrate_vol_surface, evaluate_multileg_strategy, MultiLegRequest};
 use candel_script::{SandboxLimits, ScriptEngine, ScriptOutput};
 use candel_store::LocalCandleStore;
 use candel_sync::{EncryptedSyncEnvelope, QuantHubPackage, QuantHubRegistry};
@@ -242,7 +247,13 @@ async fn main() {
         .route("/api/v1/auth/verify", post(daemon_auth_verify))
         .route("/api/v1/auth/login", post(daemon_auth_login))
         .route("/api/v1/cluster/sweep", post(daemon_cluster_sweep))
+        .route(
+            "/api/v1/cluster/cube-sweep",
+            post(daemon_cluster_cube_sweep),
+        )
         .route("/api/v1/cluster/portfolio", post(daemon_cluster_portfolio))
+        .route("/api/v1/lake/benchmark", post(daemon_lake_benchmark))
+        .route("/api/v1/options/analyze", post(daemon_options_analyze))
         .route("/api/v1/sync/push", post(daemon_sync_push))
         .route("/api/v1/sync/pull", post(daemon_sync_pull))
         .route(
@@ -1070,5 +1081,69 @@ async fn daemon_mobile_kill(
         "ok": true,
         "emergency_kill_locked": locked,
         "kill_lock_reason": reason,
+    }))
+}
+
+#[derive(Deserialize)]
+struct DaemonCubeSweepReq {
+    candles: Vec<Candle>,
+    #[serde(default)]
+    request: CubeSweepRequest,
+}
+
+async fn daemon_cluster_cube_sweep(
+    Json(req): Json<DaemonCubeSweepReq>,
+) -> Result<Json<CubeSweepReport>, (StatusCode, String)> {
+    let mut rep = run_tiled_3d_sweep(&req.candles, &req.request, None)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    rep.backend = "lan-daemon-SoA-rayon + WGSL".to_string();
+    Ok(Json(rep))
+}
+
+#[derive(Deserialize)]
+struct DaemonLakeBenchReq {
+    symbol: String,
+    candles: Vec<Candle>,
+    #[serde(default)]
+    events_per_bar: Option<usize>,
+}
+
+async fn daemon_lake_benchmark(
+    Json(req): Json<DaemonLakeBenchReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let block = synthesize_mbo_session_from_candles(
+        &req.symbol,
+        &req.candles,
+        req.events_per_bar.unwrap_or(32),
+    );
+    let replay = block
+        .replay_l3_microstructure()
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let vpin = compute_vpin_series(&req.candles, 12);
+    Ok(Json(serde_json::json!({
+        "replay": replay,
+        "vpin": vpin,
+    })))
+}
+
+#[derive(Deserialize)]
+struct DaemonOptionsReq {
+    symbol: String,
+    candles: Vec<Candle>,
+    #[serde(default)]
+    bars_per_year: Option<f64>,
+    multileg: MultiLegRequest,
+}
+
+async fn daemon_options_analyze(Json(req): Json<DaemonOptionsReq>) -> Json<serde_json::Value> {
+    let surface = calibrate_vol_surface(
+        &req.symbol,
+        &req.candles,
+        req.bars_per_year.unwrap_or(252.0 * 26.0),
+    );
+    let multileg = evaluate_multileg_strategy(&req.multileg, &surface);
+    Json(serde_json::json!({
+        "surface": surface,
+        "multileg": multileg,
     }))
 }

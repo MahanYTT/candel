@@ -47,6 +47,12 @@ use candel_feed::{
     MarketRouter,
 };
 use candel_intel::{compute_intel_overlay, OptionsGexOverlay};
+use candel_lake::{
+    build_information_bars, compute_vpin_series, run_tiled_3d_sweep,
+    synthesize_mbo_session_from_candles, ColumnarLakeBlock, CubeSweepReport, CubeSweepRequest,
+    InfoBarKind, VpinReport,
+};
+use candel_options::{calibrate_vol_surface, evaluate_multileg_strategy, MultiLegRequest};
 use candel_orderflow::{
     compute_footprints, compute_liquidity_heatmap, compute_tpo_profiles, fetch_or_synthesize_l2,
     DomLadderSnapshot, FootprintSeries, LiquidityHeatmapDto, TpoSessionProfile,
@@ -416,7 +422,7 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         wasm_registry: WasmPluginRegistry::new(data_dir.join("plugins")),
         http_client: reqwest::Client::builder()
             .timeout(Duration::from_secs(6))
-            .user_agent("Candel-Desktop/3.0 (https://candel.app)")
+            .user_agent("Candel-Desktop/3.5 (https://candel.app)")
             .build()
             .unwrap_or_else(|_| reqwest::Client::new()),
         ws_tx: ws_tx.clone(),
@@ -556,7 +562,10 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
             post(api_script_transpile_pine),
         )
         .route("/api/quant/sweep", post(api_quant_sweep))
+        .route("/api/quant/cube-sweep", post(api_quant_cube_sweep))
         .route("/api/quant/portfolio", post(api_quant_portfolio))
+        .route("/api/lake/benchmark", post(api_lake_benchmark))
+        .route("/api/options/analyze", post(api_options_analyze))
         .route("/api/wasm/plugins", get(api_wasm_list_plugins))
         .route("/api/wasm/install", post(api_wasm_install_plugin))
         .route("/api/auth/status", get(api_auth_status))
@@ -878,6 +887,8 @@ pub struct ChartDataRequest {
     #[serde(default)]
     pub include_gex: bool,
     #[serde(default)]
+    pub include_vpin: bool,
+    #[serde(default)]
     pub wasm_plugins: Vec<String>,
     #[serde(default)]
     pub is_primary_pane: bool,
@@ -989,6 +1000,7 @@ pub struct ChartDataResponse {
     pub tpo_profiles: Vec<TpoSessionProfile>,
     pub liquidity_heatmap: Option<LiquidityHeatmapDto>,
     pub gex_overlay: Option<OptionsGexOverlay>,
+    pub vpin_report: Option<VpinReport>,
     pub wasm_outputs: Vec<WasmPluginRunOutput>,
     pub drawing_annotations: HashMap<String, String>,
     pub key_stats: KeyStatsDto,
@@ -1093,6 +1105,30 @@ async fn api_chart_data(
                 lb
             }
         }
+        "volume_bars" => {
+            let rep = build_information_bars(&visible_candles, InfoBarKind::Volume, None);
+            if rep.bars.is_empty() {
+                visible_candles.clone()
+            } else {
+                rep.bars
+            }
+        }
+        "dollar_bars" => {
+            let rep = build_information_bars(&visible_candles, InfoBarKind::Dollar, None);
+            if rep.bars.is_empty() {
+                visible_candles.clone()
+            } else {
+                rep.bars
+            }
+        }
+        "tick_imbalance" => {
+            let rep = build_information_bars(&visible_candles, InfoBarKind::TickImbalance, None);
+            if rep.bars.is_empty() {
+                visible_candles.clone()
+            } else {
+                rep.bars
+            }
+        }
         _ => visible_candles.clone(),
     };
 
@@ -1166,6 +1202,12 @@ async fn api_chart_data(
     };
     let gex_overlay = if req.include_gex {
         compute_intel_overlay(&sym.ticker, &visible_candles, timeframe_seconds(tf))
+    } else {
+        None
+    };
+    let is_info_mode = matches!(chart_mode, "volume_bars" | "dollar_bars" | "tick_imbalance");
+    let vpin_report = if req.include_vpin || is_info_mode {
+        Some(compute_vpin_series(&visible_candles, 12))
     } else {
         None
     };
@@ -1244,6 +1286,7 @@ async fn api_chart_data(
         tpo_profiles,
         liquidity_heatmap,
         gex_overlay,
+        vpin_report,
         wasm_outputs,
         drawing_annotations,
         key_stats,
@@ -5143,4 +5186,165 @@ async fn api_mobile_kill_switch(
         "emergency_kill_locked": flat.0.emergency_kill_locked,
         "kill_lock_reason": flat.0.kill_lock_reason,
     }))
+}
+
+// ============================================================================
+// PHASE 7 & 8 (v3.5.0): COLUMNAR TICK/MBO LAKEHOUSE, WGSL 3D CUBE SWEEP &
+//                       3D SVI/SABR OPTIONS VOLATILITY & MULTI-LEG DESK
+// ============================================================================
+
+#[derive(Deserialize)]
+struct DesktopCubeSweepReq {
+    symbol: String,
+    tf: String,
+    #[serde(default)]
+    worker_url: Option<String>,
+    #[serde(default)]
+    request: CubeSweepRequest,
+}
+
+async fn api_quant_cube_sweep(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopCubeSweepReq>,
+) -> Result<Json<CubeSweepReport>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let (candles, _, _) = load_series(&state, &sym, tf, 420, false).await;
+
+    if let Some(worker) = req
+        .worker_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let endpoint = format!("{}/api/v1/cluster/cube-sweep", worker.trim_end_matches('/'));
+        let payload = serde_json::json!({
+            "candles": candles,
+            "request": req.request,
+        });
+        if let Ok(resp) = state
+            .http_client
+            .post(&endpoint)
+            .timeout(Duration::from_secs(12))
+            .json(&payload)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(remote_rep) = resp.json::<CubeSweepReport>().await {
+                    return Ok(Json(remote_rep));
+                }
+            }
+        }
+    }
+
+    let cube_req = req.request;
+    let rep = tokio::task::spawn_blocking(move || run_tiled_3d_sweep(&candles, &cube_req, None))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    Ok(Json(rep))
+}
+
+#[derive(Deserialize)]
+struct DesktopLakeBenchReq {
+    symbol: String,
+    tf: String,
+    #[serde(default)]
+    events_per_bar: Option<usize>,
+}
+
+async fn api_lake_benchmark(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopLakeBenchReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let sym_key = format!("{}:{}", sym.exchange, sym.ticker);
+    let (candles, _, _) = load_series(&state, &sym, tf, 360, false).await;
+    let per_bar = req.events_per_bar.unwrap_or(40).clamp(8, 160);
+
+    let lake_dir = state.data_dir.join("lakehouse");
+    let _ = std::fs::create_dir_all(&lake_dir);
+    let safe_name = sym_key.replace(':', "_") + ".clake";
+    let file_path = lake_dir.join(&safe_name);
+
+    let t0 = std::time::Instant::now();
+    let block = synthesize_mbo_session_from_candles(&sym_key, &candles, per_bar);
+    let _ = std::fs::write(&file_path, &block.payload);
+    let disk_bytes = std::fs::read(&file_path).unwrap_or_else(|_| block.payload.clone());
+    let (_, decoded) = ColumnarLakeBlock::decode_from_bytes(&disk_bytes)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let replay = block
+        .replay_l3_microstructure()
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let vpin = compute_vpin_series(&candles, 12);
+
+    Ok(Json(serde_json::json!({
+        "file_name": safe_name,
+        "decoded_events_verified": decoded.len(),
+        "roundtrip_ms": elapsed_ms,
+        "events_per_sec": (decoded.len() as f64) / (elapsed_ms / 1000.0).max(1e-6),
+        "replay": replay,
+        "vpin": vpin,
+    })))
+}
+
+#[derive(Deserialize)]
+struct DesktopOptionsAnalyzeReq {
+    symbol: String,
+    tf: String,
+    #[serde(default)]
+    preset: Option<String>,
+    #[serde(default)]
+    legs: Vec<candel_options::OptionLegSpec>,
+    #[serde(default)]
+    underlying_shares: f64,
+    #[serde(default)]
+    risk_free_rate: Option<f64>,
+    #[serde(default)]
+    div_yield: Option<f64>,
+}
+
+async fn api_options_analyze(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopOptionsAnalyzeReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let sym_key = format!("{}:{}", sym.exchange, sym.ticker);
+    let (candles, _, _) = load_series(&state, &sym, tf, 360, false).await;
+
+    let tf_sec = timeframe_seconds(tf).max(60);
+    let is_crypto = classify_symbol(&sym) == AssetClass::Crypto;
+    let bars_per_year = if is_crypto {
+        (365.0 * 86_400.0 / tf_sec as f64).clamp(365.0, 525_600.0)
+    } else {
+        (252.0 * 23_400.0 / tf_sec as f64).clamp(252.0, 130_000.0)
+    };
+
+    let surface = calibrate_vol_surface(&sym_key, &candles, bars_per_year);
+    let ml_req = MultiLegRequest {
+        symbol: sym_key,
+        preset: req.preset.or_else(|| Some("iron_condor".to_string())),
+        legs: req.legs,
+        underlying_shares: req.underlying_shares,
+        contract_multiplier: if is_crypto { 1.0 } else { 100.0 },
+        risk_free_rate: req.risk_free_rate.unwrap_or(0.045),
+        div_yield: req.div_yield.unwrap_or(if is_crypto { 0.0 } else { 0.004 }),
+    };
+    let multileg = evaluate_multileg_strategy(&ml_req, &surface);
+
+    Ok(Json(serde_json::json!({
+        "surface": surface,
+        "multileg": multileg,
+    })))
 }

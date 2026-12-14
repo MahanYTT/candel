@@ -251,6 +251,54 @@ pub const VAULT_CATALOG: &[ServiceSpec] = &[
         env_key_vars: &["CANDEL_HYPERLIQUID_WALLET"],
         env_secret_vars: &["CANDEL_HYPERLIQUID_AGENT_KEY"],
     },
+    ServiceSpec {
+        id: "ibkr",
+        name: "Interactive Brokers (IBKR Options & Prime)",
+        category: VaultCategory::BrokerExchange,
+        subtitle: "Client Portal REST Gateway / OAuth 2.0 Equities, Multi-Leg Options & Futures",
+        docs_hint: "Point Base URL to local IBKR Client Portal Gateway (https://127.0.0.1:5000/v1/api) or OAuth token",
+        key_placeholder: "IBKR Account ID (DU... Paper / U... Live) or Bearer Token",
+        needs_secret: false,
+        secret_placeholder: "",
+        supports_base_url: true,
+        default_base_url: "https://127.0.0.1:5000/v1/api",
+        supports_env_toggle: true,
+        requires_api_key: true,
+        env_key_vars: &["CANDEL_IBKR_ACCOUNT", "IBKR_OAUTH_TOKEN"],
+        env_secret_vars: &[],
+    },
+    ServiceSpec {
+        id: "tastytrade",
+        name: "Tastytrade (Multi-Leg US Options & Futures)",
+        category: VaultCategory::BrokerExchange,
+        subtitle: "Native Iron Condor, Butterfly & 0DTE Options Chain & Order Routing API",
+        docs_hint: "OAuth Refresh Token / Session Token + Account Number (api.tastyworks.com)",
+        key_placeholder: "Tastytrade OAuth / Session Token",
+        needs_secret: true,
+        secret_placeholder: "Account Number or Client Secret",
+        supports_base_url: false,
+        default_base_url: "https://api.tastyworks.com",
+        supports_env_toggle: true,
+        requires_api_key: true,
+        env_key_vars: &["CANDEL_TASTYTRADE_TOKEN"],
+        env_secret_vars: &["CANDEL_TASTYTRADE_SECRET"],
+    },
+    ServiceSpec {
+        id: "deribit",
+        name: "Deribit (BTC/ETH Options & Portfolio Margin)",
+        category: VaultCategory::BrokerExchange,
+        subtitle: "JSON-RPC v2 Crypto Options Volatility Desk, Combos & Delta Hedging",
+        docs_hint: "Deribit Client ID in Key + Client Secret in Secret (www.deribit.com / test.deribit.com)",
+        key_placeholder: "Deribit Client ID (8+ chars)",
+        needs_secret: true,
+        secret_placeholder: "Deribit Client Secret",
+        supports_base_url: false,
+        default_base_url: "https://www.deribit.com/api/v2",
+        supports_env_toggle: true,
+        requires_api_key: true,
+        env_key_vars: &["CANDEL_DERIBIT_CLIENT_ID"],
+        env_secret_vars: &["CANDEL_DERIBIT_CLIENT_SECRET"],
+    },
 ];
 
 /// Pre-validates pasted API keys & URLs to catch common mistakes immediately before saving or testing.
@@ -327,6 +375,20 @@ pub fn validate_credential_format(
             return Err(
                 "Hyperliquid wallet address must be a 42-character 0x... EVM address.".into(),
             );
+        }
+        "ibkr" if !k.is_empty() && k.len() < 5 => {
+            return Err(
+                "IBKR Account ID / Bearer token must be at least 5 characters (e.g. DU1234567)."
+                    .into(),
+            );
+        }
+        "deribit" | "tastytrade" if !k.is_empty() => {
+            if k.len() < 6 {
+                return Err("Options broker Client ID / Token appears truncated.".into());
+            }
+            if s.is_empty() {
+                return Err("Options broker requires both Client ID/Token and Secret.".into());
+            }
         }
         _ => {}
     }

@@ -484,6 +484,8 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       renderEquityCurve();
       renderSweepHeatmap();
       renderPortfolioEquityCurve();
+      renderVolSurface3d();
+      renderOptionsPayoffChart();
     });
 
     try {
@@ -535,6 +537,12 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         const qp = new URLSearchParams(window.location.search);
         if (qp.get("modal") === "hub") setTimeout(() => openQuantHubModal(), 250);
         else if (qp.get("modal") === "sync") setTimeout(() => openSettingsModal("account"), 250);
+        else if (qp.get("dock") === "options") setTimeout(() => openDockTab("options"), 250);
+        else if (qp.get("dock") === "lake") setTimeout(() => {
+          openDockTab("quant");
+          const lb = document.querySelector("#quantModeTabs [data-qmode='lake']");
+          if (lb) lb.click();
+        }, 250);
       } catch (_) {}
 
       setInterval(() => {
@@ -597,6 +605,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       state.tpoProfiles = data.tpo_profiles || [];
       state.liquidityHeatmap = data.liquidity_heatmap || null;
       state.gexOverlay = data.gex_overlay || null;
+      state.vpinReport = data.vpin_report || null;
       state.wasmOutputs = data.wasm_outputs || [];
       state.drawingAnnotations = data.drawing_annotations || {};
       if (state.activeSideTab === "dom") {
@@ -700,6 +709,9 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       footprint: "Footprint",
       tpo: "TPO Profile",
       renko: "Renko (ATR)",
+      volume_bars: "Volume Bars",
+      dollar_bars: "Dollar Bars",
+      tick_imbalance: "Imbalance + VPIN",
     };
     if (ctNames[state.chartType]) {
       document.getElementById("chartTypeLabel").textContent = ctNames[state.chartType];
@@ -5657,18 +5669,22 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
         document.querySelectorAll("#quantModeTabs [data-qmode]").forEach((x) => x.classList.remove("is-active", "expressive"));
         btn.classList.add("is-active", "expressive");
         state.quantMode = btn.dataset.qmode;
-        const isSweep = state.quantMode === "sweep";
-        document.getElementById("quantSweepControls").style.display = isSweep ? "flex" : "none";
-        document.getElementById("quantPortfolioControls").style.display = isSweep ? "none" : "flex";
-        document.getElementById("quantSweepStage").style.display = isSweep ? "flex" : "none";
-        document.getElementById("quantPortfolioStage").style.display = isSweep ? "none" : "flex";
+        const m = state.quantMode;
+        document.getElementById("quantSweepControls").style.display = m === "sweep" ? "flex" : "none";
+        document.getElementById("quantPortfolioControls").style.display = m === "portfolio" ? "flex" : "none";
+        document.getElementById("quantLakeControls").style.display = m === "lake" ? "flex" : "none";
+        document.getElementById("quantSweepStage").style.display = m === "sweep" ? "flex" : "none";
+        document.getElementById("quantPortfolioStage").style.display = m === "portfolio" ? "flex" : "none";
+        document.getElementById("quantLakeStage").style.display = m === "lake" ? "flex" : "none";
         setTimeout(() => {
-          if (isSweep) {
+          if (m === "sweep") {
             if (!state.sweepReport) runQuantSweep();
             else renderSweepHeatmap();
-          } else {
+          } else if (m === "portfolio") {
             if (!state.portfolioReport) runQuantPortfolio();
             else renderPortfolioEquityCurve();
+          } else if (m === "lake") {
+            if (!state.cubeSweepReport) runLakeAnd3dCubeBenchmark();
           }
         }, 30);
       };
@@ -6049,7 +6065,7 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
   function openDockTab(dockId) {
     const dock = document.getElementById("bottomDock");
     dock.classList.add("is-expanded");
-    dock.classList.toggle("is-quant", dockId === "quant");
+    dock.classList.toggle("is-quant", dockId === "quant" || dockId === "options");
     document.querySelectorAll(".dock-tab[data-dock]").forEach((t) => {
       t.classList.toggle("is-active", t.dataset.dock === dockId);
     });
@@ -6059,14 +6075,19 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
     if (dockId === "screener" && document.getElementById("screenerTableBody").children.length <= 1) {
       runScreener("breakout");
     }
-    if (dockId === "quant" && !state.sweepReport) {
+    if (dockId === "quant" && !state.sweepReport && state.quantMode !== "lake") {
       setTimeout(() => runQuantSweep(), 90);
+    }
+    if (dockId === "options" && (!state.optionsReport || state.optionsSymbol !== state.symbol)) {
+      setTimeout(() => runOptionsVolAnalysis(), 70);
     }
     setTimeout(() => {
       resizeCanvas();
       renderEquityCurve();
       renderSweepHeatmap();
       renderPortfolioEquityCurve();
+      renderVolSurface3d();
+      renderOptionsPayoffChart();
     }, 210);
   }
 
@@ -6273,7 +6294,7 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
     }
 
     const configuredCount = (state.vaultEntries || []).filter((e) => e.configured).length;
-    const totalCount = (state.vaultEntries || []).length || 10;
+    const totalCount = (state.vaultEntries || []).length || 13;
     const vBadge = document.getElementById("settingsVaultCountBadge");
     if (vBadge) vBadge.textContent = `${configuredCount} / ${totalCount} Configured`;
     const nkBadge = document.getElementById("navKeysBadge");
@@ -7261,6 +7282,8 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
     document.querySelectorAll("[data-close-modal='quantHubModal']").forEach((b) => {
       b.onclick = () => closeModal("quantHubModal");
     });
+
+    bindPhase7And8V35Events();
   }
 
   function syncKillSwitchUi() {
@@ -7570,6 +7593,486 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
     } catch (err) {
       showToast(`Publish failed: ${err.message}`, "error");
     }
+  }
+
+
+  // ==========================================================================
+  // 16. PHASES 7 & 8 (v3.5.0): WGSL 3D CUBE SWEEP, .clake L3 MBO LAKEHOUSE &
+  //     3D SVI/SABR OPTIONS VOLATILITY SURFACE + MULTI-LEG PAYOFF DESK
+  // ==========================================================================
+  function bindPhase7And8V35Events() {
+    const runLakeBtn = document.getElementById("runLakeCubeBtn");
+    if (runLakeBtn) runLakeBtn.onclick = () => runLakeAnd3dCubeBenchmark();
+
+    const applyCubeBtn = document.getElementById("applyCubeWinnerBtn");
+    if (applyCubeBtn) {
+      applyCubeBtn.onclick = async () => {
+        if (!state.cubeSweepReport || !state.cubeSweepReport.optimal_candel_script) {
+          showToast("Run the 3D Cube Sweep first", "warn");
+          return;
+        }
+        document.getElementById("scriptSourceEditor").value = state.cubeSweepReport.optimal_candel_script;
+        showToast("Applied 3D Cube Plateau Winner script & running 500-path Strategy Tester", "info");
+        await runScriptBacktest();
+      };
+    }
+
+    const runOptBtn = document.getElementById("runOptionsAnalyzeBtn");
+    if (runOptBtn) runOptBtn.onclick = () => runOptionsVolAnalysis();
+
+    const optPreset = document.getElementById("optPresetSelect");
+    if (optPreset) optPreset.onchange = () => runOptionsVolAnalysis();
+
+    const hedgeBtn = document.getElementById("optDeltaHedgePaperBtn");
+    if (hedgeBtn) hedgeBtn.onclick = () => executeOptionsDeltaHedgeInPaper();
+  }
+
+  async function runLakeAnd3dCubeBenchmark() {
+    const btn = document.getElementById("runLakeCubeBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Running...";
+    }
+    const fastSpec = parseRangeSpec(document.getElementById("cubeFastInput").value, 5, 23, 2);
+    const slowSpec = parseRangeSpec(document.getElementById("cubeSlowInput").value, 18, 58, 4);
+    const atrRaw = (document.getElementById("cubeAtrMultsInput").value || "1.5,2.0,2.5,3.0,3.5")
+      .split(",")
+      .map((x) => parseFloat(x.trim()))
+      .filter((n) => Number.isFinite(n) && n > 0.2);
+    const workerUrl = (document.getElementById("quantWorkerUrlInput").value || "").trim() || null;
+
+    try {
+      setStatus(`Executing 3D SoA/WGSL Parameter Cube + .clake L3 MBO Replay on ${state.symbol}...`);
+      const [cube, lake] = await Promise.all([
+        apiPost("/api/quant/cube-sweep", {
+          symbol: state.symbol,
+          tf: state.tf,
+          worker_url: workerUrl,
+          request: {
+            fast_min: fastSpec.min,
+            fast_max: fastSpec.max,
+            fast_step: fastSpec.step,
+            slow_min: slowSpec.min,
+            slow_max: slowSpec.max,
+            slow_step: slowSpec.step,
+            atr_stop_mults: atrRaw.length ? atrRaw : [1.5, 2.0, 2.5, 3.0, 3.5],
+            commission_bps: 4.0,
+          },
+        }),
+        apiPost("/api/lake/benchmark", {
+          symbol: state.symbol,
+          tf: state.tf,
+          events_per_bar: 40,
+        }),
+      ]);
+
+      state.cubeSweepReport = cube;
+      state.lakeBenchReport = lake;
+
+      const evalM = (Number(cube.bar_evaluations_per_sec || 0) / 1e6).toFixed(2);
+      document.getElementById("lkpiSpeed").textContent = `${cube.valid_cells} cells · ${evalM}M bars/s`;
+      if (cube.best_3d_plateau) {
+        const w = cube.best_3d_plateau;
+        document.getElementById("lkpiWinner").textContent = `${w.fast_len}/${w.slow_len}/${w.atr_mult.toFixed(1)}x · SR ${w.sharpe_ratio.toFixed(2)}`;
+      }
+      if (lake && lake.replay && lake.replay.stats) {
+        const st = lake.replay.stats;
+        document.getElementById("lkpiComp").textContent = `${st.compression_ratio.toFixed(2)}× · ${st.bytes_per_event.toFixed(1)} B/ev`;
+        const ofi = lake.replay.net_order_flow_imbalance;
+        document.getElementById("lkpiMbo").textContent = `OFI ${ofi >= 0 ? "+" : "-"}${formatCompactVolume(Math.abs(ofi))} · C/F ${lake.replay.cancel_to_fill_ratio.toFixed(2)}`;
+      }
+      if (lake && lake.vpin) {
+        const vp = lake.vpin.current_vpin;
+        const vEl = document.getElementById("lkpiVpin");
+        vEl.textContent = `${vp.toFixed(3)} (${vp >= 0.72 ? "TOXIC" : vp >= 0.52 ? "ELEVATED" : "SAFE"})`;
+        vEl.style.color = vp >= 0.72 ? "var(--tv-down-bright)" : vp >= 0.52 ? "#fbbf24" : "var(--tv-up-bright)";
+      }
+
+      const tbody = document.getElementById("cubeTopTableBody");
+      tbody.innerHTML = "";
+      (cube.top_cells || []).slice(0, 8).forEach((c, idx) => {
+        const tr = document.createElement("tr");
+        const up = c.total_return_pct >= 0;
+        tr.innerHTML = `
+          <td class="mono">${idx === 0 ? "★ 1" : idx + 1}</td>
+          <td class="mono" style="font-weight:600;">EMA ${c.fast_len}/${c.slow_len} × ${c.atr_mult.toFixed(1)} ATR</td>
+          <td class="mono" style="color:#fbbf24;">${c.plateau_3d_score.toFixed(2)}</td>
+          <td class="mono">${c.sharpe_ratio.toFixed(2)}</td>
+          <td class="mono ${up ? "up-text" : "down-text"}">${up ? "+" : ""}${c.total_return_pct.toFixed(1)}%</td>
+          <td class="mono" style="color:#fda4af;">-${c.max_drawdown_pct.toFixed(1)}%</td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      const st = lake && lake.replay ? lake.replay.stats : null;
+      const headerNote = st
+        ? `// [CLK1 Columnar Lakehouse] ${st.symbol} · ${st.event_count.toLocaleString("en-US")} L3 MBO events -> ${(st.columnar_compressed_bytes / 1024).toFixed(1)} KB (${st.compression_ratio.toFixed(2)}x lossless GCD-varint)\n// SHA-256: ${st.sha256_manifest.slice(0, 32)}...\n`
+        : "";
+      document.getElementById("wgslKernelPreview").textContent = headerNote + (cube.wgsl_compute_shader || "");
+      setStatus(`3D Cube evaluated ${cube.valid_cells} parameter cells in ${cube.elapsed_ms.toFixed(1)}ms · Replayed ${st ? st.event_count : 0} L3 MBO events`);
+    } catch (err) {
+      showToast(`3D Cube / Lakehouse error: ${err.message}`, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Run 3D + Lake";
+      }
+    }
+  }
+
+  async function runOptionsVolAnalysis() {
+    const btn = document.getElementById("runOptionsAnalyzeBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Calibrating...";
+    }
+    const preset = document.getElementById("optPresetSelect").value || "iron_condor";
+    try {
+      const res = await apiPost("/api/options/analyze", {
+        symbol: state.symbol,
+        tf: state.tf,
+        preset,
+      });
+      state.optionsReport = res;
+      state.optionsSymbol = state.symbol;
+
+      const surf = res.surface;
+      const ml = res.multileg;
+
+      document.getElementById("optArbFreeBadge").textContent =
+        surf.butterfly_arbitrage_free && surf.calendar_arbitrage_free ? "SVI Arb-Free ✓" : "Skew Warn";
+
+      document.getElementById("okpiAtmIv").textContent = `${surf.atm_iv_30d_pct.toFixed(1)}% · IVR ${surf.iv_rank_pct.toFixed(0)}`;
+      const vrpEl = document.getElementById("okpiVrp");
+      vrpEl.textContent = `${surf.variance_risk_premium_pct >= 0 ? "+" : ""}${surf.variance_risk_premium_pct.toFixed(1)}% vs RV`;
+      vrpEl.style.color = surf.variance_risk_premium_pct >= 0 ? "var(--tv-up-bright)" : "#fbbf24";
+
+      document.getElementById("okpiSkew").textContent = `RR ${surf.rr_25d_30d_pct.toFixed(1)} / BF +${surf.bf_25d_30d_pct.toFixed(1)}`;
+
+      const debEl = document.getElementById("okpiDebit");
+      const isCredit = ml.net_debit_usd < 0;
+      debEl.textContent = isCredit
+        ? `+$${Math.abs(ml.net_debit_usd).toFixed(0)} Credit`
+        : `-$${ml.net_debit_usd.toFixed(0)} Debit`;
+      debEl.style.color = isCredit ? "var(--tv-up-bright)" : "var(--accent-pill)";
+
+      const mpTxt = ml.max_profit_unbounded ? "∞" : `+$${Math.max(0, ml.max_profit_usd).toFixed(0)}`;
+      const mlTxt = `-$${Math.abs(Math.min(0, ml.max_loss_usd)).toFixed(0)}`;
+      document.getElementById("okpiMaxPl").textContent = `${mpTxt} / ${mlTxt}`;
+
+      const beTxt = (ml.breakevens || []).map((b) => formatPrice(b)).join(" · ") || "—";
+      document.getElementById("okpiPop").textContent = `${ml.probability_of_profit_pct.toFixed(0)}% · ${beTxt}`;
+
+      const g = ml.net_greeks || {};
+      const fmtS = (v, d = 2) => `${Number(v || 0) >= 0 ? "+" : ""}${Number(v || 0).toFixed(d)}`;
+      document.getElementById("ogDelta").textContent = fmtS(g.delta, 1);
+      document.getElementById("ogGamma").textContent = fmtS(g.gamma, 2);
+      document.getElementById("ogTheta").textContent = fmtS(g.theta_per_day, 1);
+      document.getElementById("ogVega").textContent = fmtS(g.vega_per_1pct, 1);
+      document.getElementById("ogVanna").textContent = fmtS(g.vanna, 2);
+      document.getElementById("ogCharm").textContent = fmtS(g.charm_per_day, 2);
+      document.getElementById("ogVomma").textContent = fmtS(g.vomma, 2);
+      document.getElementById("ogSpeed").textContent = fmtS(g.speed, 3);
+
+      document.getElementById("optRegimeLbl").textContent = surf.term_structure_regime.includes("Backwardation")
+        ? "Backwardation"
+        : "Contango";
+      document.getElementById("optPayoffTitle").textContent = ml.strategy_name;
+      document.getElementById("optLegsSummaryLbl").textContent = `${ml.legs.length} Leg(s)`;
+
+      const stBody = document.getElementById("optStressTableBody");
+      stBody.innerHTML = "";
+      for (const row of ml.stress_matrix || []) {
+        const tr = document.createElement("tr");
+        const ivLbl = `${row.iv_shock_pct >= 0 ? "+" : ""}${row.iv_shock_pct.toFixed(0)}% IV`;
+        const cellsHtml = (row.pnl_cells || [])
+          .map((pnl) => {
+            const cls = pnl >= 0 ? "up-text" : "down-text";
+            return `<td class="mono ${cls}" style="font-size:10px;padding:3px 4px;">${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(0)}</td>`;
+          })
+          .join("");
+        tr.innerHTML = `<td class="mono" style="font-weight:600;font-size:10px;padding:3px 5px;color:var(--accent-pill);">${ivLbl}</td>${cellsHtml}`;
+        stBody.appendChild(tr);
+      }
+
+      renderVolSurface3d();
+      renderOptionsPayoffChart();
+      setStatus(`Calibrated 119-node SVI+SABR 3D Volatility Surface & BAW American Greeks on ${state.symbol}`);
+    } catch (err) {
+      showToast(`Options desk error: ${err.message}`, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Calibrate & Price";
+      }
+    }
+  }
+
+  async function executeOptionsDeltaHedgeInPaper() {
+    if (!state.optionsReport || !state.optionsReport.multileg) {
+      showToast("Calibrate an options structure first", "warn");
+      return;
+    }
+    const netDelta = Number(state.optionsReport.multileg.net_greeks.delta || 0);
+    const hedgeQty = Math.abs(netDelta);
+    if (hedgeQty < 0.01) {
+      showToast(`Structure is already Delta-Neutral (Δ = ${netDelta.toFixed(2)})`, "info");
+      return;
+    }
+    const side = netDelta > 0 ? "short" : "long";
+    const px = state.optionsReport.surface.spot;
+    try {
+      const res = await apiPost("/api/paper/order", {
+        symbol_key: state.symbol,
+        side,
+        order_type: "market",
+        current_market_price: px,
+        quantity: Number(hedgeQty.toFixed(4)),
+      });
+      state.paper = { account: res.account, summary: res.summary };
+      renderPaperDesk();
+      requestRender();
+      showToast(`Routed Δ-Hedge: ${side.toUpperCase()} ${hedgeQty.toFixed(2)} ${state.ticker} @ ${formatPrice(px)}`, "info");
+    } catch (err) {
+      showToast(`Δ-Hedge rejected: ${err.message}`, "error");
+    }
+  }
+
+  function ivToThermalRgba(norm01, alpha = 0.78) {
+    const t = Math.max(0, Math.min(1, norm01));
+    let r, g, b;
+    if (t < 0.45) {
+      const u = t / 0.45;
+      r = Math.round(24 + u * 96);
+      g = Math.round(190 - u * 65);
+      b = Math.round(235 + u * 20);
+    } else if (t < 0.78) {
+      const u = (t - 0.45) / 0.33;
+      r = Math.round(120 + u * 125);
+      g = Math.round(125 + u * 35);
+      b = Math.round(255 - u * 175);
+    } else {
+      const u = (t - 0.78) / 0.22;
+      r = Math.round(245);
+      g = Math.round(160 - u * 100);
+      b = Math.round(80 + u * 25);
+    }
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function renderVolSurface3d() {
+    const cvs = document.getElementById("volSurface3dCanvas");
+    if (!cvs || !state.optionsReport || !state.optionsReport.surface) return;
+    const surf = state.optionsReport.surface;
+    const rect = cvs.getBoundingClientRect();
+    if (rect.width < 40 || rect.height < 40) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    cvs.width = Math.round(rect.width * dpr);
+    cvs.height = Math.round(rect.height * dpr);
+    const c = cvs.getContext("2d");
+    c.save();
+    c.scale(dpr, dpr);
+    c.clearRect(0, 0, rect.width, rect.height);
+
+    const nT = surf.tenors_dte.length;
+    const nK = surf.moneyness_grid.length;
+    if (!nT || !nK || surf.nodes.length < nT * nK) {
+      c.restore();
+      return;
+    }
+
+    let minIv = Infinity;
+    let maxIv = -Infinity;
+    for (const nd of surf.nodes) {
+      if (nd.blended_iv_pct < minIv) minIv = nd.blended_iv_pct;
+      if (nd.blended_iv_pct > maxIv) maxIv = nd.blended_iv_pct;
+    }
+    const ivSpan = Math.max(1.5, maxIv - minIv);
+
+    const w = rect.width;
+    const h = rect.height;
+    const cx = w * 0.49;
+    const cy = h * 0.74;
+    const scaleX = w * 0.36;
+    const scaleY = h * 0.22;
+    const zHeight = h * 0.42;
+
+    const project = (ki, ti, ivPct) => {
+      const u = ki / (nK - 1) - 0.5;
+      const v = ti / (nT - 1) - 0.5;
+      const zn = (ivPct - minIv) / ivSpan;
+      const px = cx + (u * 0.96 - v * 0.68) * scaleX;
+      const py = cy + (u * 0.34 + v * 0.56) * scaleY - zn * zHeight;
+      return { x: px, y: py, zn };
+    };
+
+    for (let ti = 0; ti < nT - 1; ti++) {
+      for (let ki = 0; ki < nK - 1; ki++) {
+        const n00 = surf.nodes[ti * nK + ki];
+        const n10 = surf.nodes[ti * nK + (ki + 1)];
+        const n11 = surf.nodes[(ti + 1) * nK + (ki + 1)];
+        const n01 = surf.nodes[(ti + 1) * nK + ki];
+
+        const p00 = project(ki, ti, n00.blended_iv_pct);
+        const p10 = project(ki + 1, ti, n10.blended_iv_pct);
+        const p11 = project(ki + 1, ti + 1, n11.blended_iv_pct);
+        const p01 = project(ki, ti + 1, n01.blended_iv_pct);
+
+        const avgZ = 0.25 * (p00.zn + p10.zn + p11.zn + p01.zn);
+        c.beginPath();
+        c.moveTo(p00.x, p00.y);
+        c.lineTo(p10.x, p10.y);
+        c.lineTo(p11.x, p11.y);
+        c.lineTo(p01.x, p01.y);
+        c.closePath();
+        c.fillStyle = ivToThermalRgba(avgZ, 0.80);
+        c.fill();
+        c.strokeStyle = "rgba(255, 255, 255, 0.16)";
+        c.lineWidth = 0.65;
+        c.stroke();
+      }
+    }
+
+    const atmIdx = Math.floor(nK / 2);
+    c.beginPath();
+    for (let ti = 0; ti < nT; ti++) {
+      const nd = surf.nodes[ti * nK + atmIdx];
+      const pt = project(atmIdx, ti, nd.blended_iv_pct);
+      if (ti === 0) c.moveTo(pt.x, pt.y);
+      else c.lineTo(pt.x, pt.y);
+    }
+    c.strokeStyle = "#ffffff";
+    c.lineWidth = 1.6;
+    c.stroke();
+
+    c.fillStyle = "rgba(226, 232, 240, 0.82)";
+    c.font = '600 9px "JetBrains Mono", monospace';
+    const pPutWing = project(0, nT - 1, surf.nodes[(nT - 1) * nK].blended_iv_pct);
+    const pCallWing = project(nK - 1, nT - 1, surf.nodes[(nT - 1) * nK + (nK - 1)].blended_iv_pct);
+    const pFront = project(0, 0, surf.nodes[0].blended_iv_pct);
+    c.textAlign = "left";
+    c.fillText(`80% Put (${maxIv.toFixed(0)}%)`, 6, 11);
+    c.textAlign = "right";
+    c.fillText(`Min ${minIv.toFixed(0)}% IV`, w - 6, 11);
+    c.textAlign = "left";
+    c.fillText("0.80S", Math.max(4, pPutWing.x - 12), Math.min(h - 3, pPutWing.y + 11));
+    c.textAlign = "right";
+    c.fillText("1.20S", Math.min(w - 4, pCallWing.x + 12), Math.min(h - 3, pCallWing.y + 11));
+    c.textAlign = "center";
+    c.fillText("0DTE", pFront.x, Math.max(18, pFront.y - 5));
+
+    c.restore();
+  }
+
+  function renderOptionsPayoffChart() {
+    const cvs = document.getElementById("optionsPayoffCanvas");
+    if (!cvs || !state.optionsReport || !state.optionsReport.multileg) return;
+    const ml = state.optionsReport.multileg;
+    const curve = ml.curve || [];
+    const rect = cvs.getBoundingClientRect();
+    if (rect.width < 40 || rect.height < 40 || curve.length < 4) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    cvs.width = Math.round(rect.width * dpr);
+    cvs.height = Math.round(rect.height * dpr);
+    const c = cvs.getContext("2d");
+    c.save();
+    c.scale(dpr, dpr);
+    c.clearRect(0, 0, rect.width, rect.height);
+
+    const w = rect.width;
+    const h = rect.height;
+    const padL = 8;
+    const padR = 8;
+    const padT = 8;
+    const padB = 15;
+    const pw = w - padL - padR;
+    const ph = h - padT - padB;
+
+    let minY = 0;
+    let maxY = 0;
+    for (const pt of curve) {
+      minY = Math.min(minY, pt.pnl_at_expiry, pt.pnl_t0_now);
+      maxY = Math.max(maxY, pt.pnl_at_expiry, pt.pnl_t0_now);
+    }
+    const padY = Math.max(25, (maxY - minY) * 0.12);
+    minY -= padY;
+    maxY += padY;
+    const spanY = Math.max(1, maxY - minY);
+
+    const minSpot = curve[0].spot;
+    const maxSpot = curve[curve.length - 1].spot;
+    const spanX = Math.max(1e-6, maxSpot - minSpot);
+
+    const xOf = (sp) => padL + ((sp - minSpot) / spanX) * pw;
+    const yOf = (pnl) => padT + (1 - (pnl - minY) / spanY) * ph;
+    const yZero = yOf(0);
+
+    c.strokeStyle = "rgba(255, 255, 255, 0.16)";
+    c.lineWidth = 1;
+    c.beginPath();
+    c.moveTo(padL, yZero);
+    c.lineTo(padL + pw, yZero);
+    c.stroke();
+
+    const xSpot = xOf(ml.spot);
+    c.save();
+    c.setLineDash([3, 3]);
+    c.strokeStyle = "rgba(180, 197, 255, 0.45)";
+    c.beginPath();
+    c.moveTo(xSpot, padT);
+    c.lineTo(xSpot, padT + ph);
+    c.stroke();
+    c.restore();
+
+    c.beginPath();
+    curve.forEach((pt, i) => {
+      const x = xOf(pt.spot);
+      const y = yOf(pt.pnl_at_expiry);
+      if (i === 0) c.moveTo(x, y);
+      else c.lineTo(x, y);
+    });
+    c.strokeStyle = "#14b897";
+    c.lineWidth = 1.9;
+    c.stroke();
+
+    c.save();
+    c.setLineDash([4, 3]);
+    c.beginPath();
+    curve.forEach((pt, i) => {
+      const x = xOf(pt.spot);
+      const y = yOf(pt.pnl_t0_now);
+      if (i === 0) c.moveTo(x, y);
+      else c.lineTo(x, y);
+    });
+    c.strokeStyle = "#b4c5ff";
+    c.lineWidth = 1.4;
+    c.stroke();
+    c.restore();
+
+    for (const be of ml.breakevens || []) {
+      if (be >= minSpot && be <= maxSpot) {
+        const bx = xOf(be);
+        c.beginPath();
+        c.arc(bx, yZero, 3.2, 0, Math.PI * 2);
+        c.fillStyle = "#fbbf24";
+        c.fill();
+      }
+    }
+
+    c.fillStyle = "rgba(148, 163, 184, 0.88)";
+    c.font = '500 9px "JetBrains Mono", monospace';
+    c.textAlign = "left";
+    c.fillText(formatPrice(minSpot), padL, h - 3);
+    c.textAlign = "center";
+    c.fillStyle = "#b4c5ff";
+    c.fillText(`Spot ${formatPrice(ml.spot)}`, xSpot, h - 3);
+    c.fillStyle = "rgba(148, 163, 184, 0.88)";
+    c.textAlign = "right";
+    c.fillText(formatPrice(maxSpot), w - padR, h - 3);
+
+    c.restore();
   }
 
   window.addEventListener("DOMContentLoaded", initApp);

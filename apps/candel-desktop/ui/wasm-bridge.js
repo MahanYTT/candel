@@ -1,4 +1,4 @@
-/* Candel v2.0.0 Browser WebAssembly + WebGPU + IndexedDB Runtime Bridge (https://candel.app/app/)
+/* Candel v3.5.0 Browser WebAssembly + WebGPU + IndexedDB Runtime Bridge (https://candel.app/app/)
  * Powered by crates/candel-web-wasm (candel_web_wasm.wasm) — Zero-Install Browser Terminal.
  */
 (() => {
@@ -41,6 +41,9 @@
     { service_id: "gemini", display_name: "Google Gemini", category: "ai_provider", subtitle: "Gemini 2.5 Pro & Flash Direct Browser BYOK", docs_hint: "Starts with AIza", key_placeholder: "AIzaSy...", needs_secret: false, secret_placeholder: "", supports_base_url: true, default_base_url: "https://generativelanguage.googleapis.com/v1beta", supports_env_toggle: false, requires_api_key: true },
     { service_id: "openrouter", display_name: "OpenRouter", category: "ai_provider", subtitle: "300+ Cloud & Open-Weight Models (Browser CORS Ready)", docs_hint: "Starts with sk-or-", key_placeholder: "sk-or-v1-...", needs_secret: false, secret_placeholder: "", supports_base_url: true, default_base_url: "https://openrouter.ai/api/v1", supports_env_toggle: false, requires_api_key: true },
     { service_id: "ollama", display_name: "Ollama Local", category: "ai_provider", subtitle: "Localhost :11434 Vision & Quant Copilot", docs_hint: "Set OLLAMA_ORIGINS=* for browser access", key_placeholder: "Optional token", needs_secret: false, secret_placeholder: "", supports_base_url: true, default_base_url: "http://127.0.0.1:11434", supports_env_toggle: false, requires_api_key: false },
+    { service_id: "ibkr", display_name: "Interactive Brokers (IBKR)", category: "broker_exchange", subtitle: "Client Portal Gateway (:5000) Multi-Leg Options & Equities", docs_hint: "Point Base URL to https://127.0.0.1:5000/v1/api", key_placeholder: "DU1234567 / Bearer", needs_secret: false, secret_placeholder: "", supports_base_url: true, default_base_url: "https://127.0.0.1:5000/v1/api", supports_env_toggle: true, requires_api_key: true },
+    { service_id: "tastytrade", display_name: "Tastytrade Options", category: "broker_exchange", subtitle: "US Multi-Leg Options & Futures Chain Routing", docs_hint: "OAuth Session Token + Account Secret", key_placeholder: "Session Token", needs_secret: true, secret_placeholder: "Client Secret", supports_base_url: false, default_base_url: "https://api.tastyworks.com", supports_env_toggle: true, requires_api_key: true },
+    { service_id: "deribit", display_name: "Deribit Crypto Options", category: "broker_exchange", subtitle: "BTC/ETH Options Surface & Portfolio Margin JSON-RPC v2", docs_hint: "Client ID + Client Secret", key_placeholder: "Client ID", needs_secret: true, secret_placeholder: "Client Secret", supports_base_url: false, default_base_url: "https://www.deribit.com/api/v2", supports_env_toggle: true, requires_api_key: true },
   ];
 
   // IndexedDB KV persistence
@@ -361,7 +364,7 @@
       const hubPkgs = await callRustWasm("hub_list", {});
 
       return jsonResponse({
-        version: info.version || "3.0.0",
+        version: info.version || "3.5.0",
         os: "wasm32-webgpu",
         active_symbol: activeSym,
         chart_state: savedDrawings || { drawings: {}, hidden_layers: [] },
@@ -383,7 +386,7 @@
         sync_summary: { local_lamport_clock: 1, active_drawings: 0, tombstone_drawings: 0, active_watchlist: watchlist.length, active_alerts: alerts.length, emergency_locked: killLocked, applied_remote_updates: 0 },
         quant_hub_packages: hubPkgs,
         ai_settings: aiSettings,
-        updater: { status: "up_to_date", current_version: "3.0.0", message: "Candel v3.0.0 Browser WASM/WebGPU Terminal is always live at candel.app/app." },
+        updater: { status: "up_to_date", current_version: "3.5.0", message: "Candel v3.5.0 Browser WASM/WebGPU Terminal is always live at candel.app/app." },
       });
     }
 
@@ -480,6 +483,60 @@
       const res = await callRustWasm("run_backtest", {
         source: body.source,
         bars: feed.bars,
+      });
+      return jsonResponse(res);
+    }
+
+    if (path === "/api/quant/cube-sweep") {
+      const symObj = parseSymbol(body.symbol);
+      const feed = await fetchMarketBars(symObj, body.tf || "15m", 360);
+      const t0 = performance.now();
+      const res = await callRustWasm("run_wgsl_3d_sweep", {
+        bars: feed.bars,
+        request: body.request,
+      });
+      const elapsed = Math.max(0.5, performance.now() - t0);
+      res.elapsed_ms = elapsed;
+      res.cells_per_sec = res.valid_cells / (elapsed / 1000);
+      res.bar_evaluations_per_sec = res.total_bar_evaluations / (elapsed / 1000);
+      return jsonResponse(res);
+    }
+
+    if (path === "/api/lake/benchmark") {
+      const symObj = parseSymbol(body.symbol);
+      const feed = await fetchMarketBars(symObj, body.tf || "15m", 360);
+      const t0 = performance.now();
+      const res = await callRustWasm("lake_mbo_benchmark", {
+        symbol: symObj.symbol_key,
+        bars: feed.bars,
+        events_per_bar: body.events_per_bar || 40,
+      });
+      return jsonResponse({
+        file_name: `${symObj.symbol_key.replace(":", "_")}.clake`,
+        decoded_events_verified: res.replay.stats.event_count,
+        roundtrip_ms: Math.max(0.2, performance.now() - t0),
+        ...res,
+      });
+    }
+
+    if (path === "/api/options/analyze") {
+      const symObj = parseSymbol(body.symbol);
+      const tf = body.tf || "15m";
+      const feed = await fetchMarketBars(symObj, tf, 360);
+      const isCrypto = symObj.asset_class === "CRYPTO";
+      const res = await callRustWasm("options_analyze", {
+        symbol: symObj.symbol_key,
+        tf_seconds: tfToSeconds(tf),
+        bars: feed.bars,
+        multileg: {
+          symbol: symObj.symbol_key,
+          preset: body.preset || "iron_condor",
+          legs: body.legs || [],
+          underlying_shares: body.underlying_shares || 0,
+          contract_multiplier: isCrypto ? 1.0 : 100.0,
+          risk_free_rate: 0.045,
+          div_yield: isCrypto ? 0.0 : 0.004,
+        },
       });
       return jsonResponse(res);
     }
@@ -840,7 +897,7 @@
     }
 
     if (path.startsWith("/api/updater")) {
-      return jsonResponse({ status: "up_to_date", current_version: "3.0.0", message: "Running latest Candel v3.0.0 WASM/WebGPU Web Terminal. Download native desktop installers at candel.app for OS Mailcow SMTP & raw TCP connectors." });
+      return jsonResponse({ status: "up_to_date", current_version: "3.5.0", message: "Running latest Candel v3.5.0 WASM/WebGPU Web Terminal. Download native desktop installers at candel.app for OS Mailcow SMTP & raw TCP connectors." });
     }
 
     if (path === "/api/wasm/plugins") {

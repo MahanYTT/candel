@@ -65,7 +65,7 @@
 
 Now that the complete Generation I native + WebAssembly + mobile + E2EE sync foundation (`v1.0` → `v3.0`) is live, Generation II elevates Candel from a retail/prosumer trading terminal into a **sub-millisecond institutional quant, options volatility, algorithmic execution, and multi-agent research workstation**.
 
-## Phase 7 (`v3.1` – `v3.2`): Sub-Millisecond Tick Lakehouse, `wgpu` Compute Shaders & L3 MBO Replay (`crates/candel-lake`)
+## Phase 7 (`v3.1` – `v3.2`): Sub-Millisecond Tick Lakehouse, `wgpu` Compute Shaders & L3 MBO Replay (`crates/candel-lake`) *(Completed in `v3.5.0`)*
 - **Zero-Copy Columnar Tick & L2/L3 Parquet Lakehouse:**
   - Embedded Apache Arrow / Parquet & memory-mapped ring-buffer storage (`mmap` + `zstd` dictionary compression) capable of ingesting, indexing, and replaying **100M+ historical trades and L2/L3 Market-By-Order (`MBO`) events** per symbol on local NVMe storage without external database daemons.
 - **Lock-Free `SPSC` Feed Pipeline & Deterministic Nanosecond Event Loop:**
@@ -75,7 +75,7 @@ Now that the complete Generation I native + WebAssembly + mobile + E2EE sync fou
 - **Sub-Second & Tick-Chart Modes (`100t`, `500t`, `2000t`, Volume Bars, Dollar-Imbalance Bars):**
   - López de Prado information-driven bars (**Volume Bars**, **Dollar Bars**, **Tick-Imbalance Bars `TIB`**, and **Volume-Synchronized Probability of Informed Trading `VPIN`**) to normalize heteroskedastic market microstructure.
 
-## Phase 8 (`v3.3` – `v3.5`): Full 3D Options Volatility Surface, Multi-Leg Payoff Desk & Greeks Engine (`crates/candel-options`)
+## Phase 8 (`v3.3` – `v3.5`): Full 3D Options Volatility Surface, Multi-Leg Payoff Desk & Greeks Engine (`crates/candel-options`) *(Completed in `v3.5.0`)*
 - **Arbitrage-Free Volatility Surface Calibration (`SVI` & `SABR`):**
   - Real-time Gatheral `SVI` (Stochastic Volatility Inspired) and `SABR` implied-volatility surface fitting across strikes and expiries (`0DTE` through `LEAPS`), detecting calendar/butterfly arbitrage kinks and rich/cheap vol skew percentiles (`25Δ Risk Reversal` & `25Δ Butterfly`).
 - **Exact First-, Second- & Third-Order Greeks Engine:**

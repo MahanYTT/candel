@@ -1,21 +1,28 @@
-# Candel (`candel.app`) — v3.0.0
+# Candel (`candel.app`) — v3.5.0
 
 **Commercial-grade, open-source Rust charting, L2 orderflow, Options GEX, multi-core Quant Cluster, E2EE `XChaCha20-Poly1305` CRDT Sync & AI trading terminal — available as a ~5 MB native OS desktop app, a zero-install Rust WebAssembly/WebGPU terminal at [`candel.app/app`](https://candel.app/app/), and a 1-tap Kill-Switch Mobile Companion at [`candel.app/mobile`](https://candel.app/mobile/).**
 
-Candel `v3.0.0` completes the entire **Generation I (`v1.0` → `v3.0`)** roadmap: a frameless native OS desktop shell (`tao` + `wry` backed by an in-process Rust engine), a **standalone `wasm32-unknown-unknown` Browser Terminal (`candel.app/app/`)**, **End-to-End Encrypted `XChaCha20-Poly1305` CRDT Workspace Sync (`crates/candel-sync`)**, a **Content-Addressed SHA-256 Open Quant Hub**, an **Installable Mobile Companion PWA (`candel.app/mobile/` & `/mobile`) with 1-Tap Emergency Position Flatten & Pre-Trade Lockout Kill-Switch**, **Multi-Core `rayon` 2D Parameter Surface Sweeps (`DSR` + `CPCV` + LAN `candel-daemon` Worker Offload)**, **Cross-Sectional Multi-Asset Portfolio Backtesting**, a **Unified 6-Tab Settings Center & `0600` Multi-Service API Key Vault**, **PBKDF-SHA256 Accounts with Pure-Rust Mailcow SMTPS/STARTTLS 6-Digit Email Verification**, **Options GEX**, **L2 DOM & Bid×Ask Footprints**, **Pine Script v5 Transpiler**, and a **Multimodal Vision AI Copilot & 4-Agent Market Council**.
+Candel `v3.5.0` ships **Generation II Phases 7 & 8 (`candel-lake` + `candel-options`)** on top of the complete **Generation I (`v1.0` → `v3.0`)** platform: a frameless native OS desktop shell (`tao` + `wry` backed by an in-process Rust engine), a **standalone `wasm32-unknown-unknown` Browser Terminal (`candel.app/app/`)**, **End-to-End Encrypted `XChaCha20-Poly1305` CRDT Workspace Sync (`crates/candel-sync`)**, a **Content-Addressed SHA-256 Open Quant Hub**, an **Installable Mobile Companion PWA (`candel.app/mobile/` & `/mobile`) with 1-Tap Emergency Position Flatten & Pre-Trade Lockout Kill-Switch**, **Multi-Core `rayon` 2D Parameter Surface Sweeps (`DSR` + `CPCV` + LAN `candel-daemon` Worker Offload)**, **Cross-Sectional Multi-Asset Portfolio Backtesting**, a **Unified 6-Tab Settings Center & `0600` Multi-Service API Key Vault**, **PBKDF-SHA256 Accounts with Pure-Rust Mailcow SMTPS/STARTTLS 6-Digit Email Verification**, **Options GEX**, **L2 DOM & Bid×Ask Footprints**, **Pine Script v5 Transpiler**, and a **Multimodal Vision AI Copilot & 4-Agent Market Council**.
 
-## Launch or Download (`v3.0.0`)
+## Launch or Download (`v3.5.0`)
 
 - **Zero-Install Browser WASM/WebGPU Terminal:** **[`https://candel.app/app/`](https://candel.app/app/)** *(Standalone Rust `.wasm` + IndexedDB + E2EE Sync)*
 - **Mobile Companion & 1-Tap Emergency Kill-Switch:** **[`https://candel.app/mobile/`](https://candel.app/mobile/)** *(Installable OLED PWA & `/mobile` on any Desktop/Daemon node)*
 - **Windows (x86_64 Setup `.exe`):** [`Candel-Setup-windows-x86_64.exe`](https://github.com/MahanYTT/candel/releases/latest/download/Candel-Setup-windows-x86_64.exe)
 - **macOS (Apple Silicon `.dmg`):** [`Candel-macos-aarch64.dmg`](https://github.com/MahanYTT/candel/releases/latest/download/Candel-macos-aarch64.dmg)
 - **Linux (Portable `.AppImage` / Debian `.deb`):** [`Candel-linux-x86_64.AppImage`](https://github.com/MahanYTT/candel/releases/latest/download/Candel-linux-x86_64.AppImage) · [`Candel-linux-amd64.deb`](https://github.com/MahanYTT/candel/releases/latest/download/Candel-linux-amd64.deb)
-- **Headless Cluster / Blinded E2EE Relay / ARM64 Daemon (`candel-daemon`):** [`candel-daemon-v3.0.0-linux-aarch64.tar.gz`](https://github.com/MahanYTT/candel/releases/latest)
+- **Headless Cluster / Blinded E2EE Relay / ARM64 Daemon (`candel-daemon`):** [`candel-daemon-v3.5.0-linux-aarch64.tar.gz`](https://github.com/MahanYTT/candel/releases/latest)
 
 All desktop packages verify releases against `SHA256SUMS.txt` through the built-in self-updater.
 
-## Key Capabilities in `v3.0.0`
+## Key Capabilities in `v3.5.0`
+
+- **3D `SVI` + `SABR` Options Volatility Surface, 1st–3rd Order Greeks & Multi-Leg Desk (`crates/candel-options` — Phase 8 `v3.5`):**
+  - **Arbitrage-Free 3D Implied Volatility Surface (`surface.rs`):** Calibrates 119 strike×tenor surface nodes (`7` expiries `1D/0DTE`..`180D` × `17` moneyness strikes `0.80`..`1.20`) combining Gatheral raw `SVI` (verified against Durrleman `g(k) >= 0` butterfly & monotonic calendar conditions) and Hagan `SABR`, computing `30D ATM IV`, `IV Rank`, `Variance Risk Premium (IV - RV)`, `25Δ Risk Reversal`, and `25Δ Butterfly`.
+  - **BSM + Barone-Adesi-Whaley American Pricing & 1st–3rd Order Greeks (`pricing.rs`, `multileg.rs`):** Analytical + quadratic American early-exercise valuation with portfolio **`Δ`, `Γ`, `Θ/day`, `ν/1%`, `ρ`, `Vanna`, `Charm`, `Vomma`, and `Speed`**, multi-leg payoff & `T+0` curves (`Iron Condor`, `Broken-Wing Butterfly`, `Straddle`, `Bull Call`, `Calendar`, `0DTE Gamma Scalp`), breakeven & `PoP %` integration, 1-click Paper `Δ`-Hedge routing, `5 × 7` `Spot × IV` Stress Matrix, and **IBKR**, **Tastytrade**, and **Deribit** connectors in the 13-service `0600` API Key Vault.
+- **Columnar `.clake` L3 MBO Lakehouse, Information-Driven `VPIN` Bars & WGSL 3D Sweeps (`crates/candel-lake` — Phase 7 `v3.2`):**
+  - **GCD Delta-Varint Columnar Lakehouse (`lakehouse.rs`):** Lossless `CLK1` Structure-of-Arrays binary blocks (`> 3.5×`–`5.5×` compression) with `SHA-256` block manifests, cache-line-aligned (`#[repr(align(64))]`) lock-free `SPSC` tick ring buffers, and L3 Market-By-Order (`Add`/`Modify`/`Cancel`/`Trade`) queue & `OFI` replay.
+  - **López de Prado Information Bars & `VPIN` (`infobars.rs`) + WebGPU WGSL 3D Cube Sweep (`wgsl_sweep.rs`):** Native **Volume Bars**, **Dollar-Notional Bars**, **EWMA Tick-Imbalance Bars**, Bulk-Volume-Classified **`VPIN`** flow toxicity alerts, and Structure-of-Arrays `f32` + `@compute @workgroup_size(64)` WGSL 3D parameter cube sweeps (`EMA Fast × Slow × ATR Trailing Stop`).
 
 - **End-to-End Encrypted CRDT Sync, Open Quant Hub & Mobile Kill-Switch (`crates/candel-sync` — Phase 6 `v2.5`–`v3.0`):**
   - **Pure-Rust `XChaCha20-Poly1305` + `LWW-Element-Map` CRDT (`xchacha20poly1305.rs`, `crdt.rs`):** 100,000-round `PBKDF2-HMAC-SHA256` derives a client-only 256-bit key and blinded `ch_<hex>` channel ID; `HChaCha20` + 192-bit nonce `XChaCha20-Poly1305` seals Lamport-clocked CRDT workspace snapshots (drawings, tombstones, watchlists, alerts, and kill-switch state) across `candel-desktop`, `candel-daemon` zero-knowledge relays (`/api/v1/sync/{push,pull}`), and `candel.app/app/`.
@@ -38,6 +45,8 @@ candel/
 │   ├── candel-broker/     # Unbypassable pre-trade Rust RiskEngine + Alpaca/Binance/Bybit/Hyperliquid connectors
 │   ├── candel-intel/      # Options GEX (Call/Put Wall, Zero-Gamma, ±1σ Cone) & Macro/Earnings catalyst overlay
 │   ├── candel-sync/       # Pure-Rust XChaCha20-Poly1305 AEAD, LWW-Element-Map CRDT & SHA-256 Open Quant Hub
+│   ├── candel-lake/       # Columnar CLK1 L3 MBO Lakehouse, Lock-Free SPSC ring, Info/VPIN Bars & WGSL 3D sweeps
+│   ├── candel-options/    # Arbitrage-free 3D SVI/SABR surface, BAW American pricing, Vanna/Charm/Speed & Multi-Leg
 │   ├── candel-feed/       # Multi-asset MarketRouter (Yahoo Finance Stocks/ETFs + Binance/Coinbase Crypto)
 │   ├── candel-store/      # Binary local candle cache, tick aggregator & gap detection
 │   ├── candel-ai/         # BYOK + vLLM/Ollama gateway, /v1/models discovery, Copilot, 4-Agent Council, Strategy Lab

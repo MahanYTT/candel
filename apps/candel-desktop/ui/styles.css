@@ -2363,3 +2363,78 @@ select.text-input option {
   font-weight: 700;
   font-family: "JetBrains Mono", monospace;
 }
+
+/* ==========================================================================
+   PHASES 7 & 8 (v3.5.0): WGSL 3D CUBE / LAKEHOUSE & 3D SVI/SABR OPTIONS DESK
+   ========================================================================== */
+.wgsl-code-box {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #050608;
+  border: 1px solid var(--border-subtle);
+  color: #93c5fd;
+  font-size: 10px;
+  line-height: 1.38;
+  overflow: auto;
+  max-height: 132px;
+  white-space: pre;
+}
+
+.greeks-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 6px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+  font-size: 10px;
+}
+.greeks-mini-grid > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.greeks-mini-grid span {
+  color: var(--text-tertiary);
+}
+
+.options-canvas-grid {
+  display: grid;
+  grid-template-columns: 1.08fr 1.08fr 0.95fr;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-height: 122px;
+}
+
+.opt-canvas-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: #06070a;
+  border: 1px solid var(--border-subtle);
+  padding: 5px 8px 6px;
+  min-height: 120px;
+  overflow: hidden;
+}
+.opt-canvas-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 9.5px;
+  color: var(--text-secondary);
+  margin-bottom: 3px;
+  white-space: nowrap;
+  gap: 6px;
+}
+.opt-canvas-card canvas {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 98px;
+  display: block;
+}
+
+.dock-tab, #quantModeTabs .seg-btn { white-space: nowrap; }
+#statusFooterText { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; display: inline-block; }

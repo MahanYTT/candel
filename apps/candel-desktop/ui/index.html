@@ -163,7 +163,7 @@
 
         <!-- Version / Auto-Updater Trigger -->
         <button class="tb-btn mono" id="updaterBtn" title="Check for Updates">
-          <span id="versionLabel">v3.0.0</span>
+          <span id="versionLabel">v3.5.0</span>
         </button>
 
         <!-- Account & Mailcow Verification Trigger -->
@@ -489,7 +489,8 @@
               <button class="dock-tab" data-dock="paper">Paper Trading <span id="paperPosBadge" class="mono" style="opacity:0.75;"></span></button>
               <button class="dock-tab" data-dock="script">Candel Script</button>
               <button class="dock-tab" data-dock="tester">Strategy Tester</button>
-              <button class="dock-tab" data-dock="quant">Quant Cluster <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;">v3.0</span></button>
+              <button class="dock-tab" data-dock="quant">Quant & Lake <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;">v3.5</span></button>
+              <button class="dock-tab" data-dock="options">Options & Vol <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;color:#5eead4;">SVI/3D</span></button>
               <button class="dock-tab" data-dock="screener">Market Screener</button>
               <button class="dock-tab" data-dock="alerts">Alerts <span id="alertsCountBadge" class="mono" style="opacity:0.7;">(0)</span></button>
             </div>
@@ -619,8 +620,9 @@
               <div class="quant-layout">
                 <div class="quant-sidebar">
                   <div class="seg-control compact" id="quantModeTabs">
-                    <button type="button" class="seg-btn is-active expressive" data-qmode="sweep">2D Param Sweep</button>
-                    <button type="button" class="seg-btn" data-qmode="portfolio">Portfolio Basket</button>
+                    <button type="button" class="seg-btn is-active expressive" data-qmode="sweep">2D Sweep</button>
+                    <button type="button" class="seg-btn" data-qmode="portfolio">Portfolio</button>
+                    <button type="button" class="seg-btn" data-qmode="lake">WGSL &amp; Lake</button>
                   </div>
 
                   <!-- Sweep Controls -->
@@ -655,6 +657,20 @@
                       <option value="momentum_tilt">Momentum-Tilted Parity</option>
                     </select>
                     <button type="button" class="tb-btn is-expressive" id="runQuantPortfolioBtn" style="width:100%;height:27px;font-size:11px;">Run Portfolio Engine</button>
+                  </div>
+
+                  <!-- Phase 7 (v3.2): WGSL 3D Cube Sweep & .clake L3 MBO Lakehouse Controls -->
+                  <div id="quantLakeControls" style="display:none;flex-direction:column;gap:5px;">
+                    <div style="font-size:10.5px;color:var(--text-tertiary);">3D Cube: Fast × Slow × ATR Stop + <code>.clake</code> L3 MBO</div>
+                    <div class="paper-ticket-grid">
+                      <input type="text" id="cubeFastInput" class="text-input mono" style="height:25px;font-size:11px;" value="5..23:2" title="Fast EMA Min..Max:Step" />
+                      <input type="text" id="cubeSlowInput" class="text-input mono" style="height:25px;font-size:11px;" value="18..58:4" title="Slow EMA Min..Max:Step" />
+                    </div>
+                    <input type="text" id="cubeAtrMultsInput" class="text-input mono" style="height:25px;font-size:11px;" value="1.5, 2.0, 2.5, 3.0, 3.5" title="ATR Stop Multipliers (3rd Dimension)" />
+                    <div style="display:flex;gap:4px;">
+                      <button type="button" class="tb-btn is-expressive" id="runLakeCubeBtn" style="flex:1.25;height:27px;font-size:11px;">Run 3D + Lake</button>
+                      <button type="button" class="tb-btn" id="applyCubeWinnerBtn" style="flex:1;height:27px;background:var(--fill);font-size:10.5px;" title="Inject Optimal 3D Plateau Script">Apply 3D ★</button>
+                    </div>
                   </div>
                 </div>
 
@@ -698,6 +714,99 @@
                           </tbody>
                         </table>
                       </div>
+                    </div>
+                  </div>
+                  <!-- Mode C: Phase 7 (v3.2) WGSL 3D Cube Sweep & Columnar .clake L3 MBO Lakehouse -->
+                  <div id="quantLakeStage" style="display:none;flex-direction:column;gap:6px;height:100%;">
+                    <div class="kpi-strip" style="grid-template-columns:repeat(5,minmax(0,1fr));">
+                      <div class="kpi-card"><div class="kpi-lbl">3D Cube Throughput</div><div class="kpi-val mono" id="lkpiSpeed" style="font-size:11.5px;">—</div></div>
+                      <div class="kpi-card"><div class="kpi-lbl">★ 3D Plateau Winner</div><div class="kpi-val mono" id="lkpiWinner" style="font-size:11.5px;color:#fbbf24;">—</div></div>
+                      <div class="kpi-card"><div class="kpi-lbl">.clake Compression</div><div class="kpi-val mono" id="lkpiComp" style="font-size:11.5px;color:#5eead4;">—</div></div>
+                      <div class="kpi-card"><div class="kpi-lbl">L3 MBO OFI / Cancel:Fill</div><div class="kpi-val mono" id="lkpiMbo" style="font-size:11.5px;">—</div></div>
+                      <div class="kpi-card"><div class="kpi-lbl">VPIN Flow Toxicity</div><div class="kpi-val mono" id="lkpiVpin" style="font-size:11.5px;">—</div></div>
+                    </div>
+                    <div class="tester-split" style="grid-template-columns:1.1fr 1fr;min-height:112px;">
+                      <div class="data-table-wrap">
+                        <table class="data-table">
+                          <thead>
+                            <tr><th>Rank</th><th>3D Cube (F / S / ATR)</th><th>3D Plateau</th><th>Sharpe</th><th>Return</th><th>Max DD</th></tr>
+                          </thead>
+                          <tbody id="cubeTopTableBody">
+                            <tr><td colspan="6" style="text-align:center;color:var(--text-tertiary);padding:14px;">Click "Run 3D + Lake" to benchmark WGSL 3D Cube &amp; .clake L3 MBO replay.</td></tr>
+                          </tbody>
+                        </table>
+                      </div>
+                      <pre id="wgslKernelPreview" class="wgsl-code-box mono">// WebGPU / wgpu @compute @workgroup_size(64, 1, 1) kernel &amp; CLK1 lakehouse manifest will appear here...</pre>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3.8 PHASE 8 (v3.5): 3D SVI/SABR OPTIONS VOLATILITY SURFACE, GREEKS & MULTI-LEG PAYOFF DESK -->
+            <div class="dock-pane" id="dock-options">
+              <div class="quant-layout">
+                <div class="quant-sidebar" style="width:224px;min-width:224px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;">
+                    <span style="font-size:11px;font-weight:700;color:var(--text-secondary);">3D SVI/SABR &amp; Multi-Leg</span>
+                    <span class="sha-badge" id="optArbFreeBadge" style="font-size:9.5px;padding:1px 6px;">g(k) ≥ 0 ✓</span>
+                  </div>
+                  <select id="optPresetSelect" class="text-input" style="height:26px;font-size:11px;">
+                    <option value="iron_condor">Short Iron Condor (30D Harvest)</option>
+                    <option value="broken_wing_butterfly">Put Broken-Wing Butterfly (Skew)</option>
+                    <option value="long_straddle">Long ATM Straddle (14D Vol)</option>
+                    <option value="bull_call_spread">Bull Call Vertical Spread (30D)</option>
+                    <option value="calendar_spread">ATM Call Calendar (14D / 60D)</option>
+                    <option value="gamma_scalp_0dte">Delta-Neutral Long Gamma Scalp</option>
+                  </select>
+                  <div style="display:flex;gap:4px;">
+                    <button type="button" class="tb-btn is-expressive" id="runOptionsAnalyzeBtn" style="flex:1.25;height:27px;font-size:11px;">Calibrate &amp; Price</button>
+                    <button type="button" class="tb-btn" id="optDeltaHedgePaperBtn" style="flex:1;height:27px;background:var(--fill);font-size:10.5px;" title="Route Net Delta Hedge Order to Paper Desk">Hedge Δ</button>
+                  </div>
+                  <div class="greeks-mini-grid mono" id="optGreeksMiniGrid">
+                    <div><span>Δ</span><b id="ogDelta">—</b></div>
+                    <div><span>Γ</span><b id="ogGamma">—</b></div>
+                    <div><span>Θ/d</span><b id="ogTheta">—</b></div>
+                    <div><span>ν/1%</span><b id="ogVega">—</b></div>
+                    <div><span>Vanna</span><b id="ogVanna">—</b></div>
+                    <div><span>Charm</span><b id="ogCharm">—</b></div>
+                    <div><span>Vomma</span><b id="ogVomma">—</b></div>
+                    <div><span>Speed</span><b id="ogSpeed">—</b></div>
+                  </div>
+                </div>
+
+                <div class="tester-layout" style="padding:7px 11px;">
+                  <div class="kpi-strip" style="grid-template-columns:repeat(6,minmax(0,1fr));">
+                    <div class="kpi-card"><div class="kpi-lbl">30D ATM IV / Rank</div><div class="kpi-val mono" id="okpiAtmIv" style="font-size:11.5px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">VRP (IV − 20D RV)</div><div class="kpi-val mono" id="okpiVrp" style="font-size:11.5px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">25Δ Skew (RR / BF)</div><div class="kpi-val mono" id="okpiSkew" style="font-size:11.5px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">Net Debit / Credit</div><div class="kpi-val mono" id="okpiDebit" style="font-size:11.5px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">Max Profit / Max Loss</div><div class="kpi-val mono" id="okpiMaxPl" style="font-size:11.5px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">Prob. of Profit &amp; BE</div><div class="kpi-val mono" id="okpiPop" style="font-size:11.5px;color:#5eead4;">—</div></div>
+                  </div>
+
+                  <div class="options-canvas-grid">
+                    <div class="opt-canvas-card">
+                      <div class="opt-canvas-hdr mono">
+                        <span>3D SVI + SABR Vol Surface</span>
+                        <span id="optRegimeLbl" style="color:var(--accent-pill);">Contango</span>
+                      </div>
+                      <canvas id="volSurface3dCanvas"></canvas>
+                    </div>
+                    <div class="opt-canvas-card">
+                      <div class="opt-canvas-hdr mono">
+                        <span id="optPayoffTitle">Multi-Leg Payoff (Expiry Solid · T+0 Dashed)</span>
+                        <span id="optLegsSummaryLbl" style="color:var(--text-tertiary);">4 Legs</span>
+                      </div>
+                      <canvas id="optionsPayoffCanvas"></canvas>
+                    </div>
+                    <div class="data-table-wrap" style="min-height:110px;">
+                      <table class="data-table">
+                        <thead>
+                          <tr><th>IV \ Spot</th><th>-15%</th><th>-10%</th><th>-5%</th><th>0%</th><th>+5%</th><th>+10%</th><th>+15%</th></tr>
+                        </thead>
+                        <tbody id="optStressTableBody"></tbody>
+                      </table>
                     </div>
                   </div>
                 </div>
@@ -940,6 +1049,10 @@
     <button class="menu-item" data-ctype="footprint"><span class="menu-item-left">Footprint (Bid × Ask + CVD)</span></button>
     <button class="menu-item" data-ctype="tpo"><span class="menu-item-left">TPO Market Profile (A–Z)</span></button>
     <button class="menu-item" data-ctype="renko"><span class="menu-item-left">Renko (ATR)</span></button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" data-ctype="volume_bars"><span class="menu-item-left">Volume Bars (Info-Driven)</span></button>
+    <button class="menu-item" data-ctype="dollar_bars"><span class="menu-item-left">Dollar-Notional Bars</span></button>
+    <button class="menu-item" data-ctype="tick_imbalance"><span class="menu-item-left">Tick-Imbalance Bars + VPIN</span></button>
   </div>
 
   <div class="glass-menu" id="advToolsMenu">
@@ -1044,7 +1157,7 @@
 
           <button class="settings-nav-btn is-active" data-stab="api-keys">
             <span>🔑 API Key Vault</span>
-            <span style="font-size:10.5px;opacity:0.75;" class="mono" id="navKeysBadge">10</span>
+            <span style="font-size:10.5px;opacity:0.75;" class="mono" id="navKeysBadge">13</span>
           </button>
           <button class="settings-nav-btn" data-stab="account">
             <span>👤 Account &amp; Sync</span>
@@ -1101,9 +1214,9 @@
 
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
               <div class="seg-control compact" id="vaultCategoryTabs" style="width:360px;">
-                <button class="seg-btn is-active expressive" data-vcat="ALL">All Services (10)</button>
+                <button class="seg-btn is-active expressive" data-vcat="ALL">All Services (13)</button>
                 <button class="seg-btn" data-vcat="ai_provider">AI Models (6)</button>
-                <button class="seg-btn" data-vcat="broker_exchange">Live Brokers (4)</button>
+                <button class="seg-btn" data-vcat="broker_exchange">Live Brokers (7)</button>
               </div>
               <span style="font-size:11px;color:var(--text-tertiary);">Masked after save · Never transmitted to candel.app</span>
             </div>
@@ -1347,7 +1460,7 @@
             <div class="vault-card" id="settingsAboutUpdaterBox">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <div>
-                  <div style="font-size:13.5px;font-weight:700;">Candel Desktop <span class="mono" style="color:var(--accent-pill);" id="aboutVersionText">v3.0.0</span></div>
+                  <div style="font-size:13.5px;font-weight:700;">Candel Desktop <span class="mono" style="color:var(--accent-pill);" id="aboutVersionText">v3.5.0</span></div>
                   <div style="font-size:11.5px;color:var(--text-secondary);">GNU AGPL-3.0-or-later · Copyright (C) 2026 MahanYTT</div>
                 </div>
                 <button class="tb-btn is-expressive" id="aboutCheckUpdatesBtn" style="height:30px;">Check for Updates</button>

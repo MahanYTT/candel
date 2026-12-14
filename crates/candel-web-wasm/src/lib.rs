@@ -21,6 +21,11 @@ use candel_core::{
     CommandEnvelope, DrawingObject, DrawingStyle, DrawingTool, Price, Quantity, Symbol, Timeframe,
 };
 use candel_intel::{compute_intel_overlay, OptionsGexOverlay};
+use candel_lake::{
+    build_information_bars, compute_vpin_series, run_tiled_3d_sweep,
+    synthesize_mbo_session_from_candles, CubeSweepRequest, InfoBarKind, VpinReport,
+};
+use candel_options::{calibrate_vol_surface, evaluate_multileg_strategy, MultiLegRequest};
 use candel_orderflow::{
     auto_ladder_tick_size, compute_footprints, compute_liquidity_heatmap, compute_tpo_profiles,
     synthesize_book_from_candles, FootprintSeries, LiquidityHeatmapDto, TpoSessionProfile,
@@ -271,6 +276,8 @@ struct ComputeBundleParams {
     #[serde(default)]
     include_gex: bool,
     #[serde(default)]
+    include_vpin: bool,
+    #[serde(default)]
     restore_chart_state: Option<ChartState>,
 }
 
@@ -286,6 +293,7 @@ struct ComputeBundleOut {
     tpo_profiles: Vec<TpoSessionProfile>,
     liquidity_heatmap: Option<LiquidityHeatmapDto>,
     gex_overlay: Option<OptionsGexOverlay>,
+    vpin_report: Option<VpinReport>,
     drawing_annotations: HashMap<String, String>,
     key_stats: serde_json::Value,
     replay: Option<candel_backtest::ReplaySnapshot>,
@@ -325,7 +333,9 @@ fn dispatch_method(method: &str, params: serde_json::Value) -> Result<serde_json
                 "candel-intel",
                 "candel-script",
                 "candel-backtest",
-                "candel-sync"
+                "candel-sync",
+                "candel-lake",
+                "candel-options"
             ]
         })),
 
@@ -405,6 +415,31 @@ fn dispatch_method(method: &str, params: serde_json::Value) -> Result<serde_json
                         visible_candles.clone()
                     } else {
                         lb
+                    }
+                }
+                "volume_bars" => {
+                    let rep = build_information_bars(&visible_candles, InfoBarKind::Volume, None);
+                    if rep.bars.is_empty() {
+                        visible_candles.clone()
+                    } else {
+                        rep.bars
+                    }
+                }
+                "dollar_bars" => {
+                    let rep = build_information_bars(&visible_candles, InfoBarKind::Dollar, None);
+                    if rep.bars.is_empty() {
+                        visible_candles.clone()
+                    } else {
+                        rep.bars
+                    }
+                }
+                "tick_imbalance" => {
+                    let rep =
+                        build_information_bars(&visible_candles, InfoBarKind::TickImbalance, None);
+                    if rep.bars.is_empty() {
+                        visible_candles.clone()
+                    } else {
+                        rep.bars
                     }
                 }
                 _ => visible_candles.clone(),
@@ -498,6 +533,12 @@ fn dispatch_method(method: &str, params: serde_json::Value) -> Result<serde_json
             } else {
                 None
             };
+            let is_info_mode = matches!(mode, "volume_bars" | "dollar_bars" | "tick_imbalance");
+            let vpin_report = if req.include_vpin || is_info_mode {
+                Some(compute_vpin_series(&visible_candles, 12))
+            } else {
+                None
+            };
 
             let key_stats = build_key_stats(&visible_candles);
 
@@ -518,6 +559,7 @@ fn dispatch_method(method: &str, params: serde_json::Value) -> Result<serde_json
                 tpo_profiles,
                 liquidity_heatmap,
                 gex_overlay,
+                vpin_report,
                 drawing_annotations,
                 key_stats,
                 replay: replay_snap,
@@ -1013,6 +1055,79 @@ fn dispatch_method(method: &str, params: serde_json::Value) -> Result<serde_json
             }))
         }
 
+        "lake_mbo_benchmark" => {
+            let sym_key = params
+                .get("symbol")
+                .and_then(|v| v.as_str())
+                .unwrap_or("NASDAQ:NVDA");
+            let events_per_bar = params
+                .get("events_per_bar")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(32) as usize;
+            let bars: Vec<BarWireDto> = serde_json::from_value(
+                params.get("bars").cloned().unwrap_or(serde_json::json!([])),
+            )
+            .unwrap_or_default();
+            let candles: Vec<Candle> = bars.iter().map(BarWireDto::to_candle).collect();
+            let block = synthesize_mbo_session_from_candles(sym_key, &candles, events_per_bar);
+            let replay = block.replay_l3_microstructure()?;
+            let vpin = compute_vpin_series(&candles, 12);
+            Ok(serde_json::json!({
+                "replay": replay,
+                "vpin": vpin,
+            }))
+        }
+
+        "run_wgsl_3d_sweep" => {
+            let bars: Vec<BarWireDto> = serde_json::from_value(
+                params.get("bars").cloned().unwrap_or(serde_json::json!([])),
+            )
+            .unwrap_or_default();
+            let candles: Vec<Candle> = bars.iter().map(BarWireDto::to_candle).collect();
+            let req: CubeSweepRequest = serde_json::from_value(
+                params
+                    .get("request")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::to_value(CubeSweepRequest::default()).unwrap()),
+            )
+            .unwrap_or_default();
+            let elapsed_override = params.get("elapsed_ms").and_then(|v| v.as_f64());
+            let rep = run_tiled_3d_sweep(&candles, &req, elapsed_override)?;
+            serde_json::to_value(rep).map_err(|e| e.to_string())
+        }
+
+        "options_analyze" => {
+            let sym_key = params
+                .get("symbol")
+                .and_then(|v| v.as_str())
+                .unwrap_or("NASDAQ:NVDA");
+            let tf_sec = params
+                .get("tf_seconds")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(900)
+                .max(60);
+            let bars: Vec<BarWireDto> = serde_json::from_value(
+                params.get("bars").cloned().unwrap_or(serde_json::json!([])),
+            )
+            .unwrap_or_default();
+            let candles: Vec<Candle> = bars.iter().map(BarWireDto::to_candle).collect();
+            let bars_per_year = (365.0 * 86_400.0 / tf_sec as f64).clamp(252.0, 525_600.0);
+            let surface = calibrate_vol_surface(sym_key, &candles, bars_per_year);
+            let ml_req: MultiLegRequest =
+                serde_json::from_value(params.get("multileg").cloned().unwrap_or_else(|| {
+                    serde_json::json!({
+                        "symbol": sym_key,
+                        "preset": "iron_condor"
+                    })
+                }))
+                .map_err(|e| format!("multileg request error: {e}"))?;
+            let multileg = evaluate_multileg_strategy(&ml_req, &surface);
+            Ok(serde_json::json!({
+                "surface": surface,
+                "multileg": multileg,
+            }))
+        }
+
         other => Err(format!("unknown candel-web-wasm method: {other}")),
     }
 }
@@ -1314,5 +1429,41 @@ mod tests {
         let open_resp: serde_json::Value =
             serde_json::from_str(&invoke_json_str(&open_req.to_string())).expect("open json");
         assert_eq!(open_resp["ok"], true);
+
+        let opt_req = serde_json::json!({
+            "method": "options_analyze",
+            "params": {
+                "symbol": "NASDAQ:NVDA",
+                "tf_seconds": 900,
+                "bars": bars,
+                "multileg": { "symbol": "NASDAQ:NVDA", "preset": "iron_condor" }
+            }
+        });
+        let opt_resp: serde_json::Value =
+            serde_json::from_str(&invoke_json_str(&opt_req.to_string())).expect("options json");
+        assert_eq!(opt_resp["ok"], true);
+        assert_eq!(
+            opt_resp["result"]["surface"]["butterfly_arbitrage_free"],
+            true
+        );
+        assert_eq!(
+            opt_resp["result"]["multileg"]["breakevens"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let cube_req = serde_json::json!({
+            "method": "run_wgsl_3d_sweep",
+            "params": { "bars": bars }
+        });
+        let cube_resp: serde_json::Value =
+            serde_json::from_str(&invoke_json_str(&cube_req.to_string())).expect("cube json");
+        assert_eq!(cube_resp["ok"], true);
+        assert!(cube_resp["result"]["wgsl_compute_shader"]
+            .as_str()
+            .unwrap()
+            .contains("@compute"));
     }
 }

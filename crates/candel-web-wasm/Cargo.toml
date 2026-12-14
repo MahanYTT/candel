@@ -19,6 +19,8 @@ candel-intel = { path = "../candel-intel" }
 candel-script = { path = "../candel-script" }
 candel-backtest = { path = "../candel-backtest" }
 candel-sync = { path = "../candel-sync" }
+candel-lake = { path = "../candel-lake" }
+candel-options = { path = "../candel-options" }
 serde.workspace = true
 serde_json.workspace = true
 uuid = { version = "1.11", default-features = false, features = ["std", "serde"] }

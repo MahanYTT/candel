@@ -313,6 +313,154 @@ pub async fn verify_broker_credentials(
                 },
             }
         }
+        "ibkr" => {
+            let url = "https://127.0.0.1:5000/v1/api/portfolio/accounts";
+            let res = client
+                .get(url)
+                .header("Authorization", format!("Bearer {}", api_key.trim()))
+                .send()
+                .await;
+            let lat = t0.elapsed().as_millis() as u64;
+            match res {
+                Ok(resp) if resp.status().is_success() => BrokerProbeReport {
+                    broker_id: "ibkr".into(),
+                    ok: true,
+                    latency_ms: lat,
+                    account_equity: None,
+                    buying_power: None,
+                    environment: env_mode.into(),
+                    summary: format!("IBKR Client Portal Gateway authenticated ({lat} ms)"),
+                },
+                Ok(resp) => BrokerProbeReport {
+                    broker_id: "ibkr".into(),
+                    ok: false,
+                    latency_ms: lat,
+                    account_equity: None,
+                    buying_power: None,
+                    environment: env_mode.into(),
+                    summary: format!("IBKR Gateway HTTP {}", resp.status()),
+                },
+                Err(e) => BrokerProbeReport {
+                    broker_id: "ibkr".into(),
+                    ok: false,
+                    latency_ms: lat,
+                    account_equity: None,
+                    buying_power: None,
+                    environment: env_mode.into(),
+                    summary: format!("IBKR Client Portal (:5000) unreachable: {e}"),
+                },
+            }
+        }
+        "tastytrade" => {
+            let base = if env_mode == "live" {
+                "https://api.tastyworks.com"
+            } else {
+                "https://api.cert.tastyworks.com"
+            };
+            let res = client
+                .get(format!("{base}/customers/me/accounts"))
+                .header("Authorization", api_key.trim())
+                .send()
+                .await;
+            let lat = t0.elapsed().as_millis() as u64;
+            match res {
+                Ok(resp) if resp.status().is_success() => BrokerProbeReport {
+                    broker_id: "tastytrade".into(),
+                    ok: true,
+                    latency_ms: lat,
+                    account_equity: None,
+                    buying_power: None,
+                    environment: env_mode.into(),
+                    summary: format!(
+                        "Tastytrade {} options session verified ({lat} ms)",
+                        env_mode.to_uppercase()
+                    ),
+                },
+                Ok(resp) => BrokerProbeReport {
+                    broker_id: "tastytrade".into(),
+                    ok: false,
+                    latency_ms: lat,
+                    account_equity: None,
+                    buying_power: None,
+                    environment: env_mode.into(),
+                    summary: format!("Tastytrade HTTP {}", resp.status()),
+                },
+                Err(e) => BrokerProbeReport {
+                    broker_id: "tastytrade".into(),
+                    ok: false,
+                    latency_ms: lat,
+                    account_equity: None,
+                    buying_power: None,
+                    environment: env_mode.into(),
+                    summary: format!("Tastytrade network error: {e}"),
+                },
+            }
+        }
+        "deribit" => {
+            let base = if env_mode == "live" {
+                "https://www.deribit.com/api/v2"
+            } else {
+                "https://test.deribit.com/api/v2"
+            };
+            let url = format!(
+                "{base}/public/auth?client_id={}&client_secret={}&grant_type=client_credentials",
+                api_key.trim(),
+                api_secret.trim()
+            );
+            let res = client.get(&url).send().await;
+            let lat = t0.elapsed().as_millis() as u64;
+            match res {
+                Ok(resp) if resp.status().is_success() => {
+                    let body: serde_json::Value = resp.json().await.unwrap_or_default();
+                    if body
+                        .get("result")
+                        .and_then(|r| r.get("access_token"))
+                        .is_some()
+                    {
+                        BrokerProbeReport {
+                            broker_id: "deribit".into(),
+                            ok: true,
+                            latency_ms: lat,
+                            account_equity: None,
+                            buying_power: None,
+                            environment: env_mode.into(),
+                            summary: format!(
+                                "Deribit {} options portfolio margin authenticated ({lat} ms)",
+                                env_mode.to_uppercase()
+                            ),
+                        }
+                    } else {
+                        BrokerProbeReport {
+                            broker_id: "deribit".into(),
+                            ok: false,
+                            latency_ms: lat,
+                            account_equity: None,
+                            buying_power: None,
+                            environment: env_mode.into(),
+                            summary: "Deribit JSON-RPC rejected client credentials".into(),
+                        }
+                    }
+                }
+                Ok(resp) => BrokerProbeReport {
+                    broker_id: "deribit".into(),
+                    ok: false,
+                    latency_ms: lat,
+                    account_equity: None,
+                    buying_power: None,
+                    environment: env_mode.into(),
+                    summary: format!("Deribit HTTP {}", resp.status()),
+                },
+                Err(e) => BrokerProbeReport {
+                    broker_id: "deribit".into(),
+                    ok: false,
+                    latency_ms: lat,
+                    account_equity: None,
+                    buying_power: None,
+                    environment: env_mode.into(),
+                    summary: format!("Deribit error: {e}"),
+                },
+            }
+        }
         other => BrokerProbeReport {
             broker_id: other.to_string(),
             ok: false,
