@@ -163,7 +163,7 @@
 
         <!-- Version / Auto-Updater Trigger -->
         <button class="tb-btn mono" id="updaterBtn" title="Check for Updates">
-          <span id="versionLabel">v4.0.0</span>
+          <span id="versionLabel">v5.0.0</span>
         </button>
 
         <!-- Account & Mailcow Verification Trigger -->
@@ -486,14 +486,16 @@
         <section class="island dock-island" id="bottomDock">
           <div class="dock-header">
             <div class="dock-tabs">
-              <button class="dock-tab" data-dock="paper">Paper Trading <span id="paperPosBadge" class="mono" style="opacity:0.75;"></span></button>
-              <button class="dock-tab" data-dock="script">Candel Script</button>
-              <button class="dock-tab" data-dock="tester">Strategy Tester</button>
-              <button class="dock-tab" data-dock="quant">Quant & Lake <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;">v4.0</span></button>
-              <button class="dock-tab" data-dock="options">Options & Vol <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;color:#5eead4;">SVI/3D</span></button>
-              <button class="dock-tab" data-dock="exec">Algo Exec <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;">SOR</span></button>
-              <button class="dock-tab" data-dock="alpha">Alpha Lab <span class="wasm-badge" style="padding:0 5px;font-size:9.5px;color:#fbbf24;">HMM</span></button>
-              <button class="dock-tab" data-dock="screener">Market Screener</button>
+              <button class="dock-tab" data-dock="paper">Paper <span id="paperPosBadge" class="mono" style="opacity:0.75;"></span></button>
+              <button class="dock-tab" data-dock="script">Script</button>
+              <button class="dock-tab" data-dock="tester">Tester</button>
+              <button class="dock-tab" data-dock="quant">Quant &amp; Lake <span class="wasm-badge" style="padding:0 4.5px;font-size:9px;">v5.0</span></button>
+              <button class="dock-tab" data-dock="options">Options <span class="wasm-badge" style="padding:0 4.5px;font-size:9px;color:#5eead4;">3D</span></button>
+              <button class="dock-tab" data-dock="exec">Algo Exec <span class="wasm-badge" style="padding:0 4.5px;font-size:9px;">SOR</span></button>
+              <button class="dock-tab" data-dock="alpha">Alpha Lab <span class="wasm-badge" style="padding:0 4.5px;font-size:9px;color:#fbbf24;">HMM</span></button>
+              <button class="dock-tab" data-dock="macro">Macro &amp; RAG <span class="wasm-badge" style="padding:0 4.5px;font-size:9px;color:#5eead4;">EDGAR</span></button>
+              <button class="dock-tab" data-dock="fix">FIX &amp; CRO <span class="wasm-badge" style="padding:0 4.5px;font-size:9px;color:#b4c5ff;">4.4</span></button>
+              <button class="dock-tab" data-dock="screener">Screener</button>
               <button class="dock-tab" data-dock="alerts">Alerts <span id="alertsCountBadge" class="mono" style="opacity:0.7;">(0)</span></button>
             </div>
             <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;justify-content:flex-end;">
@@ -941,6 +943,144 @@
                         </thead>
                         <tbody id="alphaFactorsTableBody">
                           <tr><td colspan="5" style="text-align:center;color:var(--text-tertiary);padding:14px;">6-Factor Barra OLS attribution &amp; orthogonalization.</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3.11 PHASE 11 (v5.0): SOVEREIGN NSS MACRO CURVE, FED LIQUIDITY, PIT EDGAR & ZERO-LEAK TEMPORAL RAG -->
+            <div class="dock-pane" id="dock-macro">
+              <div class="quant-layout">
+                <div class="quant-sidebar" style="width:220px;min-width:220px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                    <span style="font-size:11px;font-weight:700;color:var(--text-secondary);white-space:nowrap;">Macro · Temporal RAG</span>
+                    <span class="sha-badge" id="macroLeakBadge" style="font-size:9.5px;padding:1px 6px;color:#14b897;border-color:rgba(20,184,151,0.36);background:rgba(20,184,151,0.16);">Zero-Leak ✓</span>
+                  </div>
+                  <select id="macroShockSelect" class="text-input" style="height:26px;font-size:11px;" title="Sovereign Curve Parallel / Slope Shock Scenario">
+                    <option value="0">Baseline Sovereign Curve (0 bp)</option>
+                    <option value="50">+50 bps Hawkish FOMC Shock</option>
+                    <option value="-50">-50 bps Emergency Rate Cut</option>
+                    <option value="35">+35 bps Hot CPI Re-Accel</option>
+                    <option value="-35">-35 bps Growth Scare Flight</option>
+                  </select>
+                  <div class="paper-ticket-grid">
+                    <input type="number" step="1" min="0" id="macroPinBarInput" class="text-input mono" style="height:25px;font-size:10.8px;" placeholder="Auto 5σ Bar" title="Optional Candle Bar Index (τ ≤ T_bar Zero-Leak Pin)" />
+                    <input type="text" id="macroRagQueryInput" class="text-input" style="height:25px;font-size:10.8px;" placeholder="Why did this bar spike?" title="Causal Temporal RAG Question" />
+                  </div>
+                  <button type="button" class="tb-btn is-expressive" id="runMacroSuiteBtn" style="width:100%;height:26px;font-size:11px;">Run Macro &amp; Temporal RAG</button>
+                  <button type="button" class="tb-btn" id="macroFocusSpikeBtn" style="width:100%;height:25px;background:rgba(20,184,151,0.14);color:#5eead4;border:1px solid rgba(20,184,151,0.3);font-size:10.8px;" title="Center Chart on Pinned Spike Bar &amp; Show Exact Timestamp / z-Score">Focus Pinned Spike on Chart</button>
+                  <div id="macroNssSummaryText" class="mono" style="font-size:9.8px;color:var(--text-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">NSS β0 — · β1 — · τ1 —</div>
+                </div>
+
+                <div class="tester-layout" style="padding:7px 11px;gap:6px;overflow:hidden;">
+                  <div class="kpi-strip" style="grid-template-columns:repeat(6,minmax(0,1fr));">
+                    <div class="kpi-card"><div class="kpi-lbl">Fed Net Liquidity</div><div class="kpi-val mono" id="mkpiNetLiq" style="font-size:11.3px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">2s10s / 3m10y Slope</div><div class="kpi-val mono" id="mkpiCurveSlope" style="font-size:11.3px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">SOFR-IORB &amp; Regime</div><div class="kpi-val mono" id="mkpiSofrRegime" style="font-size:11.3px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">Pinned Spike Bar</div><div class="kpi-val mono" id="mkpiPinnedBar" style="font-size:11.3px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">Zero-Leak Mask</div><div class="kpi-val mono" id="mkpiZeroLeak" style="font-size:11.3px;color:#14b897;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">Top RAG Citation</div><div class="kpi-val mono" id="mkpiTopCitation" style="font-size:11.3px;color:#b4c5ff;">—</div></div>
+                  </div>
+
+                  <div class="macro-stage-grid">
+                    <div class="opt-canvas-card">
+                      <div class="opt-canvas-hdr mono">
+                        <span id="macroCurveCardTitle">NSS Sovereign Curve (1M–30Y)</span>
+                        <span><span style="color:#b4c5ff;">●</span> UST · <span style="color:#fbbf24;">●</span> Shock · <span style="color:#14b897;">●</span> Bund</span>
+                      </div>
+                      <canvas id="macroYieldCurveCanvas"></canvas>
+                    </div>
+
+                    <div class="data-table-wrap" style="min-height:0;">
+                      <table class="data-table">
+                        <thead>
+                          <tr><th>Source</th><th>Headline</th><th>Metric</th><th>z-Impact</th></tr>
+                        </thead>
+                        <tbody id="macroEventsTableBody">
+                          <tr><td colspan="4" style="text-align:center;color:var(--text-tertiary);padding:14px;">Click "Run Macro &amp; Temporal RAG" to load point-in-time EDGAR 8-K/10-Q &amp; on-chain events.</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div class="temporal-rag-card">
+                      <div class="temporal-rag-hdr mono">
+                        <span style="color:var(--accent-pill);font-weight:700;">Candle-Pinned Temporal RAG</span>
+                        <span id="macroRagBarBadge" style="color:#14b897;">τ ≤ T_bar ✓</span>
+                      </div>
+                      <div class="temporal-rag-synthesis" id="macroRagSynthesisText">
+                        Select or auto-detect a high-σ candle to synthesize point-in-time SEC EDGAR filings, FOMC statements &amp; institutional flow with strict zero-future-leakage masking.
+                      </div>
+                      <div class="temporal-rag-citations" id="macroRagCitationsList"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3.12 PHASE 12 (v5.0): FIX 4.4 EXECUTION GATEWAY, FIDO2/TPM ENCLAVE ATTESTATION & PROP CRO MULTI-POD RISK -->
+            <div class="dock-pane" id="dock-fix">
+              <div class="quant-layout">
+                <div class="quant-sidebar" style="width:220px;min-width:220px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                    <span style="font-size:11px;font-weight:700;color:var(--text-secondary);white-space:nowrap;">FIX 4.4 · Prop CRO</span>
+                    <span class="sha-badge" id="fixEnclaveBadge" style="font-size:9.5px;padding:1px 6px;">FIDO2 ✓</span>
+                  </div>
+                  <select id="fixEnclaveSelect" class="text-input" style="height:26px;font-size:11px;" title="Hardware Key Attestation Provider">
+                    <option value="fido2_yubikey">FIDO2 / YubiKey 5C Bio</option>
+                    <option value="tpm2_win_hello">Windows Hello TPM 2.0</option>
+                    <option value="macos_secure_enclave">macOS Secure Enclave</option>
+                  </select>
+                  <div class="paper-ticket-grid">
+                    <select id="fixSideSelect" class="text-input" style="height:25px;font-size:11px;" title="FIX Tag 54 Order Side">
+                      <option value="buy">Buy / Long</option>
+                      <option value="sell">Sell / Short</option>
+                    </select>
+                    <input type="number" step="50" min="1" id="fixQtyInput" class="text-input mono" style="height:25px;font-size:11px;" value="500" title="FIX Tag 38 OrderQty" placeholder="Qty" />
+                  </div>
+                  <div class="paper-ticket-grid">
+                    <input type="text" id="fixSenderInput" class="text-input mono" style="height:25px;font-size:10.5px;" value="CANDEL_PROP_01" title="FIX Tag 49 SenderCompID" placeholder="SenderCompID" />
+                    <input type="text" id="fixTargetInput" class="text-input mono" style="height:25px;font-size:10.5px;" value="PRIME_ECN_NY4" title="FIX Tag 56 TargetCompID" placeholder="TargetCompID" />
+                  </div>
+                  <select id="fixCrossSelect" class="text-input" style="height:25px;font-size:11px;" title="Prop-Desk Internal Multi-Pod Midpoint Crossing">
+                    <option value="true">Internal Pod Cross: ON</option>
+                    <option value="false">Direct ECN Only: OFF</option>
+                  </select>
+                  <button type="button" class="tb-btn is-expressive" id="runFixGatewayBtn" style="width:100%;height:26px;font-size:11px;">Attest &amp; Route FIX 4.4</button>
+                  <button type="button" class="tb-btn" id="copyFixWireBtn" style="width:100%;height:25px;background:rgba(180,197,255,0.13);color:var(--accent-pill);border:1px solid rgba(180,197,255,0.28);font-size:10.8px;" title="Copy Raw SOH/Pipe FIX 4.4 Session Frames to Clipboard">Copy Raw FIX 4.4 Wire</button>
+                </div>
+
+                <div class="tester-layout" style="padding:7px 11px;gap:6px;overflow:hidden;">
+                  <div class="kpi-strip" style="grid-template-columns:repeat(6,minmax(0,1fr));">
+                    <div class="kpi-card"><div class="kpi-lbl">FIX 4.4 Session</div><div class="kpi-val mono" id="fkpiSession" style="font-size:11.3px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">Enclave Signature</div><div class="kpi-val mono" id="fkpiEnclave" style="font-size:11.3px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">Firm Gross / Net</div><div class="kpi-val mono" id="fkpiExposure" style="font-size:11.3px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">Firm 99% VaR / CVaR</div><div class="kpi-val mono" id="fkpiVarCvar" style="font-size:11.3px;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">Internal Pod Cross</div><div class="kpi-val mono" id="fkpiPodCross" style="font-size:11.3px;color:#14b897;">—</div></div>
+                    <div class="kpi-card"><div class="kpi-lbl">QUIC Mesh &amp; Wire</div><div class="kpi-val mono" id="fkpiQuicWire" style="font-size:11.3px;color:#b4c5ff;">—</div></div>
+                  </div>
+
+                  <div class="fix-stage-grid">
+                    <div class="data-table-wrap" style="min-height:0;">
+                      <table class="data-table">
+                        <thead>
+                          <tr><th>Pod</th><th>Net Qty</th><th>Gross $</th><th>PnL</th><th>99% VaR</th><th>Status</th></tr>
+                        </thead>
+                        <tbody id="fixPodsTableBody">
+                          <tr><td colspan="6" style="text-align:center;color:var(--text-tertiary);padding:14px;">Click "Attest &amp; Route FIX 4.4" to evaluate multi-pod CRO netting &amp; VaR limits.</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div class="data-table-wrap" style="min-height:0;">
+                      <table class="data-table">
+                        <thead>
+                          <tr><th>Seq</th><th>MsgType</th><th>FIX 4.4 Tag=Value Frame</th><th>Tag10</th><th>µs</th></tr>
+                        </thead>
+                        <tbody id="fixBlotterTableBody">
+                          <tr><td colspan="5" style="text-align:center;color:var(--text-tertiary);padding:14px;">FIX 4.4 Logon (35=A), NewOrderSingle (35=D) &amp; ExecutionReport (35=8) wire blotter.</td></tr>
                         </tbody>
                       </table>
                     </div>
@@ -1596,7 +1736,7 @@
             <div class="vault-card" id="settingsAboutUpdaterBox">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <div>
-                  <div style="font-size:13.5px;font-weight:700;">Candel Desktop <span class="mono" style="color:var(--accent-pill);" id="aboutVersionText">v4.0.0</span></div>
+                  <div style="font-size:13.5px;font-weight:700;">Candel Desktop <span class="mono" style="color:var(--accent-pill);" id="aboutVersionText">v5.0.0</span></div>
                   <div style="font-size:11.5px;color:var(--text-secondary);">GNU AGPL-3.0-or-later · Copyright (C) 2026 MahanYTT</div>
                 </div>
                 <button class="tb-btn is-expressive" id="aboutCheckUpdatesBtn" style="height:30px;">Check for Updates</button>

@@ -1,4 +1,4 @@
-/* Candel v4.0.0 Browser WebAssembly + WebGPU + IndexedDB Runtime Bridge (https://candel.app/app/)
+/* Candel v5.0.0 Browser WebAssembly + WebGPU + IndexedDB Runtime Bridge (https://candel.app/app/)
  * Powered by crates/candel-web-wasm (candel_web_wasm.wasm) — Zero-Install Browser Terminal.
  */
 (() => {
@@ -364,7 +364,7 @@
       const hubPkgs = await callRustWasm("hub_list", {});
 
       return jsonResponse({
-        version: info.version || "4.0.0",
+        version: info.version || "5.0.0",
         os: "wasm32-webgpu",
         active_symbol: activeSym,
         chart_state: savedDrawings || { drawings: {}, hidden_layers: [] },
@@ -386,7 +386,7 @@
         sync_summary: { local_lamport_clock: 1, active_drawings: 0, tombstone_drawings: 0, active_watchlist: watchlist.length, active_alerts: alerts.length, emergency_locked: killLocked, applied_remote_updates: 0 },
         quant_hub_packages: hubPkgs,
         ai_settings: aiSettings,
-        updater: { status: "up_to_date", current_version: "4.0.0", message: "Candel v4.0.0 Browser WASM/WebGPU Terminal is always live at candel.app/app." },
+        updater: { status: "up_to_date", current_version: "5.0.0", message: "Candel v5.0.0 Browser WASM/WebGPU Terminal is always live at candel.app/app." },
       });
     }
 
@@ -534,6 +534,28 @@
       const symObj = parseSymbol(body.symbol);
       const feed = await fetchMarketBars(symObj, body.tf || "15m", 360);
       const res = await callRustWasm("alpha_run", {
+        symbol: symObj.symbol_key,
+        bars: feed.bars,
+        request: body.request || {},
+      });
+      return jsonResponse(res);
+    }
+
+    if (path === "/api/macro/analyze") {
+      const symObj = parseSymbol(body.symbol);
+      const feed = await fetchMarketBars(symObj, body.tf || "15m", 360);
+      const res = await callRustWasm("macro_analyze", {
+        symbol: symObj.symbol_key,
+        bars: feed.bars,
+        request: body.request || {},
+      });
+      return jsonResponse(res);
+    }
+
+    if (path === "/api/fix/simulate") {
+      const symObj = parseSymbol(body.symbol);
+      const feed = await fetchMarketBars(symObj, body.tf || "15m", 360);
+      const res = await callRustWasm("fix_simulate", {
         symbol: symObj.symbol_key,
         bars: feed.bars,
         request: body.request || {},
@@ -922,7 +944,7 @@
     }
 
     if (path.startsWith("/api/updater")) {
-      return jsonResponse({ status: "up_to_date", current_version: "4.0.0", message: "Running latest Candel v4.0.0 WASM/WebGPU Web Terminal. Download native desktop installers at candel.app for OS Mailcow SMTP & raw TCP connectors." });
+      return jsonResponse({ status: "up_to_date", current_version: "5.0.0", message: "Running latest Candel v5.0.0 WASM/WebGPU Web Terminal. Download native desktop installers at candel.app for OS Mailcow SMTP & raw TCP connectors." });
     }
 
     if (path === "/api/wasm/plugins") {

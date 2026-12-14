@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#000000" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Candel Mobile Companion v4.0.0 — Live PnL, Alerts &amp; Emergency Kill-Switch</title>
+  <title>Candel Mobile Companion v5.0.0 — Live PnL, Prop CRO Telemetry &amp; FIDO2 Kill-Switch</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <style>
     :root {
@@ -194,6 +194,9 @@
       font-weight: 600;
       cursor: pointer;
       white-space: nowrap;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
     }
 
     .sym-chip.active {
@@ -292,6 +295,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
       background: var(--bg-surface);
       border: 1px solid var(--border);
       border-radius: 11px;
@@ -309,6 +313,7 @@
       font-size: 11px;
       color: var(--muted);
       margin-top: 2px;
+      line-height: 1.4;
     }
 
     .pair-form {
@@ -363,10 +368,10 @@
   <main class="mobile-shell">
     <header class="island topbar">
       <div class="brand">
-        <div class="brand-mark">C3</div>
+        <div class="brand-mark">C5</div>
         <div>
           <div class="brand-title">Candel Companion</div>
-          <div class="brand-sub" id="nodeBadge">v4.0.0 • XChaCha20-Poly1305</div>
+          <div class="brand-sub" id="nodeBadge">v5.0.0 • XChaCha20-Poly1305 • FIDO2</div>
         </div>
       </div>
       <div class="status-pill" id="riskStatusPill">
@@ -377,7 +382,7 @@
 
     <section class="island">
       <div class="section-head">
-        <span class="section-title">Desk Equity &amp; Risk Telemetry</span>
+        <span class="section-title">Desk Equity &amp; Prop CRO Telemetry</span>
         <span class="brand-sub" id="syncClockLabel">Lamport L1</span>
       </div>
       <div class="kpi-grid">
@@ -402,17 +407,17 @@
 
     <section class="island kill-island">
       <div class="section-head">
-        <span class="section-title" style="color:#fda4af;">Emergency Hardware Kill-Switch</span>
+        <span class="section-title" style="color:#fda4af;">FIDO2 Hardware Kill-Switch</span>
         <span class="brand-sub" id="killStateTag" style="color:#fecdd3;">READY</span>
       </div>
       <p class="kill-desc" id="killDesc">
-        Cancels all working limit orders, market-flattens every open position across paired Candel nodes, and engages a pre-trade RiskEngine lockout.
+        Cancels all working FIX 4.4 &amp; SOR child orders, market-flattens every open position across paired Candel v5.0.0 nodes &amp; prop pods, and engages a pre-trade RiskEngine lockout.
       </p>
       <button class="kill-btn" id="killSwitchBtn" type="button">
         ⚡ FLATTEN ALL POSITIONS &amp; LOCK DESK
       </button>
       <button class="disarm-btn" id="disarmBtn" type="button">
-        Unlock Pre-Trade Risk Guardrails
+        Unlock Pre-Trade Risk Guardrails (FIDO2)
       </button>
     </section>
 
@@ -446,6 +451,41 @@
 
     <section class="island">
       <div class="section-head">
+        <span class="section-title">Gen II Institutional Stack (v5.0.0 GA)</span>
+        <span class="brand-sub">12/12 Shipped</span>
+      </div>
+      <div class="chip-row" style="margin-bottom:8px;">
+        <a class="sym-chip active" href="../app/">Web Terminal</a>
+        <a class="sym-chip" href="../app/?dock=macro">Macro &amp; RAG Dock</a>
+        <a class="sym-chip" href="../app/?dock=fix">FIX 4.4 &amp; CRO Dock</a>
+      </div>
+      <div class="list-stack">
+        <div class="item-row">
+          <div>
+            <div class="item-sym">FIX 4.4 • FIDO2 Enclave • Prop CRO Crossing</div>
+            <div class="item-sub">8=FIX.4.4 wire engine, YubiKey/TPM/Secure Enclave attestation &amp; QUIC mTLS 4-Pod 99% VaR/CVaR Internal Crossing at Mid.</div>
+          </div>
+          <div class="brand-sub bull">v5.0.0</div>
+        </div>
+        <div class="item-row">
+          <div>
+            <div class="item-sym">Sovereign NSS Curves • Zero-Lookahead RAG</div>
+            <div class="item-sub">Svensson 6-param US/ECB curves (1M–30Y), Fed Net Liquidity, Pit SEC EDGAR + On-Chain Whale flow &amp; &lt;= bar.ts_ns Vector RAG.</div>
+          </div>
+          <div class="brand-sub bull">v5.0.0</div>
+        </div>
+        <div class="item-row">
+          <div>
+            <div class="item-sym">wgpu .clake L3 • SVI+SABR • SOR/TCA • 5-Agent Alpha</div>
+            <div class="item-sub">L3 MBO Lakehouse &amp; VPIN, 3D Options Vol Greeks, Almgren-Chriss 9-Venue SOR &amp; TCA, and 5-Agent Alpha + 3-State HMM/BOCPD.</div>
+          </div>
+          <div class="brand-sub accent">CORE</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="island">
+      <div class="section-head">
         <span class="section-title">E2EE Relay &amp; Desktop Pairing</span>
         <span class="brand-sub" id="channelBadge">ch_unpaired</span>
       </div>
@@ -461,7 +501,7 @@
     </section>
 
     <footer class="meta-foot">
-      Candel v4.0.0 • AGPL-3.0 • End-to-End Encrypted CRDT Companion
+      Candel v5.0.0 GA • AGPL-3.0 • E2EE CRDT, Temporal RAG &amp; FIX 4.4 Companion
     </footer>
   </main>
 
@@ -599,7 +639,7 @@
           txt.textContent = "ARMED • LIVE";
           tag.textContent = "READY";
           disarm.style.display = "none";
-          desc.textContent = "Cancels all working limit orders, market-flattens every open position across paired Candel nodes, and engages a pre-trade RiskEngine lockout.";
+          desc.textContent = "Cancels all working FIX 4.4 & SOR child orders, market-flattens every open position across paired Candel v5.0.0 nodes & prop pods, and engages a pre-trade RiskEngine lockout.";
         }
       }
 
@@ -677,7 +717,7 @@
           if (st.channel_id) {
             document.getElementById("channelBadge").textContent = st.channel_id;
           }
-          document.getElementById("nodeBadge").textContent = `${st.service || "candel"} v${st.version || "4.0.0"}`;
+          document.getElementById("nodeBadge").textContent = `${st.service || "candel"} v${st.version || "5.0.0"}`;
           setLockUi(st.emergency_kill_locked, st.kill_lock_reason);
           renderPositionsAndAlerts(posList, alertList);
         } catch (_) {}
@@ -685,7 +725,7 @@
 
       document.getElementById("killSwitchBtn").addEventListener("click", async () => {
         const base = (nodeUrlInput.value || "").trim().replace(/\/+$/, "");
-        setLockUi(true, "Kill-Switch dispatched from Mobile Companion — all open risk flattened & locked.");
+        setLockUi(true, "Kill-Switch dispatched from Mobile Companion v5.0.0 — all open risk flattened & locked.");
         if (!base) {
           document.getElementById("kpiUpnl").textContent = "+$0.00";
           renderPositionsAndAlerts([], []);
@@ -697,7 +737,7 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               lock_trading: true,
-              reason: "Mobile Companion 1-Tap Emergency Kill-Switch"
+              reason: "Mobile Companion v5.0.0 1-Tap Emergency Kill-Switch"
             })
           });
           if (res.ok) {

@@ -22,11 +22,13 @@ use candel_core::{
     CommandEnvelope, DrawingObject, DrawingStyle, DrawingTool, Price, Quantity, Symbol, Timeframe,
 };
 use candel_exec::{simulate_execution_plan, ExecAlgoRequest};
+use candel_fix::{run_fix_prop_gateway_suite, FixGatewayRequest};
 use candel_intel::{compute_intel_overlay, OptionsGexOverlay};
 use candel_lake::{
     build_information_bars, compute_vpin_series, run_tiled_3d_sweep,
     synthesize_mbo_session_from_candles, CubeSweepRequest, InfoBarKind, VpinReport,
 };
+use candel_macro::{run_macro_intelligence_suite, MacroSuiteRequest};
 use candel_options::{calibrate_vol_surface, evaluate_multileg_strategy, MultiLegRequest};
 use candel_orderflow::{
     auto_ladder_tick_size, compute_footprints, compute_liquidity_heatmap, compute_tpo_profiles,
@@ -1174,6 +1176,48 @@ fn dispatch_method(method: &str, params: serde_json::Value) -> Result<serde_json
             serde_json::to_value(rep).map_err(|e| e.to_string())
         }
 
+        "macro_analyze" => {
+            let sym_key = params
+                .get("symbol")
+                .and_then(|v| v.as_str())
+                .unwrap_or("NASDAQ:NVDA");
+            let bars: Vec<BarWireDto> = serde_json::from_value(
+                params.get("bars").cloned().unwrap_or(serde_json::json!([])),
+            )
+            .unwrap_or_default();
+            let candles: Vec<Candle> = bars.iter().map(BarWireDto::to_candle).collect();
+            let req: MacroSuiteRequest = serde_json::from_value(
+                params
+                    .get("request")
+                    .cloned()
+                    .unwrap_or(serde_json::json!({})),
+            )
+            .unwrap_or_default();
+            let rep = run_macro_intelligence_suite(sym_key, &candles, &req)?;
+            serde_json::to_value(rep).map_err(|e| e.to_string())
+        }
+
+        "fix_simulate" => {
+            let sym_key = params
+                .get("symbol")
+                .and_then(|v| v.as_str())
+                .unwrap_or("NASDAQ:NVDA");
+            let bars: Vec<BarWireDto> = serde_json::from_value(
+                params.get("bars").cloned().unwrap_or(serde_json::json!([])),
+            )
+            .unwrap_or_default();
+            let candles: Vec<Candle> = bars.iter().map(BarWireDto::to_candle).collect();
+            let req: FixGatewayRequest = serde_json::from_value(
+                params
+                    .get("request")
+                    .cloned()
+                    .unwrap_or(serde_json::json!({})),
+            )
+            .unwrap_or_default();
+            let rep = run_fix_prop_gateway_suite(sym_key, &candles, &req)?;
+            serde_json::to_value(rep).map_err(|e| e.to_string())
+        }
+
         other => Err(format!("unknown candel-web-wasm method: {other}")),
     }
 }
@@ -1511,5 +1555,30 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("@compute"));
+
+        let macro_req = serde_json::json!({
+            "method": "macro_analyze",
+            "params": { "symbol": "NASDAQ:NVDA", "bars": bars, "request": {} }
+        });
+        let macro_resp: serde_json::Value =
+            serde_json::from_str(&invoke_json_str(&macro_req.to_string())).expect("macro json");
+        assert_eq!(macro_resp["ok"], true);
+        assert_eq!(
+            macro_resp["result"]["yield_curve"]
+                .as_array()
+                .unwrap()
+                .len(),
+            9
+        );
+
+        let fix_req = serde_json::json!({
+            "method": "fix_simulate",
+            "params": { "symbol": "NASDAQ:NVDA", "bars": bars, "request": {} }
+        });
+        let fix_resp: serde_json::Value =
+            serde_json::from_str(&invoke_json_str(&fix_req.to_string())).expect("fix json");
+        assert_eq!(fix_resp["ok"], true);
+        assert_eq!(fix_resp["result"]["fix_version"], "FIX.4.4");
+        assert_eq!(fix_resp["result"]["enclave"]["verified"], true);
     }
 }

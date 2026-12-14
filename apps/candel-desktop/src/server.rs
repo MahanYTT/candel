@@ -48,12 +48,14 @@ use candel_feed::{
     builtin_watchlist, classify_symbol, parse_user_symbol, AssetClass, BinanceFeed, FeedEvent,
     MarketRouter,
 };
+use candel_fix::{run_fix_prop_gateway_suite, FixGatewayReport, FixGatewayRequest};
 use candel_intel::{compute_intel_overlay, OptionsGexOverlay};
 use candel_lake::{
     build_information_bars, compute_vpin_series, run_tiled_3d_sweep,
     synthesize_mbo_session_from_candles, ColumnarLakeBlock, CubeSweepReport, CubeSweepRequest,
     InfoBarKind, VpinReport,
 };
+use candel_macro::{run_macro_intelligence_suite, MacroSuiteReport, MacroSuiteRequest};
 use candel_options::{calibrate_vol_surface, evaluate_multileg_strategy, MultiLegRequest};
 use candel_orderflow::{
     compute_footprints, compute_liquidity_heatmap, compute_tpo_profiles, fetch_or_synthesize_l2,
@@ -570,6 +572,8 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         .route("/api/options/analyze", post(api_options_analyze))
         .route("/api/exec/simulate", post(api_exec_simulate))
         .route("/api/alpha/run", post(api_alpha_run))
+        .route("/api/macro/analyze", post(api_macro_analyze))
+        .route("/api/fix/simulate", post(api_fix_simulate))
         .route("/api/wasm/plugins", get(api_wasm_list_plugins))
         .route("/api/wasm/install", post(api_wasm_install_plugin))
         .route("/api/auth/status", get(api_auth_status))
@@ -5409,6 +5413,70 @@ async fn api_alpha_run(
     let alpha_req = req.request;
     let rep = tokio::task::spawn_blocking(move || {
         run_alpha_research_suite(&sym_key, &candles, &alpha_req)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    Ok(Json(rep))
+}
+
+// ============================================================================
+// PHASES 11 & 12 (v5.0.0): MACRO NSS CURVES, TEMPORAL RAG & FIX 4.4 / PROP CRO
+// ============================================================================
+
+#[derive(Deserialize)]
+struct DesktopMacroAnalyzeReq {
+    symbol: String,
+    tf: String,
+    #[serde(default)]
+    request: MacroSuiteRequest,
+}
+
+async fn api_macro_analyze(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopMacroAnalyzeReq>,
+) -> Result<Json<MacroSuiteReport>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let sym_key = format!("{}:{}", sym.exchange, sym.ticker);
+    let (candles, _, _) = load_series(&state, &sym, tf, 360, false).await;
+
+    let macro_req = req.request;
+    let rep = tokio::task::spawn_blocking(move || {
+        run_macro_intelligence_suite(&sym_key, &candles, &macro_req)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    Ok(Json(rep))
+}
+
+#[derive(Deserialize)]
+struct DesktopFixSimReq {
+    symbol: String,
+    tf: String,
+    #[serde(default)]
+    request: FixGatewayRequest,
+}
+
+async fn api_fix_simulate(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopFixSimReq>,
+) -> Result<Json<FixGatewayReport>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let sym_key = format!("{}:{}", sym.exchange, sym.ticker);
+    let (candles, _, _) = load_series(&state, &sym, tf, 360, false).await;
+
+    let fix_req = req.request;
+    let rep = tokio::task::spawn_blocking(move || {
+        run_fix_prop_gateway_suite(&sym_key, &candles, &fix_req)
     })
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?

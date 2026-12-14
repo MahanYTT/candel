@@ -1,4 +1,5 @@
-name: Deploy candel.app, WebAssembly Terminal (/app) & Mobile Companion (/mobile)
+# Candel v5.0.0 GA — GitHub Pages Deployment Workflow (candel.app, /app WASM & /mobile PWA)
+name: Deploy candel.app (v5.0.0), WebAssembly Terminal (/app) & Mobile Companion (/mobile)
 
 on:
   push:
@@ -35,10 +36,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Compile Candel v4.0 Rust WebAssembly Engine (wasm32-unknown-unknown)
+      - name: Compile Candel v5.0.0 Rust WebAssembly Engine (wasm32-unknown-unknown)
         run: cargo build --profile rpi5 --target wasm32-unknown-unknown -p candel-web-wasm
 
-      - name: Assemble candel.app + candel.app/app WebAssembly Terminal
+      - name: Assemble candel.app (v5.0.0) + candel.app/app WebAssembly Terminal
         run: |
           mkdir -p _site/app/fonts
           cp -r apps/candel-site/* _site/
@@ -51,6 +52,7 @@ jobs:
           sed -e 's|href="/styles.css"|href="./styles.css"|g' \
               -e 's|<script src="/app.js"></script>|<script src="./wasm-bridge.js"></script>\n  <script src="./app.js"></script>|g' \
               apps/candel-desktop/ui/index.html > _site/app/index.html
+          sha256sum _site/app/candel_web_wasm.wasm
           ls -lh _site/app/ _site/mobile/
 
       - uses: actions/configure-pages@v5

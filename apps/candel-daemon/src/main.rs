@@ -25,10 +25,12 @@ use candel_backtest::{BacktestConfig, BacktestEngine, BacktestReport};
 use candel_core::{Candle, ChartState, CommandBus, Symbol, Timeframe};
 use candel_exec::{simulate_execution_plan, ExecAlgoRequest, ExecSimulationReport};
 use candel_feed::{BinanceFeed, FeedEvent, MarketRouter};
+use candel_fix::{run_fix_prop_gateway_suite, FixGatewayReport, FixGatewayRequest};
 use candel_lake::{
     compute_vpin_series, run_tiled_3d_sweep, synthesize_mbo_session_from_candles, CubeSweepReport,
     CubeSweepRequest,
 };
+use candel_macro::{run_macro_intelligence_suite, MacroSuiteReport, MacroSuiteRequest};
 use candel_options::{calibrate_vol_surface, evaluate_multileg_strategy, MultiLegRequest};
 use candel_script::{SandboxLimits, ScriptEngine, ScriptOutput};
 use candel_store::LocalCandleStore;
@@ -258,6 +260,8 @@ async fn main() {
         .route("/api/v1/options/analyze", post(daemon_options_analyze))
         .route("/api/v1/exec/simulate", post(daemon_exec_simulate))
         .route("/api/v1/alpha/run", post(daemon_alpha_run))
+        .route("/api/v1/macro/analyze", post(daemon_macro_analyze))
+        .route("/api/v1/fix/simulate", post(daemon_fix_simulate))
         .route("/api/v1/sync/push", post(daemon_sync_push))
         .route("/api/v1/sync/pull", post(daemon_sync_pull))
         .route(
@@ -1180,6 +1184,38 @@ async fn daemon_alpha_run(
     Json(req): Json<DaemonAlphaRunReq>,
 ) -> Result<Json<AlphaSuiteReport>, (StatusCode, String)> {
     let rep = run_alpha_research_suite(&req.symbol, &req.candles, &req.request)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(rep))
+}
+
+#[derive(Deserialize)]
+struct DaemonMacroAnalyzeReq {
+    symbol: String,
+    candles: Vec<Candle>,
+    #[serde(default)]
+    request: MacroSuiteRequest,
+}
+
+async fn daemon_macro_analyze(
+    Json(req): Json<DaemonMacroAnalyzeReq>,
+) -> Result<Json<MacroSuiteReport>, (StatusCode, String)> {
+    let rep = run_macro_intelligence_suite(&req.symbol, &req.candles, &req.request)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(rep))
+}
+
+#[derive(Deserialize)]
+struct DaemonFixSimReq {
+    symbol: String,
+    candles: Vec<Candle>,
+    #[serde(default)]
+    request: FixGatewayRequest,
+}
+
+async fn daemon_fix_simulate(
+    Json(req): Json<DaemonFixSimReq>,
+) -> Result<Json<FixGatewayReport>, (StatusCode, String)> {
+    let rep = run_fix_prop_gateway_suite(&req.symbol, &req.candles, &req.request)
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     Ok(Json(rep))
 }

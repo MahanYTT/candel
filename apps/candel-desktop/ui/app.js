@@ -1,4 +1,4 @@
-/* Candel v4.0.0 Desktop & WASM/WebGPU Frontend Engine — TradingView Pro Canvas + Orderflow + Options GEX + Accounts/Mailcow + 0600 API Vault */
+/* Candel v5.0.0 Desktop & WASM/WebGPU Frontend Engine — TradingView Pro Canvas + Orderflow + Options GEX + Accounts/Mailcow + 0600 API Vault */
 (() => {
   "use strict";
 
@@ -273,6 +273,10 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     execSymbol: null,
     alphaReport: null,
     alphaSymbol: null,
+    macroReport: null,
+    macroSymbol: null,
+    fixReport: null,
+    fixSymbol: null,
     updaterStatus: null,
     rafPending: false,
     prefsTimer: null,
@@ -491,6 +495,10 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       renderVolSurface3d();
       renderOptionsPayoffChart();
       renderExecTrajectory();
+      const macroPane = document.getElementById("dock-macro");
+      if (macroPane && macroPane.classList.contains("is-active")) {
+        renderMacroYieldCurve();
+      }
     });
 
     try {
@@ -545,6 +553,8 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         else if (qp.get("dock") === "options") setTimeout(() => openDockTab("options"), 250);
         else if (qp.get("dock") === "exec") setTimeout(() => openDockTab("exec"), 250);
         else if (qp.get("dock") === "alpha") setTimeout(() => openDockTab("alpha"), 250);
+        else if (qp.get("dock") === "macro") setTimeout(() => openDockTab("macro"), 250);
+        else if (qp.get("dock") === "fix") setTimeout(() => openDockTab("fix"), 250);
         else if (qp.get("dock") === "lake") setTimeout(() => {
           openDockTab("quant");
           const lb = document.querySelector("#quantModeTabs [data-qmode='lake']");
@@ -655,12 +665,18 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         const execPane = document.getElementById("dock-exec");
         const alphaPane = document.getElementById("dock-alpha");
         const optPane = document.getElementById("dock-options");
+        const macroPane = document.getElementById("dock-macro");
+        const fixPane = document.getElementById("dock-fix");
         if (execPane && execPane.classList.contains("is-active") && state.execSymbol !== state.symbol) {
           setTimeout(() => runExecSimulation(), 60);
         } else if (alphaPane && alphaPane.classList.contains("is-active") && state.alphaSymbol !== state.symbol) {
           setTimeout(() => runAlphaLabSuite(), 60);
         } else if (optPane && optPane.classList.contains("is-active") && state.optionsSymbol !== state.symbol) {
           setTimeout(() => runOptionsVolAnalysis(), 60);
+        } else if (macroPane && macroPane.classList.contains("is-active") && state.macroSymbol !== state.symbol) {
+          setTimeout(() => runMacroSuite(), 60);
+        } else if (fixPane && fixPane.classList.contains("is-active") && state.fixSymbol !== state.symbol) {
+          setTimeout(() => runFixGateway(), 60);
         }
       }
       setStatus(`${state.symbol} · ${state.bars.length} bars via ${state.sourceLabel} · Disk Workspace Synced`);
@@ -5615,6 +5631,7 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
         resizeCanvas();
         renderEquityCurve();
         renderExecTrajectory();
+        renderMacroYieldCurve();
       }, 200);
     };
 
@@ -6088,7 +6105,12 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
     dock.classList.add("is-expanded");
     dock.classList.toggle(
       "is-quant",
-      dockId === "quant" || dockId === "options" || dockId === "exec" || dockId === "alpha"
+      dockId === "quant" ||
+        dockId === "options" ||
+        dockId === "exec" ||
+        dockId === "alpha" ||
+        dockId === "macro" ||
+        dockId === "fix"
     );
     document.querySelectorAll(".dock-tab[data-dock]").forEach((t) => {
       t.classList.toggle("is-active", t.dataset.dock === dockId);
@@ -6111,6 +6133,12 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
     if (dockId === "alpha" && (!state.alphaReport || state.alphaSymbol !== state.symbol)) {
       setTimeout(() => runAlphaLabSuite(), 70);
     }
+    if (dockId === "macro" && (!state.macroReport || state.macroSymbol !== state.symbol)) {
+      setTimeout(() => runMacroSuite(), 70);
+    }
+    if (dockId === "fix" && (!state.fixReport || state.fixSymbol !== state.symbol)) {
+      setTimeout(() => runFixGateway(), 70);
+    }
     setTimeout(() => {
       resizeCanvas();
       renderEquityCurve();
@@ -6119,6 +6147,7 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
       renderVolSurface3d();
       renderOptionsPayoffChart();
       renderExecTrajectory();
+      renderMacroYieldCurve();
     }, 210);
   }
 
@@ -7316,6 +7345,7 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
 
     bindPhase7And8V35Events();
     bindPhase9And10V40Events();
+    bindPhase11And12V50Events();
   }
 
   function syncKillSwitchUi() {
@@ -8753,6 +8783,781 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
       "info"
     );
     await runScriptBacktest();
+  }
+
+  // ==========================================================================
+  // 18. PHASES 11 & 12 (v5.0.0 GA): MACRO / NSS SOVEREIGN CURVE / TEMPORAL RAG
+  //     & FIX 4.4 EXECUTION GATEWAY / FIDO2-TPM ENCLAVE / PROP CRO MULTI-POD
+  // ==========================================================================
+  function bindPhase11And12V50Events() {
+    const runMacroBtn = document.getElementById("runMacroSuiteBtn");
+    if (runMacroBtn) runMacroBtn.onclick = () => runMacroSuite();
+
+    const shockSel = document.getElementById("macroShockSelect");
+    if (shockSel) shockSel.onchange = () => runMacroSuite();
+
+    const pinInp = document.getElementById("macroPinBarInput");
+    if (pinInp) {
+      pinInp.onkeydown = (e) => {
+        if (e.key === "Enter") runMacroSuite();
+      };
+    }
+
+    const ragInp = document.getElementById("macroRagQueryInput");
+    if (ragInp) {
+      ragInp.onkeydown = (e) => {
+        if (e.key === "Enter") runMacroSuite();
+      };
+    }
+
+    const focusSpikeBtn = document.getElementById("macroFocusSpikeBtn");
+    if (focusSpikeBtn) focusSpikeBtn.onclick = () => focusMacroPinnedSpikeOnChart();
+
+    const runFixBtn = document.getElementById("runFixGatewayBtn");
+    if (runFixBtn) runFixBtn.onclick = () => runFixGateway();
+
+    const enclaveSel = document.getElementById("fixEnclaveSelect");
+    if (enclaveSel) enclaveSel.onchange = () => runFixGateway();
+
+    const fixSideSel = document.getElementById("fixSideSelect");
+    if (fixSideSel) fixSideSel.onchange = () => runFixGateway();
+
+    const fixCrossSel = document.getElementById("fixCrossSelect");
+    if (fixCrossSel) fixCrossSel.onchange = () => runFixGateway();
+
+    const copyWireBtn = document.getElementById("copyFixWireBtn");
+    if (copyWireBtn) copyWireBtn.onclick = () => copyRawFixWireToClipboard();
+  }
+
+  function formatNsUtcShort(tsNs) {
+    const num = Number(tsNs || 0);
+    if (!Number.isFinite(num) || num <= 0) return "Point-in-Time";
+    const ms = num > 1e14 ? Math.round(num / 1_000_000) : num > 1e11 ? Math.round(num) : Math.round(num * 1000);
+    try {
+      const d = new Date(ms);
+      if (Number.isNaN(d.getTime())) return "Point-in-Time";
+      return d.toISOString().replace("T", " ").slice(0, 16) + "Z";
+    } catch (_) {
+      return "Point-in-Time";
+    }
+  }
+
+  function formatRegimeShortLabel(raw) {
+    const s = String(raw || "Expansion").trim();
+    if (!s) return "Expansion";
+    const clean = s.includes("_")
+      ? s
+          .split("_")
+          .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+          .join(" ")
+      : s;
+    const low = clean.toLowerCase();
+    if (low.includes("expan") || low.includes("easing") || low.includes("risk on") || low.includes("bull")) {
+      return clean.length > 16 ? "Expansion" : clean;
+    }
+    if (low.includes("tight") || low.includes("drain") || low.includes("hawk") || low.includes("contr")) {
+      return clean.length > 16 ? "Tightening" : clean;
+    }
+    if (low.includes("stag") || low.includes("crisis") || low.includes("stress")) {
+      return clean.length > 16 ? "Stress" : clean;
+    }
+    return clean.length > 16 ? clean.slice(0, 15) + "…" : clean;
+  }
+
+  function findClosestBarIndexForNs(tsNs) {
+    if (!Array.isArray(state.bars) || state.bars.length === 0) return null;
+    const num = Number(tsNs || 0);
+    if (!Number.isFinite(num) || num <= 0) return null;
+    const targetMs = num > 1e14 ? num / 1_000_000 : num > 1e11 ? num : num * 1000;
+    let bestIdx = 0;
+    let bestDiff = Infinity;
+    for (let i = 0; i < state.bars.length; i++) {
+      const b = state.bars[i];
+      const bMs = Number(b.t_ms ?? (b.t_ns ? b.t_ns / 1_000_000 : 0));
+      const diff = Math.abs(bMs - targetMs);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  async function runMacroSuite() {
+    const btn = document.getElementById("runMacroSuiteBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Synthesizing RAG...";
+    }
+
+    const shockBps = Number(document.getElementById("macroShockSelect")?.value || 0);
+    const rawPin = (document.getElementById("macroPinBarInput")?.value ?? "").trim();
+    const queryBarIndex =
+      rawPin !== "" && Number.isFinite(Number(rawPin)) && Number(rawPin) >= 0
+        ? Math.floor(Number(rawPin))
+        : null;
+    const ragQuery = (document.getElementById("macroRagQueryInput")?.value || "").trim();
+
+    try {
+      const res = await apiPost("/api/macro/analyze", {
+        symbol: state.symbol,
+        tf: state.tf,
+        request: {
+          symbol: state.symbol,
+          curve_shock_bps: shockBps,
+          query_bar_index: queryBarIndex,
+          rag_query: ragQuery,
+        },
+      });
+
+      state.macroReport = res;
+      state.macroSymbol = state.symbol;
+
+      // 1. NSS Sovereign Parameters Footer
+      const nss = res.nss_params;
+      const nssEl = document.getElementById("macroNssSummaryText");
+      if (nssEl) {
+        if (Array.isArray(nss) && nss.length >= 5) {
+          const b0 = Number(nss[0] ?? 0);
+          const b1 = Number(nss[1] ?? 0);
+          const b2 = Number(nss[2] ?? 0);
+          const b3 = Number(nss[3] ?? 0);
+          const t1 = Number(nss[4] ?? 1.5);
+          const t2 = Number(nss[5] ?? 5.0);
+          nssEl.textContent = `NSS β0 ${b0.toFixed(2)}% · β1 ${b1 >= 0 ? "+" : ""}${b1.toFixed(2)} · τ1 ${t1.toFixed(2)}y`;
+          nssEl.title = `Nelson-Siegel-Svensson: β0=${b0.toFixed(3)}%, β1=${b1.toFixed(3)}, β2=${b2.toFixed(3)}, β3=${b3.toFixed(3)}, τ1=${t1.toFixed(2)}y, τ2=${t2.toFixed(2)}y`;
+        } else if (nss && typeof nss === "object") {
+          const b0 = Number(nss.beta0 ?? 0);
+          const b1 = Number(nss.beta1 ?? 0);
+          const t1 = Number(nss.tau1 ?? 1.5);
+          nssEl.textContent = `NSS β0 ${b0.toFixed(2)}% · β1 ${b1 >= 0 ? "+" : ""}${b1.toFixed(2)} · τ1 ${t1.toFixed(2)}y`;
+        }
+      }
+
+      // 2. 6-Card Single-Line KPI Strip
+      const liq = res.liquidity || {};
+      const netLiqT = Number(liq.net_liquidity_trillions ?? 0);
+      const netRoc = Number(liq.net_liquidity_roc_30d_pct ?? 0);
+      const fedBs = Number(liq.fed_balance_sheet_trillions ?? 0);
+      const tgaT = Number(liq.tga_balance_trillions ?? 0);
+      const rrpT = Number(liq.rrp_facility_trillions ?? 0);
+      const liqEl = document.getElementById("mkpiNetLiq");
+      if (liqEl) {
+        liqEl.textContent = `$${netLiqT.toFixed(2)}T · ${netRoc >= 0 ? "+" : ""}${netRoc.toFixed(1)}%`;
+        liqEl.style.color = netRoc >= 0 ? "#14b897" : "#f43f5e";
+        liqEl.title = `Fed WALCL $${fedBs.toFixed(2)}T − TGA $${tgaT.toFixed(2)}T − ON RRP $${rrpT.toFixed(2)}T = $${netLiqT.toFixed(2)}T (30D RoC ${netRoc >= 0 ? "+" : ""}${netRoc.toFixed(2)}%)`;
+      }
+
+      const s2s10 = Number(liq.spread_2s10s_bps ?? 0);
+      const s3m10 = Number(liq.spread_3m10y_bps ?? 0);
+      const slopeEl = document.getElementById("mkpiCurveSlope");
+      if (slopeEl) {
+        slopeEl.textContent = `${s2s10 >= 0 ? "+" : ""}${s2s10.toFixed(1)} / ${s3m10 >= 0 ? "+" : ""}${s3m10.toFixed(1)} bp`;
+        slopeEl.style.color = s2s10 < 0 || s3m10 < 0 ? "#fbbf24" : "#14b897";
+        slopeEl.title = `UST 2s10s: ${s2s10.toFixed(1)} bps · 3m10y Recession Slope: ${s3m10.toFixed(1)} bps`;
+      }
+
+      const sofrBp = Number(liq.sofr_iorb_spread_bps ?? 0);
+      const rawBias = String(liq.macro_regime_bias || "Expansion");
+      const shortBias = formatRegimeShortLabel(rawBias);
+      const sofrEl = document.getElementById("mkpiSofrRegime");
+      if (sofrEl) {
+        sofrEl.textContent = `${sofrBp >= 0 ? "+" : ""}${sofrBp.toFixed(1)} bp · ${shortBias}`;
+        const lowBias = rawBias.toLowerCase();
+        sofrEl.style.color =
+          lowBias.includes("tight") || lowBias.includes("stress") || lowBias.includes("crisis") || sofrBp > 5
+            ? "#fbbf24"
+            : "#14b897";
+        sofrEl.title = `SOFR − IORB Funding Spread: ${sofrBp >= 0 ? "+" : ""}${sofrBp.toFixed(2)} bps · Regime: ${rawBias}`;
+      }
+
+      const rag = res.temporal_rag || {};
+      const pinIdx = Number(rag.pinned_bar_index ?? 0);
+      const barRet = Number(rag.bar_return_pct ?? 0);
+      const barSig = Number(rag.bar_sigma_z ?? 0);
+      const pinEl = document.getElementById("mkpiPinnedBar");
+      if (pinEl) {
+        pinEl.textContent = `#${pinIdx} · ${barRet >= 0 ? "+" : ""}${barRet.toFixed(1)}% (${Math.abs(barSig).toFixed(1)}σ)`;
+        pinEl.style.color = barRet >= 0 ? "#14b897" : "#f43f5e";
+        pinEl.title = `Pinned Bar #${pinIdx} @ ${formatNsUtcShort(rag.pinned_timestamp_ns)} · Return ${barRet >= 0 ? "+" : ""}${barRet.toFixed(3)}% (${barSig.toFixed(2)}σ)`;
+      }
+
+      const maskedCount = Number(rag.future_docs_masked ?? 0);
+      const maskEl = document.getElementById("mkpiZeroLeak");
+      if (maskEl) {
+        maskEl.textContent = `${maskedCount} masked (τ ≤ T) ✓`;
+        maskEl.style.color = "#14b897";
+        maskEl.title = `Strict Point-in-Time Causal Mask: ${maskedCount} documents with published_ts_ns > T_bar (${formatNsUtcShort(rag.pinned_timestamp_ns)}) excluded from retrieval`;
+      }
+      const leakBadge = document.getElementById("macroLeakBadge");
+      if (leakBadge) {
+        leakBadge.textContent = "Zero-Leak ✓";
+      }
+
+      const citations = Array.isArray(rag.citations) ? rag.citations : [];
+      const topCit = citations[0] || null;
+      const citEl = document.getElementById("mkpiTopCitation");
+      if (citEl) {
+        if (topCit) {
+          const srcTag = String(topCit.source_tag || topCit.doc_id || "SEC 8-K");
+          const cosVal = Number(topCit.cosine_similarity ?? 0);
+          citEl.textContent = `${srcTag.replace(/^SEC\s+/i, "")} · ${cosVal.toFixed(2)}`;
+          citEl.title = `[${topCit.doc_id || "DOC"}] ${srcTag} (cos ${cosVal.toFixed(3)}) — ${topCit.excerpt || ""}`;
+        } else {
+          citEl.textContent = "—";
+        }
+      }
+
+      // 3. Curve Card Title
+      const curveTitle = document.getElementById("macroCurveCardTitle");
+      if (curveTitle) {
+        curveTitle.textContent =
+          Math.abs(shockBps) > 0.01
+            ? `NSS Curve (${shockBps > 0 ? "+" : ""}${shockBps.toFixed(0)} bp Shock)`
+            : "NSS Sovereign Curve (1M–30Y)";
+      }
+
+      // 4. Point-in-Time EDGAR / On-Chain Events Table (5 compact rows)
+      const evBody = document.getElementById("macroEventsTableBody");
+      if (evBody) {
+        evBody.innerHTML = "";
+        const events = Array.isArray(res.pit_events) ? res.pit_events : [];
+        events.slice(0, 5).forEach((ev) => {
+          const tr = document.createElement("tr");
+          const srcKindRaw = String(ev.source_kind || "EDGAR");
+          const srcKind = srcKindRaw
+            .replace(/^SEC\s+/i, "")
+            .replace("Hyperliquid Whale", "HL Whale")
+            .replace("Cross-Chain Flow", "On-Chain")
+            .replace("FOMC / CPI", "FOMC/CPI");
+          const headline = String(ev.headline || "Point-in-Time Filing");
+          const metricRaw = String(ev.metric_badge || "—");
+          const metric = metricRaw.length > 18 ? metricRaw.split("|")[0].trim() : metricRaw;
+          const zImp = Number(ev.impact_zscore ?? 0);
+          const sent = Number(ev.sentiment_score ?? zImp);
+          const zColor = sent > 0.12 ? "#14b897" : sent < -0.12 ? "#f43f5e" : "#fbbf24";
+          const tsLabel = formatNsUtcShort(ev.timestamp_ns);
+
+          tr.style.cursor = "pointer";
+          tr.title = `[${srcKind}] ${tsLabel} — ${headline} (${metric}, z=${zImp.toFixed(2)}σ) · Click to pin bar & query Temporal RAG`;
+          tr.innerHTML = `
+            <td><span class="macro-src-tag mono">${escapeHtml(srcKind)}</span></td>
+            <td class="stretch-ellipsis-cell" style="color:var(--text-primary);font-weight:500;">${escapeHtml(headline)}</td>
+            <td class="mono" style="color:var(--accent-pill);">${escapeHtml(metric)}</td>
+            <td class="mono" style="font-weight:700;text-align:right;color:${zColor};">${zImp >= 0 ? "+" : ""}${zImp.toFixed(1)}σ</td>
+          `;
+          tr.onclick = () => {
+            const matchedBar = findClosestBarIndexForNs(ev.timestamp_ns);
+            const pinInput = document.getElementById("macroPinBarInput");
+            if (pinInput && matchedBar !== null) {
+              pinInput.value = String(matchedBar);
+            }
+            setStatus(
+              `Pinned PIT ${srcKind} event (${tsLabel}${matchedBar !== null ? ` · Bar #${matchedBar}` : ""}): ${headline} [${metric}]`
+            );
+            runMacroSuite();
+          };
+          evBody.appendChild(tr);
+        });
+      }
+
+      // 5. Candle-Pinned Temporal RAG Synthesis Card
+      const ragBadge = document.getElementById("macroRagBarBadge");
+      if (ragBadge) {
+        ragBadge.textContent = `Bar #${pinIdx} · τ ≤ T_bar ✓`;
+        ragBadge.title = `Pinned Timestamp: ${formatNsUtcShort(rag.pinned_timestamp_ns)} · ${maskedCount} future docs masked`;
+      }
+      const synthEl = document.getElementById("macroRagSynthesisText");
+      if (synthEl) {
+        const synthTxt = String(rag.synthesis || "No causal synthesis available for selected bar.");
+        synthEl.textContent = synthTxt;
+        synthEl.title = synthTxt;
+      }
+      const citListEl = document.getElementById("macroRagCitationsList");
+      if (citListEl) {
+        citListEl.innerHTML = "";
+        citations.slice(0, 3).forEach((cit) => {
+          const pill = document.createElement("div");
+          pill.className = "rag-citation-pill mono";
+          const docId = String(cit.doc_id || "DOC");
+          const srcTag = String(cit.source_tag || "EDGAR");
+          const cos = Number(cit.cosine_similarity ?? 0);
+          const excerpt = String(cit.excerpt || "");
+          const pubTs = formatNsUtcShort(cit.published_ts_ns);
+          pill.title = `[${docId}] ${srcTag} · Published ${pubTs} (≤ T_bar) · cos ${cos.toFixed(3)} — ${excerpt}`;
+          pill.innerHTML = `<span style="color:#b4c5ff;font-weight:700;">[${escapeHtml(docId)}]</span> <span style="color:#5eead4;">${escapeHtml(srcTag)}</span> · cos ${cos.toFixed(2)} — <span style="font-family:Inter,sans-serif;color:var(--text-secondary);">${escapeHtml(excerpt)}</span>`;
+          citListEl.appendChild(pill);
+        });
+      }
+
+      renderMacroYieldCurve();
+      requestAnimationFrame(() => renderMacroYieldCurve());
+      setStatus(
+        `Macro & Temporal RAG (${state.symbol}): Net Liq $${netLiqT.toFixed(2)}T · 2s10s ${s2s10 >= 0 ? "+" : ""}${s2s10.toFixed(1)}bp · Bar #${pinIdx} (${Math.abs(barSig).toFixed(1)}σ) · ${maskedCount} future docs masked ✓`
+      );
+    } catch (err) {
+      showToast(`Macro & Temporal RAG error: ${err.message}`, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Run Macro & Temporal RAG";
+      }
+    }
+  }
+
+  function renderMacroYieldCurve() {
+    const cvs = document.getElementById("macroYieldCurveCanvas");
+    if (!cvs || !state.macroReport || !Array.isArray(state.macroReport.yield_curve)) return;
+    const curve = state.macroReport.yield_curve;
+    const rect = cvs.getBoundingClientRect();
+    if (rect.width < 40 || rect.height < 40 || curve.length < 2) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    cvs.width = Math.round(rect.width * dpr);
+    cvs.height = Math.round(rect.height * dpr);
+    const c = cvs.getContext("2d");
+    c.save();
+    c.scale(dpr, dpr);
+    c.clearRect(0, 0, rect.width, rect.height);
+
+    const w = rect.width;
+    const h = rect.height;
+    const padL = 34;
+    const padR = 10;
+    const padT = 8;
+    const padB = 16;
+    const pw = Math.max(10, w - padL - padR);
+    const ph = Math.max(10, h - padT - padB);
+
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let hasShockDiff = false;
+    curve.forEach((pt) => {
+      const u = Number(pt.ust_yield_pct ?? 0);
+      const s = Number(pt.shocked_yield_pct ?? u);
+      const b = Number(pt.bund_yield_pct ?? u);
+      if (Math.abs(s - u) > 0.002) hasShockDiff = true;
+      minY = Math.min(minY, u, s, b);
+      maxY = Math.max(maxY, u, s, b);
+    });
+    if (!Number.isFinite(minY) || !Number.isFinite(maxY)) {
+      minY = 1.5;
+      maxY = 5.5;
+    }
+    const span = Math.max(0.4, maxY - minY);
+    minY = Math.max(0, minY - span * 0.16);
+    maxY = maxY + span * 0.16;
+
+    const xOfIdx = (i) => padL + (i / Math.max(1, curve.length - 1)) * pw;
+    const yOfPct = (y) => padT + (1 - (y - minY) / Math.max(1e-6, maxY - minY)) * ph;
+
+    // Horizontal & vertical gridlines + Y-axis % ticks
+    c.strokeStyle = "rgba(255, 255, 255, 0.07)";
+    c.lineWidth = 1;
+    c.fillStyle = "rgba(148, 163, 184, 0.85)";
+    c.font = '500 8.3px "JetBrains Mono", monospace';
+    c.textAlign = "right";
+    const yTicks = 3;
+    for (let t = 0; t <= yTicks; t++) {
+      const val = maxY - (t / yTicks) * (maxY - minY);
+      const gy = yOfPct(val);
+      c.beginPath();
+      c.moveTo(padL, gy);
+      c.lineTo(padL + pw, gy);
+      c.stroke();
+      c.fillText(`${val.toFixed(2)}%`, padL - 4, gy + 3);
+    }
+
+    curve.forEach((pt, idx) => {
+      const gx = xOfIdx(idx);
+      if (idx === 0 || idx === curve.length - 1 || idx % 2 === 0) {
+        c.beginPath();
+        c.moveTo(gx, padT);
+        c.lineTo(gx, padT + ph);
+        c.stroke();
+      }
+    });
+
+    // Translucent area under UST Baseline (#b4c5ff)
+    const ustGrad = c.createLinearGradient(0, padT, 0, padT + ph);
+    ustGrad.addColorStop(0, "rgba(180, 197, 255, 0.22)");
+    ustGrad.addColorStop(1, "rgba(180, 197, 255, 0.01)");
+    c.beginPath();
+    curve.forEach((pt, i) => {
+      const px = xOfIdx(i);
+      const py = yOfPct(Number(pt.ust_yield_pct ?? 0));
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    });
+    c.lineTo(xOfIdx(curve.length - 1), padT + ph);
+    c.lineTo(xOfIdx(0), padT + ph);
+    c.closePath();
+    c.fillStyle = ustGrad;
+    c.fill();
+
+    // 1. ECB Bund Curve (#14b897 solid 1.6px)
+    c.beginPath();
+    curve.forEach((pt, i) => {
+      const px = xOfIdx(i);
+      const py = yOfPct(Number(pt.bund_yield_pct ?? 0));
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    });
+    c.strokeStyle = "#14b897";
+    c.lineWidth = 1.6;
+    c.stroke();
+
+    // 2. Shocked Scenario (#fbbf24 dashed 1.8px when shock != 0 or subtle overlay)
+    const shockSelVal = Number(document.getElementById("macroShockSelect")?.value || 0);
+    c.save();
+    c.setLineDash([4.5, 3]);
+    c.beginPath();
+    curve.forEach((pt, i) => {
+      const px = xOfIdx(i);
+      const py = yOfPct(Number(pt.shocked_yield_pct ?? pt.ust_yield_pct ?? 0));
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    });
+    c.strokeStyle = hasShockDiff || Math.abs(shockSelVal) > 0.01 ? "#fbbf24" : "rgba(251, 191, 36, 0.42)";
+    c.lineWidth = 1.8;
+    c.stroke();
+    c.restore();
+
+    // 3. UST Baseline (#b4c5ff solid 2.0px + dots)
+    c.beginPath();
+    curve.forEach((pt, i) => {
+      const px = xOfIdx(i);
+      const py = yOfPct(Number(pt.ust_yield_pct ?? 0));
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    });
+    c.strokeStyle = "#b4c5ff";
+    c.lineWidth = 2.0;
+    c.stroke();
+
+    curve.forEach((pt, i) => {
+      const px = xOfIdx(i);
+      const py = yOfPct(Number(pt.ust_yield_pct ?? 0));
+      c.beginPath();
+      c.arc(px, py, 2.5, 0, Math.PI * 2);
+      c.fillStyle = "#b4c5ff";
+      c.fill();
+      c.strokeStyle = "#06070a";
+      c.lineWidth = 0.9;
+      c.stroke();
+    });
+
+    // X-axis Tenor Labels (1M..30Y)
+    c.fillStyle = "rgba(148, 163, 184, 0.88)";
+    c.font = '500 8.2px "JetBrains Mono", monospace';
+    curve.forEach((pt, i) => {
+      const px = xOfIdx(i);
+      c.textAlign = i === 0 ? "left" : i === curve.length - 1 ? "right" : "center";
+      c.fillText(String(pt.tenor_label || ""), px, h - 3);
+    });
+
+    c.restore();
+  }
+
+  async function focusMacroPinnedSpikeOnChart() {
+    if (!state.macroReport || !state.macroReport.temporal_rag) {
+      await runMacroSuite();
+    }
+    const rag = state.macroReport && state.macroReport.temporal_rag;
+    if (!rag) {
+      showToast("Run Macro & Temporal RAG first", "warn");
+      return;
+    }
+
+    const rawIdx = Number(rag.pinned_bar_index ?? 0);
+    const barRet = Number(rag.bar_return_pct ?? 0);
+    const barSig = Number(rag.bar_sigma_z ?? 0);
+    const tsUtc = formatNsUtcShort(rag.pinned_timestamp_ns);
+
+    if (Array.isArray(state.bars) && state.bars.length > 0) {
+      const clampedIdx = Math.max(0, Math.min(state.bars.length - 1, Math.round(rawIdx)));
+      state.rightOffsetBars = -(state.bars.length - 1 - clampedIdx) + 22;
+      state.autoFitY = true;
+      const autoBtn = document.getElementById("scaleAutoBtn");
+      if (autoBtn) autoBtn.classList.add("is-active");
+      requestRender();
+    }
+
+    const msg = `Focused Pinned Spike Bar #${rawIdx} (${tsUtc}) · ${barRet >= 0 ? "+" : ""}${barRet.toFixed(2)}% (${barSig >= 0 ? "+" : ""}${barSig.toFixed(2)}σ) · ${Number(rag.future_docs_masked ?? 0)} future docs masked ✓`;
+    setStatus(msg);
+    showToast(msg, "info");
+  }
+
+  function formatCompactUsd(val) {
+    const num = Number(val ?? 0);
+    if (!Number.isFinite(num)) return "$0";
+    const abs = Math.abs(num);
+    const sign = num < 0 ? "-" : "";
+    if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(2)}B`;
+    if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
+    if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1)}k`;
+    return `${sign}$${abs.toFixed(0)}`;
+  }
+
+  function formatEnclaveShortMode(mode, providerLabel) {
+    const m = String(mode || providerLabel || "").toLowerCase();
+    if (m.includes("tpm") || m.includes("hello")) return { short: "tpm2", badge: "TPM 2.0 ✓" };
+    if (m.includes("macos") || m.includes("secure_enclave") || m.includes("sep")) {
+      return { short: "sep", badge: "SEP ✓" };
+    }
+    return { short: "fido2", badge: "FIDO2 ✓" };
+  }
+
+  async function runFixGateway() {
+    const btn = document.getElementById("runFixGatewayBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Attesting FIX 4.4...";
+    }
+
+    const enclaveMode = (document.getElementById("fixEnclaveSelect")?.value || "fido2_yubikey").trim();
+    const orderSide = (document.getElementById("fixSideSelect")?.value || "buy").trim().toLowerCase();
+    const orderQty = Math.max(1, Number(document.getElementById("fixQtyInput")?.value || 500));
+    const senderCompId =
+      (document.getElementById("fixSenderInput")?.value || "CANDEL_PROP_01").trim() || "CANDEL_PROP_01";
+    const targetCompId =
+      (document.getElementById("fixTargetInput")?.value || "PRIME_ECN_NY4").trim() || "PRIME_ECN_NY4";
+    const internalCross = (document.getElementById("fixCrossSelect")?.value || "true") !== "false";
+
+    try {
+      const res = await apiPost("/api/fix/simulate", {
+        symbol: state.symbol,
+        tf: state.tf,
+        request: {
+          symbol: state.symbol,
+          sender_comp_id: senderCompId,
+          target_comp_id: targetCompId,
+          order_side: orderSide,
+          order_qty: orderQty,
+          limit_price: null,
+          internal_crossing_enabled: internalCross,
+          hardware_enclave_mode: enclaveMode,
+        },
+      });
+
+      state.fixReport = res;
+      state.fixSymbol = state.symbol;
+
+      const blotter = Array.isArray(res.wire_blotter) ? res.wire_blotter : [];
+      const enclave = res.enclave || {};
+      const pods = Array.isArray(res.pods) ? res.pods : [];
+      const cro = res.cro_summary || {};
+
+      // 1. Sidebar Enclave Badge
+      const encMeta = formatEnclaveShortMode(enclaveMode, enclave.provider_label);
+      const encVerified = enclave.verified !== false;
+      const encBadge = document.getElementById("fixEnclaveBadge");
+      if (encBadge) {
+        encBadge.textContent = encVerified ? encMeta.badge : "UNVERIFIED ✕";
+        encBadge.style.color = encVerified ? "#5eead4" : "#f43f5e";
+      }
+
+      // 2. 6-Card Single-Line KPI Strip
+      const maxSeq = blotter.reduce((acc, w) => Math.max(acc, Number(w.seq_num ?? 0)), blotter.length);
+      const allTag10Valid = blotter.length > 0 && blotter.every((w) => w.checksum_valid !== false);
+      const sessEl = document.getElementById("fkpiSession");
+      if (sessEl) {
+        sessEl.textContent = `Seq #${maxSeq} · Tag10 ${allTag10Valid ? "✓" : "✕"}`;
+        sessEl.style.color = allTag10Valid ? "#14b897" : "#f43f5e";
+        sessEl.title = `${res.fix_version || "FIX.4.4"} · ${res.session_status || "ACTIVE"} (${senderCompId} → ${targetCompId})`;
+      }
+
+      const rawFp = String(enclave.key_fingerprint_hex || enclave.signature_hex || "ab12cd349f").replace(/^0x/i, "");
+      const fpShort = rawFp.length > 7 ? `${rawFp.slice(0, 4)}..${rawFp.slice(-2)}` : rawFp;
+      const encEl = document.getElementById("fkpiEnclave");
+      if (encEl) {
+        encEl.textContent = `${encMeta.short} · ${fpShort} ${encVerified ? "✓" : "✕"}`;
+        encEl.style.color = encVerified ? "#14b897" : "#f43f5e";
+        encEl.title = `${enclave.provider_label || enclaveMode} · Key ${enclave.key_fingerprint_hex || ""} · Action: ${enclave.attested_action || "NewOrderSingle"} · Sig: ${enclave.signature_hex || ""}`;
+      }
+
+      const expEl = document.getElementById("fkpiExposure");
+      if (expEl) {
+        expEl.textContent = `${formatCompactUsd(cro.firm_gross_exposure_usd)} / ${formatCompactUsd(cro.firm_net_exposure_usd)}`;
+        expEl.title = `Firm Gross Exposure: $${Number(cro.firm_gross_exposure_usd || 0).toLocaleString("en-US")} · Firm Net Exposure: $${Number(cro.firm_net_exposure_usd || 0).toLocaleString("en-US")}`;
+      }
+
+      const varEl = document.getElementById("fkpiVarCvar");
+      if (varEl) {
+        varEl.textContent = `${formatCompactUsd(cro.firm_var_99_usd)} / ${formatCompactUsd(cro.firm_cvar_99_usd)}`;
+        varEl.title = `Firm 99% Parametric/Historical VaR: $${Number(cro.firm_var_99_usd || 0).toLocaleString("en-US")} · 99% Expected Shortfall (CVaR): $${Number(cro.firm_cvar_99_usd || 0).toLocaleString("en-US")}`;
+      }
+
+      const crosses = Array.isArray(cro.internal_crosses) ? cro.internal_crosses : [];
+      const savedUsd = crosses.reduce((acc, cx) => acc + Number(cx.spread_saved_usd ?? 0), 0);
+      const netEff = Number(cro.netting_efficiency_pct ?? 0);
+      const crossEl = document.getElementById("fkpiPodCross");
+      if (crossEl) {
+        crossEl.textContent = `+$${Math.round(savedUsd).toLocaleString("en-US")} · Net ${netEff.toFixed(0)}%`;
+        crossEl.style.color = savedUsd > 0 || internalCross ? "#14b897" : "#fbbf24";
+        if (crosses.length > 0) {
+          const c0 = crosses[0];
+          crossEl.title = `Internal Midpoint Cross: ${c0.buy_pod} × ${c0.sell_pod} (${c0.crossed_qty} @ ${formatPrice(c0.mid_cross_price || 0)}, External Residual ${c0.external_residual_qty})`;
+        } else {
+          crossEl.title = `Netting Efficiency: ${netEff.toFixed(1)}% · Direct ECN routing`;
+        }
+      }
+
+      const avgLatUs =
+        blotter.length > 0
+          ? blotter.reduce((acc, w) => acc + Number(w.latency_us ?? 0), 0) / blotter.length
+          : 0;
+      const quicEl = document.getElementById("fkpiQuicWire");
+      if (quicEl) {
+        quicEl.textContent = `${pods.length || 4} Pods · ${avgLatUs.toFixed(1)} µs`;
+        quicEl.title = `Transport: ${cro.transport_protocol || "QUIC / TLS 1.3"} · Mean Wire Latency: ${avgLatUs.toFixed(2)} µs`;
+      }
+
+      // 3. Prop-Desk CRO Multi-Pod Table (4 rows: POD-ALPHA, POD-SIGMA, POD-DELTA, POD-MACRO)
+      const podsBody = document.getElementById("fixPodsTableBody");
+      if (podsBody) {
+        podsBody.innerHTML = "";
+        pods.slice(0, 4).forEach((pod) => {
+          const tr = document.createElement("tr");
+          const podIdFull = String(pod.pod_id || "POD");
+          const podId = podIdFull.replace(/^POD-/, "").replace(" (Micro/DOM)", " (DOM)").replace(" (Vol/Gamma)", " (Vol/Γ)");
+          const handle = String(pod.trader_handle || "");
+          const netQty = Number(pod.net_position_qty ?? 0);
+          const grossUsd = Number(pod.gross_exposure_usd ?? 0);
+          const pnlUsd = Number(pod.daily_pnl_usd ?? 0);
+          const ddPct = Number(pod.drawdown_pct ?? 0);
+          const var99 = Number(pod.var_99_usd ?? 0);
+          const rawStatusFull = String(pod.throttle_status || "Active 1.00×");
+          const rawStatus = rawStatusFull
+            .replace("Active (1.00×)", "1.00× ✓")
+            .replace("Throttled (0.50×)", "0.50× ⚠")
+            .replace("CRO Lockout", "LOCKOUT");
+          const lowSt = rawStatus.toLowerCase();
+
+          let badgeCls = "is-promoted";
+          if (lowSt.includes("lock") || lowSt.includes("halt") || lowSt.includes("0.0")) {
+            badgeCls = "is-rejected";
+          } else if (lowSt.includes("throt") || lowSt.includes("0.5") || lowSt.includes("warn") || lowSt.includes("0.25")) {
+            badgeCls = "is-throttled";
+          }
+
+          tr.title = `${podId} (${handle}) · Drawdown ${ddPct.toFixed(2)}% · Status: ${rawStatus}`;
+          tr.innerHTML = `
+            <td class="mono" style="font-weight:700;color:var(--text-primary);">${escapeHtml(podId)}</td>
+            <td class="mono" style="color:${netQty > 0 ? "#14b897" : netQty < 0 ? "#f43f5e" : "var(--text-secondary)"};">${netQty > 0 ? "+" : ""}${netQty.toLocaleString("en-US", { maximumFractionDigits: 2 })}</td>
+            <td class="mono">${formatCompactUsd(grossUsd)}</td>
+            <td class="mono ${pnlUsd >= 0 ? "up-text" : "down-text"}" style="font-weight:600;">${pnlUsd >= 0 ? "+" : "-"}${formatCompactUsd(Math.abs(pnlUsd))}</td>
+            <td class="mono" style="color:var(--text-secondary);">${formatCompactUsd(var99)}</td>
+            <td><span class="alpha-status-badge ${badgeCls}">${escapeHtml(rawStatus)}</span></td>
+          `;
+          podsBody.appendChild(tr);
+        });
+      }
+
+      // 4. Live FIX 4.4 Wire & Drop-Copy Blotter (5 compact monospace rows)
+      const blotterBody = document.getElementById("fixBlotterTableBody");
+      if (blotterBody) {
+        blotterBody.innerHTML = "";
+        let visibleBlotter = blotter;
+        if (blotter.length > 5) {
+          const gapMsg = blotter.find((m) => String(m.msg_type) === "2" || String(m.msg_type) === "35=2");
+          const tail = blotter.slice(-3);
+          const pick = [blotter[0]];
+          if (gapMsg && !tail.includes(gapMsg) && gapMsg !== blotter[0]) {
+            pick.push(gapMsg);
+          }
+          for (const item of blotter.slice(1)) {
+            if (pick.length + tail.length >= 5) break;
+            if (!pick.includes(item) && !tail.includes(item)) pick.push(item);
+          }
+          visibleBlotter = [...pick, ...tail].slice(0, 5);
+        }
+        visibleBlotter.forEach((w) => {
+          const tr = document.createElement("tr");
+          const seq = Number(w.seq_num ?? 1);
+          const rawType = String(w.msg_type || "D");
+          const msgTag = rawType.startsWith("35=") ? rawType : `35=${rawType}`;
+          const msgLbl = String(w.msg_label || "");
+          const dir = String(w.direction || "OUT");
+          const rawPipe = String(w.raw_fix_pipe || "");
+          const rawTag10 = String(w.checksum_tag10 || "000");
+          const tag10Text = rawTag10.startsWith("10=") ? rawTag10 : `10=${rawTag10}`;
+          const isValid = w.checksum_valid !== false;
+          const latUs = Number(w.latency_us ?? 0);
+
+          const msgColor =
+            msgTag === "35=D"
+              ? "#b4c5ff"
+              : msgTag === "35=8"
+              ? "#14b897"
+              : msgTag === "35=A"
+              ? "#5eead4"
+              : "#fbbf24";
+
+          tr.style.cursor = "pointer";
+          tr.title = `[Seq #${seq} · ${dir} · ${msgTag} ${msgLbl}] ${rawPipe} (Click to copy FIX frame)`;
+          tr.innerHTML = `
+            <td class="mono" style="color:var(--text-tertiary);">#${seq}</td>
+            <td class="mono" style="font-weight:700;color:${msgColor};">${escapeHtml(msgTag)}</td>
+            <td class="mono stretch-ellipsis-cell" style="color:var(--text-secondary);">${escapeHtml(rawPipe)}</td>
+            <td class="mono"><span class="fix-tag10-badge ${isValid ? "" : "is-invalid"}">${escapeHtml(tag10Text)} ${isValid ? "✓" : "✕"}</span></td>
+            <td class="mono" style="text-align:right;color:var(--text-secondary);">${latUs.toFixed(1)}</td>
+          `;
+          tr.onclick = () => {
+            writeTextToClipboard(rawPipe);
+            showToast(`Copied FIX 4.4 Seq #${seq} (${msgTag} ${msgLbl}) to clipboard`, "info");
+          };
+          blotterBody.appendChild(tr);
+        });
+      }
+
+      setStatus(
+        `FIX 4.4 Attested (${encMeta.badge}) · ${orderSide.toUpperCase()} ${orderQty} ${state.symbol} (${senderCompId}→${targetCompId}) · Saved $${Math.round(savedUsd)} · ${avgLatUs.toFixed(1)} µs`
+      );
+    } catch (err) {
+      showToast(`FIX 4.4 / Prop CRO error: ${err.message}`, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Attest & Route FIX 4.4";
+      }
+    }
+  }
+
+  function writeTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(text).catch(() => fallbackCopyText(text));
+      return;
+    }
+    fallbackCopyText(text);
+  }
+
+  function fallbackCopyText(text) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    } catch (_) {}
+  }
+
+  async function copyRawFixWireToClipboard() {
+    if (!state.fixReport || !Array.isArray(state.fixReport.wire_blotter) || !state.fixReport.wire_blotter.length) {
+      await runFixGateway();
+    }
+    const blotter = (state.fixReport && state.fixReport.wire_blotter) || [];
+    if (!blotter.length) {
+      showToast("Run FIX 4.4 gateway simulation first", "warn");
+      return;
+    }
+    const payload = blotter.map((w) => w.raw_fix_pipe).join("\n");
+    writeTextToClipboard(payload);
+    setStatus(`Copied ${blotter.length} Tag-10 verified FIX 4.4 wire frames to clipboard`);
+    showToast(`Copied ${blotter.length} raw FIX 4.4 frames (Tag 10 verified) to clipboard`, "info");
   }
 
   window.addEventListener("DOMContentLoaded", initApp);

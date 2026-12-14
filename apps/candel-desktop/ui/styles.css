@@ -2440,18 +2440,24 @@ select.text-input option {
    PHASES 9 & 10 (v4.0.0): INSTITUTIONAL ALGO EXEC / SOR & 5-AGENT ALPHA / HMM
    ========================================================================== */
 .dock-header {
-  gap: 8px;
+  padding: 0 8px;
+  gap: 6px;
   overflow: hidden;
+  flex-wrap: nowrap;
 }
 .dock-tabs {
-  gap: 2.5px;
+  gap: 2px;
   flex-shrink: 0;
+  flex-wrap: nowrap;
 }
 .dock-tab {
-  padding: 0 7.5px;
-  font-size: 11px;
-  gap: 4.5px;
+  padding: 0 6px;
+  font-size: 10.8px;
+  gap: 3.5px;
   white-space: nowrap;
+  flex-shrink: 0;
+}
+#dockToggleBtn {
   flex-shrink: 0;
 }
 #quantModeTabs .seg-btn {
@@ -2461,9 +2467,9 @@ select.text-input option {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 220px;
+  max-width: 175px;
   min-width: 0;
-  flex: 0 1 auto;
+  flex: 0 1 175px;
   display: inline-block;
 }
 
@@ -2580,4 +2586,172 @@ select.text-input option {
   background: rgba(244, 63, 94, 0.14);
   color: #fda4af;
   border: 1px solid rgba(244, 63, 94, 0.28);
+}
+
+/* ==========================================================================
+   PHASES 11 & 12 (v5.0.0 GA): MACRO / TEMPORAL RAG & FIX 4.4 / PROP CRO DESK
+   ========================================================================== */
+#dock-macro .quant-sidebar,
+#dock-fix .quant-sidebar {
+  padding: 7px 9px;
+  gap: 5px;
+  justify-content: flex-start;
+}
+
+#dock-macro .quant-sidebar select,
+#dock-fix .quant-sidebar select {
+  flex: 0 0 auto;
+  height: 26px !important;
+  min-height: 26px;
+  max-height: 26px;
+}
+
+#dock-macro .data-table-wrap,
+#dock-fix .data-table-wrap {
+  overflow-x: hidden;
+}
+
+#dock-macro .kpi-card,
+#dock-fix .kpi-card {
+  padding: 5px 8px;
+  min-width: 0;
+}
+
+#dock-macro .kpi-val,
+#dock-fix .kpi-val {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.macro-stage-grid {
+  display: grid;
+  grid-template-columns: 0.88fr 1.24fr 1.03fr;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-height: 114px;
+  overflow: hidden;
+}
+
+.macro-stage-grid .data-table th,
+.macro-stage-grid .data-table td {
+  padding: 3.2px 6px;
+  font-size: 10.4px;
+  white-space: nowrap;
+}
+
+.temporal-rag-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4.5px;
+  padding: 6px 9px;
+  border-radius: 10px;
+  background: #06070a;
+  border: 1px solid var(--border-subtle);
+  min-height: 0;
+  overflow: hidden;
+}
+[data-theme="light"] .temporal-rag-card {
+  background: var(--bg-surface);
+}
+
+.temporal-rag-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 9.8px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.temporal-rag-synthesis {
+  font-size: 10.5px;
+  line-height: 1.36;
+  color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.temporal-rag-citations {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.rag-citation-pill {
+  display: block;
+  padding: 2.5px 6px;
+  border-radius: 6px;
+  background: rgba(180, 197, 255, 0.065);
+  border: 1px solid rgba(180, 197, 255, 0.16);
+  font-size: 9.6px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.macro-src-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.5px 5px;
+  border-radius: 4px;
+  font-size: 9.3px;
+  font-weight: 700;
+  background: rgba(94, 234, 212, 0.13);
+  color: #5eead4;
+  border: 1px solid rgba(94, 234, 212, 0.28);
+}
+
+.fix-stage-grid {
+  display: grid;
+  grid-template-columns: 1.08fr 1.15fr;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-height: 114px;
+  overflow: hidden;
+}
+
+.fix-stage-grid .data-table th,
+.fix-stage-grid .data-table td {
+  padding: 3.2px 6px;
+  font-size: 10.4px;
+  white-space: nowrap;
+}
+
+.alpha-status-badge.is-throttled {
+  background: rgba(251, 191, 36, 0.15);
+  color: #fbbf24;
+  border: 1px solid rgba(251, 191, 36, 0.34);
+}
+
+.fix-tag10-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.5px 5px;
+  border-radius: 5px;
+  font-size: 9.4px;
+  font-weight: 700;
+  background: rgba(20, 184, 151, 0.15);
+  color: #14b897;
+  border: 1px solid rgba(20, 184, 151, 0.32);
+}
+.fix-tag10-badge.is-invalid {
+  background: rgba(244, 63, 94, 0.15);
+  color: #f43f5e;
+  border-color: rgba(244, 63, 94, 0.34);
+}
+
+.stretch-ellipsis-cell {
+  width: 100%;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

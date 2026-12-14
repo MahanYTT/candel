@@ -21,6 +21,8 @@ candel-lake = { path = "../../crates/candel-lake" }
 candel-options = { path = "../../crates/candel-options" }
 candel-exec = { path = "../../crates/candel-exec" }
 candel-alpha = { path = "../../crates/candel-alpha" }
+candel-macro = { path = "../../crates/candel-macro" }
+candel-fix = { path = "../../crates/candel-fix" }
 axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true
