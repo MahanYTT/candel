@@ -436,7 +436,8 @@ fn compute_deflated_sharpe_ratio_pct(
     let std_sr = var_sr.max(1e-6).sqrt();
 
     // Expected maximum across M trials using Euler-Mascheroni extreme value approximation
-    let euler_gamma = 0.577_215_664_9_f64;
+    #[allow(clippy::approx_constant)]
+    let euler_gamma = 0.577_215_664_901_532_9_f64;
     let e = std::f64::consts::E;
     let z1 = inv_norm_cdf((1.0 - 1.0 / m).clamp(0.5, 0.9999));
     let z2 = inv_norm_cdf((1.0 - 1.0 / (m * e)).clamp(0.5, 0.9999));
