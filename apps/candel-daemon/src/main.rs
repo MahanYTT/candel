@@ -34,6 +34,10 @@ use candel_macro::{run_macro_intelligence_suite, MacroSuiteReport, MacroSuiteReq
 use candel_options::{calibrate_vol_surface, evaluate_multileg_strategy, MultiLegRequest};
 use candel_script::{SandboxLimits, ScriptEngine, ScriptOutput};
 use candel_store::LocalCandleStore;
+use candel_stream::{
+    expand_candles_to_intrabar_ticks, pack_webgl2_viewport_instances, parse_exchange_ws_frame,
+    IntrabarReplayTickDto, NormalizedTickDto, WebGl2ViewportPackDto,
+};
 use candel_sync::{EncryptedSyncEnvelope, QuantHubPackage, QuantHubRegistry};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -44,6 +48,7 @@ use std::{
 };
 
 const MOBILE_HTML: &str = include_str!("../../candel-site/mobile/index.html");
+const DOCS_HTML: &str = include_str!("../../candel-site/docs/index.html");
 const MOBILE_MANIFEST: &str = include_str!("../../candel-site/mobile/manifest.webmanifest");
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -262,6 +267,15 @@ async fn main() {
         .route("/api/v1/alpha/run", post(daemon_alpha_run))
         .route("/api/v1/macro/analyze", post(daemon_macro_analyze))
         .route("/api/v1/fix/simulate", post(daemon_fix_simulate))
+        .route("/api/v1/stream/normalize", post(daemon_stream_normalize))
+        .route(
+            "/api/v1/stream/webgl2-pack",
+            post(daemon_stream_webgl2_pack),
+        )
+        .route(
+            "/api/v1/stream/intrabar-ticks",
+            post(daemon_stream_intrabar),
+        )
         .route("/api/v1/sync/push", post(daemon_sync_push))
         .route("/api/v1/sync/pull", post(daemon_sync_pull))
         .route(
@@ -273,6 +287,8 @@ async fn main() {
         .route("/api/v1/mobile/kill-switch", post(daemon_mobile_kill))
         .route("/mobile", get(serve_mobile_html))
         .route("/mobile/", get(serve_mobile_html))
+        .route("/docs", get(serve_docs_html))
+        .route("/docs/", get(serve_docs_html))
         .route("/mobile/manifest.webmanifest", get(serve_mobile_manifest))
         .route("/manifest.webmanifest", get(serve_mobile_manifest))
         .route("/mcp", post(mcp_handler))
@@ -1218,4 +1234,66 @@ async fn daemon_fix_simulate(
     let rep = run_fix_prop_gateway_suite(&req.symbol, &req.candles, &req.request)
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     Ok(Json(rep))
+}
+
+#[derive(Deserialize)]
+struct DaemonWsFrameReq {
+    raw_json: String,
+}
+
+async fn daemon_stream_normalize(
+    Json(req): Json<DaemonWsFrameReq>,
+) -> Result<Json<Vec<NormalizedTickDto>>, (StatusCode, String)> {
+    let ticks = parse_exchange_ws_frame(&req.raw_json).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(ticks))
+}
+
+#[derive(Deserialize)]
+struct DaemonWebGlPackReq {
+    candles: Vec<Candle>,
+    #[serde(default)]
+    start_idx: usize,
+    end_idx: Option<usize>,
+    #[serde(default = "default_max_gpu_instances")]
+    max_gpu_instances: usize,
+}
+
+fn default_max_gpu_instances() -> usize {
+    4096
+}
+
+async fn daemon_stream_webgl2_pack(
+    Json(req): Json<DaemonWebGlPackReq>,
+) -> Json<WebGl2ViewportPackDto> {
+    let end = req.end_idx.unwrap_or(req.candles.len());
+    Json(pack_webgl2_viewport_instances(
+        &req.candles,
+        req.start_idx,
+        end,
+        req.max_gpu_instances,
+    ))
+}
+
+#[derive(Deserialize)]
+struct DaemonIntrabarReq {
+    candles: Vec<Candle>,
+    #[serde(default = "default_subdivisions")]
+    subdivisions: usize,
+}
+
+fn default_subdivisions() -> usize {
+    4
+}
+
+async fn daemon_stream_intrabar(
+    Json(req): Json<DaemonIntrabarReq>,
+) -> Json<Vec<IntrabarReplayTickDto>> {
+    Json(expand_candles_to_intrabar_ticks(
+        &req.candles,
+        req.subdivisions,
+    ))
+}
+
+async fn serve_docs_html() -> axum::response::Html<&'static str> {
+    axum::response::Html(DOCS_HTML)
 }

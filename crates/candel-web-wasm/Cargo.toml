@@ -25,6 +25,7 @@ candel-exec = { path = "../candel-exec" }
 candel-alpha = { path = "../candel-alpha" }
 candel-macro = { path = "../candel-macro" }
 candel-fix = { path = "../candel-fix" }
+candel-stream = { path = "../candel-stream" }
 serde.workspace = true
 serde_json.workspace = true
 uuid = { version = "1.11", default-features = false, features = ["std", "serde"] }

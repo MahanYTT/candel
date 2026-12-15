@@ -6,7 +6,11 @@
   <meta name="theme-color" content="#000000" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Candel Mobile Companion v5.0.0 — Live PnL, Prop CRO Telemetry &amp; FIDO2 Kill-Switch</title>
+  <title>Candel Mobile Companion v6.0.0 — Live PnL, Prop CRO Telemetry &amp; FIDO2 Kill-Switch</title>
+  <meta property="og:title" content="Candel Mobile Companion v6.0.0 — 1-Tap FIDO2 Kill-Switch PWA" />
+  <meta property="og:description" content="Installable OLED Mobile Companion for Candel v6.0.0: live WebSocket pulse, Prop CRO equity telemetry, E2EE CRDT pairing &amp; 1-Tap Flatten-All Kill-Switch." />
+  <meta property="og:url" content="https://candel.app/mobile/" />
+  <meta property="og:image" content="https://candel.app/og-card.svg" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <style>
     :root {
@@ -368,10 +372,10 @@
   <main class="mobile-shell">
     <header class="island topbar">
       <div class="brand">
-        <div class="brand-mark">C5</div>
+        <div class="brand-mark">C6</div>
         <div>
           <div class="brand-title">Candel Companion</div>
-          <div class="brand-sub" id="nodeBadge">v5.0.0 • XChaCha20-Poly1305 • FIDO2</div>
+          <div class="brand-sub" id="nodeBadge">v6.0.0 • XChaCha20-Poly1305 • FIDO2</div>
         </div>
       </div>
       <div class="status-pill" id="riskStatusPill">
@@ -411,7 +415,7 @@
         <span class="brand-sub" id="killStateTag" style="color:#fecdd3;">READY</span>
       </div>
       <p class="kill-desc" id="killDesc">
-        Cancels all working FIX 4.4 &amp; SOR child orders, market-flattens every open position across paired Candel v5.0.0 nodes &amp; prop pods, and engages a pre-trade RiskEngine lockout.
+        Cancels all working FIX 4.4 &amp; SOR child orders, market-flattens every open position across paired Candel v6.0.0 nodes &amp; prop pods, and engages a pre-trade RiskEngine lockout.
       </p>
       <button class="kill-btn" id="killSwitchBtn" type="button">
         ⚡ FLATTEN ALL POSITIONS &amp; LOCK DESK
@@ -451,28 +455,29 @@
 
     <section class="island">
       <div class="section-head">
-        <span class="section-title">Gen II Institutional Stack (v5.0.0 GA)</span>
-        <span class="brand-sub">12/12 Shipped</span>
+        <span class="section-title">Gen I–III Institutional Stack (v6.0.0 GA)</span>
+        <span class="brand-sub">100% Shipped</span>
       </div>
       <div class="chip-row" style="margin-bottom:8px;">
         <a class="sym-chip active" href="../app/">Web Terminal</a>
+        <a class="sym-chip" href="../docs/">Docs &amp; SDK</a>
         <a class="sym-chip" href="../app/?dock=macro">Macro &amp; RAG Dock</a>
         <a class="sym-chip" href="../app/?dock=fix">FIX 4.4 &amp; CRO Dock</a>
       </div>
       <div class="list-stack">
         <div class="item-row">
           <div>
-            <div class="item-sym">FIX 4.4 • FIDO2 Enclave • Prop CRO Crossing</div>
-            <div class="item-sub">8=FIX.4.4 wire engine, YubiKey/TPM/Secure Enclave attestation &amp; QUIC mTLS 4-Pod 99% VaR/CVaR Internal Crossing at Mid.</div>
+            <div class="item-sym">WebGL2 • Live Multi-Venue WS • CLI/MCP &amp; Docker</div>
+            <div class="item-sub">120 FPS WebGL2 chart engine, live WS feeds, candel CLI + stdio MCP, and 1-command Docker/Caddy self-host stack.</div>
           </div>
-          <div class="brand-sub bull">v5.0.0</div>
+          <div class="brand-sub bull">v6.0.0</div>
         </div>
         <div class="item-row">
           <div>
-            <div class="item-sym">Sovereign NSS Curves • Zero-Lookahead RAG</div>
-            <div class="item-sub">Svensson 6-param US/ECB curves (1M–30Y), Fed Net Liquidity, Pit SEC EDGAR + On-Chain Whale flow &amp; &lt;= bar.ts_ns Vector RAG.</div>
+            <div class="item-sym">FIX 4.4 • FIDO2 Enclave • Sovereign NSS &amp; RAG</div>
+            <div class="item-sub">8=FIX.4.4 wire engine, FIDO2/TPM/Enclave attestation, QUIC mTLS 4-Pod CRO Crossing &amp; &lt;= bar.ts_ns Temporal RAG.</div>
           </div>
-          <div class="brand-sub bull">v5.0.0</div>
+          <div class="brand-sub bull">v6.0.0</div>
         </div>
         <div class="item-row">
           <div>
@@ -501,7 +506,7 @@
     </section>
 
     <footer class="meta-foot">
-      Candel v5.0.0 GA • AGPL-3.0 • E2EE CRDT, Temporal RAG &amp; FIX 4.4 Companion
+      Candel v6.0.0 GA • AGPL-3.0 • E2EE CRDT, Temporal RAG &amp; FIX 4.4 Companion
     </footer>
   </main>
 
@@ -639,7 +644,7 @@
           txt.textContent = "ARMED • LIVE";
           tag.textContent = "READY";
           disarm.style.display = "none";
-          desc.textContent = "Cancels all working FIX 4.4 & SOR child orders, market-flattens every open position across paired Candel v5.0.0 nodes & prop pods, and engages a pre-trade RiskEngine lockout.";
+          desc.textContent = "Cancels all working FIX 4.4 & SOR child orders, market-flattens every open position across paired Candel v6.0.0 nodes & prop pods, and engages a pre-trade RiskEngine lockout.";
         }
       }
 
@@ -717,7 +722,7 @@
           if (st.channel_id) {
             document.getElementById("channelBadge").textContent = st.channel_id;
           }
-          document.getElementById("nodeBadge").textContent = `${st.service || "candel"} v${st.version || "5.0.0"}`;
+          document.getElementById("nodeBadge").textContent = `${st.service || "candel"} v${st.version || "6.0.0"}`;
           setLockUi(st.emergency_kill_locked, st.kill_lock_reason);
           renderPositionsAndAlerts(posList, alertList);
         } catch (_) {}
@@ -725,7 +730,7 @@
 
       document.getElementById("killSwitchBtn").addEventListener("click", async () => {
         const base = (nodeUrlInput.value || "").trim().replace(/\/+$/, "");
-        setLockUi(true, "Kill-Switch dispatched from Mobile Companion v5.0.0 — all open risk flattened & locked.");
+        setLockUi(true, "Kill-Switch dispatched from Mobile Companion v6.0.0 — all open risk flattened & locked.");
         if (!base) {
           document.getElementById("kpiUpnl").textContent = "+$0.00";
           renderPositionsAndAlerts([], []);
@@ -737,7 +742,7 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               lock_trading: true,
-              reason: "Mobile Companion v5.0.0 1-Tap Emergency Kill-Switch"
+              reason: "Mobile Companion v6.0.0 1-Tap Emergency Kill-Switch"
             })
           });
           if (res.ok) {

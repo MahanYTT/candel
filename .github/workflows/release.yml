@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v5.0.0)"
+        description: "Release tag (e.g. v6.0.0)"
         required: true
-        default: "v5.0.0"
+        default: "v6.0.0"
 
 permissions:
   contents: write
@@ -28,7 +28,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build candel-desktop.exe
-        run: cargo build --release --target x86_64-pc-windows-msvc -p candel-desktop
+        run: cargo build --release --target x86_64-pc-windows-msvc -p candel-desktop -p candel-cli
 
       - name: Build Inno Setup Installer (Candel-Setup-windows-x86_64.exe)
         shell: pwsh
@@ -60,7 +60,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build candel-desktop (Apple Silicon)
-        run: cargo build --release --target aarch64-apple-darwin -p candel-desktop
+        run: cargo build --release --target aarch64-apple-darwin -p candel-desktop -p candel-cli
 
       - name: Package Candel.app & Candel-macos-aarch64.dmg
         shell: bash
@@ -85,7 +85,8 @@ jobs:
           APP_DIR="dmg-staging/Candel.app/Contents"
           mkdir -p "$APP_DIR/MacOS" "$APP_DIR/Resources"
           cp "target/aarch64-apple-darwin/release/candel-desktop" "$APP_DIR/MacOS/candel-desktop"
-          chmod +x "$APP_DIR/MacOS/candel-desktop"
+          cp "target/aarch64-apple-darwin/release/candel" "$APP_DIR/MacOS/candel"
+          chmod +x "$APP_DIR/MacOS/candel-desktop" "$APP_DIR/MacOS/candel"
           cp AppIcon.icns "$APP_DIR/Resources/AppIcon.icns"
           cp LICENSE NOTICE README.md "$APP_DIR/Resources/"
 
@@ -139,7 +140,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build candel-desktop (Linux x86_64)
-        run: cargo build --release --target x86_64-unknown-linux-gnu -p candel-desktop
+        run: cargo build --release --target x86_64-unknown-linux-gnu -p candel-desktop -p candel-cli
 
       - name: Build Debian/Ubuntu (.deb) & Portable AppImage (.AppImage)
         run: |
@@ -154,7 +155,8 @@ jobs:
                    deb-root/usr/share/doc/candel-desktop
 
           cp target/x86_64-unknown-linux-gnu/release/candel-desktop deb-root/usr/bin/candel-desktop
-          chmod 0755 deb-root/usr/bin/candel-desktop
+          cp target/x86_64-unknown-linux-gnu/release/candel deb-root/usr/bin/candel
+          chmod 0755 deb-root/usr/bin/candel-desktop deb-root/usr/bin/candel
           cp apps/candel-desktop/assets/icon.png deb-root/usr/share/icons/hicolor/512x512/apps/candel.png
           cp LICENSE NOTICE README.md deb-root/usr/share/doc/candel-desktop/
 
@@ -271,13 +273,14 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
-        run: cargo build --profile ${{ matrix.profile }} --target ${{ matrix.target }} -p candel-daemon
+        run: cargo build --profile ${{ matrix.profile }} --target ${{ matrix.target }} -p candel-daemon -p candel-cli
 
       - name: Package daemon archive
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           mkdir -p dist
           cp "target/${{ matrix.target }}/${{ matrix.profile }}/candel-daemon" dist/
+          cp "target/${{ matrix.target }}/${{ matrix.profile }}/candel" dist/
           cp LICENSE NOTICE README.md dist/
           tar -czf "candel-daemon-${TAG}-${{ matrix.label }}.tar.gz" -C dist .
 

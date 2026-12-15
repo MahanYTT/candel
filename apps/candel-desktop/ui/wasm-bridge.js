@@ -1,4 +1,4 @@
-/* Candel v5.0.0 Browser WebAssembly + WebGPU + IndexedDB Runtime Bridge (https://candel.app/app/)
+/* Candel v6.0.0 Browser WebAssembly + WebGL2/WebGPU + IndexedDB Runtime Bridge (https://candel.app/app/)
  * Powered by crates/candel-web-wasm (candel_web_wasm.wasm) — Zero-Install Browser Terminal.
  */
 (() => {
@@ -228,14 +228,41 @@
     return map[tf] || 900;
   }
 
+  let browserLiveSorSession = null;
+  let browserReplaySession = null;
+
+  function buildBrowserReplaySnapshot(sess) {
+    if (!sess) return null;
+    const curBar = sess.bars[sess.cursor] || sess.bars[sess.bars.length - 1] || { c: 100 };
+    const px = Number(curBar.c || 100);
+    let upnl = 0;
+    if (sess.open_position) {
+      const diff = sess.open_position.side === "long"
+        ? px - sess.open_position.entry_price
+        : sess.open_position.entry_price - px;
+      upnl = diff * sess.open_position.quantity;
+    }
+    return {
+      cursor: sess.cursor,
+      total_bars: sess.bars.length,
+      current_price: px,
+      cash: sess.cash,
+      unrealized_pnl: upnl,
+      realized_pnl: sess.realized_pnl,
+      equity: sess.initial_capital + sess.realized_pnl + upnl,
+      open_position: sess.open_position,
+      closed_trades: sess.closed_trades,
+    };
+  }
+
   function parseSymbol(raw) {
     const up = String(raw || "BINANCE:BTCUSDT").trim().toUpperCase();
     if (up.includes(":")) {
       const [ex, tk] = up.split(":");
-      const isCrypto = ["BINANCE", "COINBASE", "CRYPTO"].includes(ex) || tk.endsWith("USDT");
+      const isCrypto = ["BINANCE", "COINBASE", "HYPERLIQUID", "CRYPTO"].includes(ex) || tk.endsWith("USDT") || tk.endsWith("-USD") || ["BTC", "ETH", "SOL"].includes(tk);
       return { exchange: ex, ticker: tk, symbol_key: `${ex}:${tk}`, asset_class: isCrypto ? "CRYPTO" : tk === "SPY" || tk === "QQQ" ? "ETF" : "STOCK" };
     }
-    const isCrypto = up.endsWith("USDT") || ["BTC", "ETH", "SOL"].includes(up);
+    const isCrypto = up.endsWith("USDT") || up.endsWith("-USD") || ["BTC", "ETH", "SOL"].includes(up);
     const ticker = ["BTC", "ETH", "SOL"].includes(up) ? `${up}USDT` : up;
     const exchange = isCrypto ? "BINANCE" : ticker === "SPY" ? "AMEX" : "NASDAQ";
     return { exchange, ticker, symbol_key: `${exchange}:${ticker}`, asset_class: isCrypto ? "CRYPTO" : ticker === "SPY" || ticker === "QQQ" ? "ETF" : "STOCK" };
@@ -364,7 +391,7 @@
       const hubPkgs = await callRustWasm("hub_list", {});
 
       return jsonResponse({
-        version: info.version || "5.0.0",
+        version: info.version && !String(info.version).startsWith("5.") ? info.version : "6.0.0",
         os: "wasm32-webgpu",
         active_symbol: activeSym,
         chart_state: savedDrawings || { drawings: {}, hidden_layers: [] },
@@ -386,7 +413,7 @@
         sync_summary: { local_lamport_clock: 1, active_drawings: 0, tombstone_drawings: 0, active_watchlist: watchlist.length, active_alerts: alerts.length, emergency_locked: killLocked, applied_remote_updates: 0 },
         quant_hub_packages: hubPkgs,
         ai_settings: aiSettings,
-        updater: { status: "up_to_date", current_version: "5.0.0", message: "Candel v5.0.0 Browser WASM/WebGPU Terminal is always live at candel.app/app." },
+        updater: { status: "up_to_date", current_version: "6.0.0", message: "Candel v6.0.0 Browser WASM + WebGL2 120 FPS Terminal is always live at candel.app/app." },
       });
     }
 
@@ -401,13 +428,20 @@
       const tfSec = tfToSeconds(tf);
       const feed = await fetchMarketBars(symObj, tf, body.limit || 360);
       const savedState = await idbGet(`chart_state:${symObj.symbol_key}`, null);
+      const activeReplay =
+        browserReplaySession && browserReplaySession.symbol_key === symObj.symbol_key
+          ? browserReplaySession
+          : null;
+      const effectiveBars = activeReplay
+        ? activeReplay.bars.slice(0, activeReplay.cursor + 1)
+        : feed.bars;
 
       const bundle = await callRustWasm("compute_chart_bundle", {
         symbol_key: symObj.symbol_key,
         ticker: symObj.ticker,
         tf_seconds: tfSec,
         chart_type: body.chart_type || "candles",
-        bars: feed.bars,
+        bars: effectiveBars,
         indicators: body.indicators || [],
         include_vpvr: Boolean(body.include_vpvr),
         include_heatmap: Boolean(body.include_heatmap),
@@ -439,6 +473,7 @@
         source_label: `${feed.source_label} · WASM`,
         is_live_source: feed.is_live,
         ...bundle,
+        replay: bundle.replay || buildBrowserReplaySnapshot(activeReplay),
         wasm_outputs: [],
         compare: null,
       });
@@ -528,6 +563,190 @@
         request: body.request || {},
       });
       return jsonResponse(res);
+    }
+
+    if (path === "/api/exec/live/start") {
+      const symObj = parseSymbol(body.symbol);
+      const feed = await fetchMarketBars(symObj, body.tf || "15m", 360);
+      try {
+        const res = await callRustWasm("exec_live_start", {
+          symbol: symObj.symbol_key,
+          bars: feed.bars,
+          target: body.target || "paper",
+          request: body.request || {},
+        });
+        return jsonResponse(res);
+      } catch (_) {
+        const report = await callRustWasm("exec_simulate", {
+          symbol: symObj.symbol_key,
+          bars: feed.bars,
+          request: body.request || {},
+        });
+        const slices = Array.isArray(report.slices) ? report.slices : [];
+        browserLiveSorSession = {
+          session_id: `wasm_sor_${Date.now()}`,
+          symbol: symObj.symbol_key,
+          target: body.target || "paper",
+          report,
+          completed_slices: 0,
+          total_slices: slices.length,
+          active: slices.length > 0,
+        };
+        return jsonResponse({
+          session_id: browserLiveSorSession.session_id,
+          active: browserLiveSorSession.active,
+          target: browserLiveSorSession.target,
+          completed_slices: 0,
+          total_slices: browserLiveSorSession.total_slices,
+          filled_pct: 0,
+          report,
+        });
+      }
+    }
+
+    if (path === "/api/exec/live/step") {
+      const symObj = parseSymbol(body.symbol);
+      const feed = await fetchMarketBars(symObj, body.tf || "15m", 360);
+      try {
+        const res = await callRustWasm("exec_live_step", {
+          session_id: body.session_id,
+          symbol: symObj.symbol_key,
+          bars: feed.bars,
+          target: body.target || "paper",
+          current_price: body.current_price,
+        });
+        return jsonResponse(res);
+      } catch (_) {
+        if (!browserLiveSorSession) {
+          return new Response("Live SOR session is not active", { status: 400 });
+        }
+        const slices = Array.isArray(browserLiveSorSession.report.slices)
+          ? browserLiveSorSession.report.slices
+          : [];
+        if (browserLiveSorSession.completed_slices < slices.length) {
+          browserLiveSorSession.completed_slices += 1;
+        }
+        const k = browserLiveSorSession.completed_slices;
+        const latestSlice = k > 0 ? slices[k - 1] : null;
+        const filledPct = latestSlice && Number.isFinite(Number(latestSlice.remaining_inventory_pct))
+          ? Math.max(0, Math.min(100, 100 - Number(latestSlice.remaining_inventory_pct)))
+          : (k / Math.max(1, slices.length)) * 100;
+        browserLiveSorSession.active = k < slices.length;
+        return jsonResponse({
+          session_id: browserLiveSorSession.session_id,
+          active: browserLiveSorSession.active,
+          done: k >= slices.length,
+          target: browserLiveSorSession.target,
+          completed_slices: k,
+          total_slices: slices.length,
+          filled_pct: filledPct,
+          latest_slice: latestSlice,
+          report: browserLiveSorSession.report,
+        });
+      }
+    }
+
+    if (path === "/api/exec/live/stop") {
+      try {
+        const res = await callRustWasm("exec_live_stop", {
+          session_id: body.session_id,
+          symbol: body.symbol,
+        });
+        browserLiveSorSession = null;
+        return jsonResponse(res);
+      } catch (_) {
+        browserLiveSorSession = null;
+        return jsonResponse({ active: false, stopped: true });
+      }
+    }
+
+    if (path === "/api/stream/intrabar-ticks") {
+      const symObj = parseSymbol(body.symbol);
+      const feed = await fetchMarketBars(symObj, body.tf || "15m", 360);
+      try {
+        const res = await callRustWasm("stream_intrabar_ticks", {
+          symbol: symObj.symbol_key,
+          bars: feed.bars,
+          bar_index: body.bar_index,
+          subdivisions: body.subdivisions || 4,
+        });
+        return jsonResponse(res);
+      } catch (_) {
+        const idx = Math.max(0, Math.min(feed.bars.length - 1, Number(body.bar_index ?? feed.bars.length - 1)));
+        const b = feed.bars[idx] || { o: 100, h: 101, l: 99, c: 100.5, v: 1000, t_ms: Date.now() };
+        const bull = b.c >= b.o;
+        const ticks = [
+          { phase: 0, price: b.o, high: b.o, low: b.o, volume: b.v * 0.2 },
+          { phase: 1, price: bull ? b.l : b.h, high: bull ? b.o : b.h, low: bull ? b.l : b.o, volume: b.v * 0.45 },
+          { phase: 2, price: bull ? b.h : b.l, high: b.h, low: b.l, volume: b.v * 0.8 },
+          { phase: 3, price: b.c, high: b.h, low: b.l, volume: b.v },
+        ];
+        return jsonResponse({ symbol: symObj.symbol_key, bar_index: idx, ticks });
+      }
+    }
+
+    if (path.startsWith("/api/replay/")) {
+      if (path === "/api/replay/start") {
+        const symObj = parseSymbol(body.symbol);
+        const feed = await fetchMarketBars(symObj, body.tf || "15m", 360);
+        const bars = feed.bars.slice(-360);
+        const maxIdx = Math.max(0, bars.length - 1);
+        const minIdx = Math.min(14, maxIdx);
+        const cursor = Math.max(minIdx, Math.min(maxIdx, Number(body.start_index ?? Math.floor(bars.length * 0.78))));
+        browserReplaySession = {
+          symbol_key: symObj.symbol_key,
+          bars,
+          cursor,
+          initial_capital: 10000,
+          cash: 10000,
+          realized_pnl: 0,
+          open_position: null,
+          closed_trades: 0,
+        };
+        return jsonResponse(buildBrowserReplaySnapshot(browserReplaySession));
+      }
+      if (path === "/api/replay/step") {
+        if (!browserReplaySession) {
+          return new Response("replay session is not active", { status: 400 });
+        }
+        const delta = Number(body.bars ?? 1);
+        const maxIdx = Math.max(0, browserReplaySession.bars.length - 1);
+        browserReplaySession.cursor = Math.max(0, Math.min(maxIdx, browserReplaySession.cursor + delta));
+        return jsonResponse(buildBrowserReplaySnapshot(browserReplaySession));
+      }
+      if (path === "/api/replay/order") {
+        if (!browserReplaySession) {
+          return new Response("replay session is not active", { status: 400 });
+        }
+        const snap = buildBrowserReplaySnapshot(browserReplaySession);
+        const px = snap.current_price;
+        const closeOpen = () => {
+          if (browserReplaySession.open_position) {
+            const pos = browserReplaySession.open_position;
+            const pnl = (pos.side === "long" ? px - pos.entry_price : pos.entry_price - px) * pos.quantity;
+            browserReplaySession.realized_pnl += pnl;
+            browserReplaySession.cash = browserReplaySession.initial_capital + browserReplaySession.realized_pnl;
+            browserReplaySession.open_position = null;
+            browserReplaySession.closed_trades += 1;
+          }
+        };
+        if (body.action === "long" || body.action === "short") {
+          closeOpen();
+          const qty = Math.max(0.001, (browserReplaySession.cash * 0.5) / Math.max(1e-6, px));
+          browserReplaySession.open_position = {
+            side: body.action,
+            entry_price: px,
+            quantity: qty,
+          };
+        } else if (body.action === "close" || body.action === "flatten") {
+          closeOpen();
+        }
+        return jsonResponse(buildBrowserReplaySnapshot(browserReplaySession));
+      }
+      if (path === "/api/replay/stop") {
+        browserReplaySession = null;
+        return jsonResponse({ active: false });
+      }
     }
 
     if (path === "/api/alpha/run") {
@@ -944,7 +1163,7 @@
     }
 
     if (path.startsWith("/api/updater")) {
-      return jsonResponse({ status: "up_to_date", current_version: "5.0.0", message: "Running latest Candel v5.0.0 WASM/WebGPU Web Terminal. Download native desktop installers at candel.app for OS Mailcow SMTP & raw TCP connectors." });
+      return jsonResponse({ status: "up_to_date", current_version: "6.0.0", message: "Running latest Candel v6.0.0 WASM + WebGL2 120 FPS Web Terminal. Download native desktop installers at candel.app for OS Mailcow SMTP & raw TCP connectors." });
     }
 
     if (path === "/api/wasm/plugins") {

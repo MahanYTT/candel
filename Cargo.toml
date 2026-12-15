@@ -16,6 +16,7 @@ members = [
     "crates/candel-alpha",
     "crates/candel-macro",
     "crates/candel-fix",
+    "crates/candel-stream",
     "crates/candel-ai",
     "crates/candel-script",
     "crates/candel-wasm",
@@ -24,10 +25,11 @@ members = [
     "crates/candel-render",
     "apps/candel-desktop",
     "apps/candel-daemon",
+    "apps/candel-cli",
 ]
 
 [workspace.package]
-version = "5.0.0"
+version = "6.0.0"
 edition = "2021"
 authors = ["MahanYTT <https://github.com/MahanYTT>"]
 license = "AGPL-3.0-or-later"

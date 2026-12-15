@@ -37,6 +37,10 @@ use candel_orderflow::{
 use candel_script::{
     transpile_pine_v5, SandboxLimits, ScriptEngine, DEFAULT_EMA_CROSS_SCRIPT, SAMPLE_PINE_V5_SCRIPT,
 };
+use candel_stream::{
+    expand_candles_to_intrabar_ticks, pack_webgl2_viewport_instances, parse_exchange_ws_frame,
+    LiveRunnerStatus, LiveSorEngine, LiveSorStartRequest, LiveSorStepInput,
+};
 use candel_sync::{
     derive_sync_key_and_channel, EncryptedSyncEnvelope, QuantHubKind, QuantHubPackage,
     QuantHubRegistry, SyncedWatchlistEntry, TearSheetBadge, WorkspaceCrdtDocument,
@@ -52,6 +56,7 @@ use uuid::Uuid;
 struct BrowserEngine {
     buses: HashMap<String, CommandBus>,
     replay: Option<(String, BarReplaySession)>,
+    live_sor: Option<LiveSorEngine>,
     crdt_doc: WorkspaceCrdtDocument,
     quant_hub: QuantHubRegistry,
 }
@@ -61,6 +66,7 @@ impl BrowserEngine {
         Self {
             buses: HashMap::new(),
             replay: None,
+            live_sor: None,
             crdt_doc: WorkspaceCrdtDocument::new("candel-web-wasm"),
             quant_hub: QuantHubRegistry::seeded(),
         }
@@ -1218,6 +1224,167 @@ fn dispatch_method(method: &str, params: serde_json::Value) -> Result<serde_json
             serde_json::to_value(rep).map_err(|e| e.to_string())
         }
 
+        "exec_live_start" => {
+            let sym_key = params
+                .get("symbol")
+                .and_then(|v| v.as_str())
+                .unwrap_or("NASDAQ:NVDA");
+            let target = params
+                .get("target")
+                .and_then(|v| v.as_str())
+                .unwrap_or("paper");
+            let bars: Vec<BarWireDto> = serde_json::from_value(
+                params.get("bars").cloned().unwrap_or(serde_json::json!([])),
+            )
+            .unwrap_or_default();
+            let candles: Vec<Candle> = bars.iter().map(BarWireDto::to_candle).collect();
+            let exec_req: ExecAlgoRequest = serde_json::from_value(
+                params
+                    .get("request")
+                    .cloned()
+                    .unwrap_or(serde_json::json!({})),
+            )
+            .unwrap_or_default();
+            let report = simulate_execution_plan(sym_key, &candles, &exec_req)?;
+            let start_req = LiveSorStartRequest {
+                symbol: sym_key.to_string(),
+                algo: exec_req.algo,
+                side: exec_req.side,
+                target_notional_usd: exec_req.target_notional_usd,
+                horizon_slices: exec_req.horizon_slices,
+                urgency: exec_req.urgency,
+                max_pov_pct: exec_req.max_pov_pct,
+                execution_target: target.to_string(),
+            };
+            let runner = LiveSorEngine::start(&start_req, &candles)?;
+            let snap = runner.snapshot();
+            let mut guard = engine_mutex()
+                .lock()
+                .map_err(|_| "wasm mutex poisoned".to_string())?;
+            guard.live_sor = Some(runner);
+            Ok(serde_json::json!({
+                "session_id": snap.runner_id,
+                "completed_slices": snap.slices_completed,
+                "total_slices": snap.horizon_slices,
+                "report": report,
+                "snapshot": snap,
+            }))
+        }
+
+        "exec_live_step" => {
+            let bars: Vec<BarWireDto> = serde_json::from_value(
+                params.get("bars").cloned().unwrap_or(serde_json::json!([])),
+            )
+            .unwrap_or_default();
+            let last_close = bars.last().map(|b| b.c).unwrap_or(100.0);
+            let last_vol = bars.last().map(|b| b.v.max(1.0)).unwrap_or(1_000.0);
+            let live_px = params
+                .get("current_price")
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(last_close);
+            let mut guard = engine_mutex()
+                .lock()
+                .map_err(|_| "wasm mutex poisoned".to_string())?;
+            let runner = guard
+                .live_sor
+                .as_mut()
+                .ok_or_else(|| "Live SOR session is not active".to_string())?;
+            let snap = runner.step(&LiveSorStepInput {
+                live_price: live_px,
+                live_bid: Some(live_px * 0.9999),
+                live_ask: Some(live_px * 1.0001),
+                bar_volume: last_vol,
+                ofi_imbalance: 0.05,
+            })?;
+            Ok(serde_json::json!({
+                "session_id": snap.runner_id,
+                "completed_slices": snap.slices_completed,
+                "total_slices": snap.horizon_slices,
+                "filled_pct": snap.completion_pct,
+                "latest_slice": snap.last_slice,
+                "active": snap.status == LiveRunnerStatus::Running,
+                "snapshot": snap,
+            }))
+        }
+
+        "exec_live_stop" => {
+            let mut guard = engine_mutex()
+                .lock()
+                .map_err(|_| "wasm mutex poisoned".to_string())?;
+            let snap = guard.live_sor.as_mut().map(|r| r.abort());
+            guard.live_sor = None;
+            Ok(serde_json::json!({
+                "active": false,
+                "stopped": true,
+                "snapshot": snap,
+            }))
+        }
+
+        "stream_intrabar_ticks" => {
+            let sym_key = params
+                .get("symbol")
+                .and_then(|v| v.as_str())
+                .unwrap_or("NASDAQ:NVDA");
+            let bars: Vec<BarWireDto> = serde_json::from_value(
+                params.get("bars").cloned().unwrap_or(serde_json::json!([])),
+            )
+            .unwrap_or_default();
+            let candles: Vec<Candle> = bars.iter().map(BarWireDto::to_candle).collect();
+            let subdivisions = params
+                .get("subdivisions")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(4) as usize;
+            let idx = params
+                .get("bar_index")
+                .and_then(|v| v.as_u64())
+                .map(|i| (i as usize).min(candles.len().saturating_sub(1)))
+                .unwrap_or_else(|| candles.len().saturating_sub(1));
+            let slice = if candles.is_empty() {
+                &[][..]
+            } else {
+                &candles[idx..=idx]
+            };
+            let ticks = expand_candles_to_intrabar_ticks(slice, subdivisions);
+            Ok(serde_json::json!({
+                "symbol": sym_key,
+                "bar_index": idx,
+                "ticks": ticks,
+            }))
+        }
+
+        "stream_parse_ws" => {
+            let raw = params
+                .get("raw_json")
+                .and_then(|v| v.as_str())
+                .unwrap_or("{}");
+            let ticks = parse_exchange_ws_frame(raw)?;
+            serde_json::to_value(ticks).map_err(|e| e.to_string())
+        }
+
+        "stream_webgl2_pack" => {
+            let bars: Vec<BarWireDto> = serde_json::from_value(
+                params.get("bars").cloned().unwrap_or(serde_json::json!([])),
+            )
+            .unwrap_or_default();
+            let candles: Vec<Candle> = bars.iter().map(BarWireDto::to_candle).collect();
+            let start_idx = params
+                .get("start_idx")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            let end_idx = params
+                .get("end_idx")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize)
+                .unwrap_or(candles.len());
+            let max_inst = params
+                .get("max_gpu_instances")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(4096) as usize;
+            let packed = pack_webgl2_viewport_instances(&candles, start_idx, end_idx, max_inst);
+            serde_json::to_value(packed).map_err(|e| e.to_string())
+        }
+
         other => Err(format!("unknown candel-web-wasm method: {other}")),
     }
 }
@@ -1580,5 +1747,23 @@ mod tests {
         assert_eq!(fix_resp["ok"], true);
         assert_eq!(fix_resp["result"]["fix_version"], "FIX.4.4");
         assert_eq!(fix_resp["result"]["enclave"]["verified"], true);
+
+        let live_start = serde_json::json!({
+            "method": "exec_live_start",
+            "params": { "symbol": "NASDAQ:NVDA", "bars": bars, "target": "paper", "request": { "horizon_slices": 4 } }
+        });
+        let ls_resp: serde_json::Value =
+            serde_json::from_str(&invoke_json_str(&live_start.to_string())).expect("live start");
+        assert_eq!(ls_resp["ok"], true);
+        assert_eq!(ls_resp["result"]["total_slices"], 4);
+
+        let live_step = serde_json::json!({
+            "method": "exec_live_step",
+            "params": { "bars": bars, "current_price": 142.5 }
+        });
+        let st_resp: serde_json::Value =
+            serde_json::from_str(&invoke_json_str(&live_step.to_string())).expect("live step");
+        assert_eq!(st_resp["ok"], true);
+        assert_eq!(st_resp["result"]["completed_slices"], 1);
     }
 }

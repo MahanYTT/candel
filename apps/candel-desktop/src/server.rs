@@ -66,6 +66,11 @@ use candel_script::{
     DEFAULT_EMA_CROSS_SCRIPT, SAMPLE_PINE_V5_SCRIPT,
 };
 use candel_store::LocalCandleStore;
+use candel_stream::{
+    expand_candles_to_intrabar_ticks, pack_webgl2_viewport_instances, parse_exchange_ws_frame,
+    LiveRunnerStatus, LiveSorEngine, LiveSorStartRequest, LiveSorStepInput, NormalizedTickDto,
+    WebGl2ViewportPackDto,
+};
 use candel_sync::{
     derive_sync_key_and_channel, CrdtRegister, EncryptedSyncEnvelope, QuantHubKind,
     QuantHubPackage, QuantHubRegistry, SyncMergeSummary, SyncedWatchlistEntry, TearSheetBadge,
@@ -91,6 +96,7 @@ const FONT_INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.
 const FONT_INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
 const FONT_JETBRAINS_MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf");
 const MOBILE_HTML: &str = include_str!("../../candel-site/mobile/index.html");
+const DOCS_HTML: &str = include_str!("../../candel-site/docs/index.html");
 const MOBILE_MANIFEST: &str = include_str!("../../candel-site/mobile/manifest.webmanifest");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,6 +184,7 @@ pub struct WorkspaceInner {
     pub risk_config: RiskGuardrailsConfig,
     pub ui_prefs: serde_json::Value,
     pub replay: Option<(String, BarReplaySession)>,
+    pub live_sor: Option<LiveSorEngine>,
     pub update_state: UpdateState,
     pub ai_provider: Option<String>,
     pub ai_model: Option<String>,
@@ -402,6 +409,7 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
             risk_config: persisted.risk_config.unwrap_or_default(),
             ui_prefs: persisted.ui_prefs.unwrap_or_else(|| serde_json::json!({})),
             replay: None,
+            live_sor: None,
             update_state: UpdateState::Idle,
             ai_provider: saved_cfg.provider,
             ai_model: saved_cfg.model,
@@ -426,7 +434,7 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         wasm_registry: WasmPluginRegistry::new(data_dir.join("plugins")),
         http_client: reqwest::Client::builder()
             .timeout(Duration::from_secs(6))
-            .user_agent("Candel-Desktop/4.0 (https://candel.app)")
+            .user_agent("Candel-Desktop/6.0 (https://candel.app)")
             .build()
             .unwrap_or_else(|_| reqwest::Client::new()),
         ws_tx: ws_tx.clone(),
@@ -574,6 +582,15 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         .route("/api/alpha/run", post(api_alpha_run))
         .route("/api/macro/analyze", post(api_macro_analyze))
         .route("/api/fix/simulate", post(api_fix_simulate))
+        .route("/api/exec/live/start", post(api_exec_live_start))
+        .route("/api/exec/live/step", post(api_exec_live_step))
+        .route("/api/exec/live/stop", post(api_exec_live_stop))
+        .route(
+            "/api/stream/intrabar-ticks",
+            post(api_stream_intrabar_ticks),
+        )
+        .route("/api/stream/normalize", post(api_stream_normalize))
+        .route("/api/render/webgl2-pack", post(api_render_webgl2_pack))
         .route("/api/wasm/plugins", get(api_wasm_list_plugins))
         .route("/api/wasm/install", post(api_wasm_install_plugin))
         .route("/api/auth/status", get(api_auth_status))
@@ -606,6 +623,8 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
         .route("/api/v1/mobile/kill-switch", post(api_mobile_kill_switch))
         .route("/mobile", get(serve_mobile_html))
         .route("/mobile/", get(serve_mobile_html))
+        .route("/docs", get(serve_docs_html))
+        .route("/docs/", get(serve_docs_html))
         .route("/mobile/manifest.webmanifest", get(serve_mobile_manifest))
         .route("/manifest.webmanifest", get(serve_mobile_manifest))
         .route("/api/ai/mtf-prep", post(api_ai_mtf_prep))
@@ -5483,4 +5502,246 @@ async fn api_fix_simulate(
     .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
 
     Ok(Json(rep))
+}
+
+// ============================================================================
+// GENERATION III (v6.0.0 GA): LIVE TIME-STEPPING SOR, WS STREAM & WEBGL2 PACKER
+// ============================================================================
+
+#[derive(Deserialize)]
+struct DesktopLiveSorStartReq {
+    symbol: String,
+    #[serde(default = "default_live_tf")]
+    tf: String,
+    #[serde(default = "default_live_target")]
+    target: String,
+    #[serde(default)]
+    request: ExecAlgoRequest,
+}
+
+fn default_live_tf() -> String {
+    "15m".to_string()
+}
+
+fn default_live_target() -> String {
+    "paper".to_string()
+}
+
+async fn api_exec_live_start(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopLiveSorStartReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let sym_key = format!("{}:{}", sym.exchange, sym.ticker);
+    let (candles, _, _) = load_series(&state, &sym, tf, 360, false).await;
+
+    let report = simulate_execution_plan(&sym_key, &candles, &req.request)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let start_req = LiveSorStartRequest {
+        symbol: sym_key,
+        algo: req.request.algo,
+        side: req.request.side,
+        target_notional_usd: req.request.target_notional_usd,
+        horizon_slices: req.request.horizon_slices,
+        urgency: req.request.urgency,
+        max_pov_pct: req.request.max_pov_pct,
+        execution_target: req.target,
+    };
+    let runner =
+        LiveSorEngine::start(&start_req, &candles).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let snap = runner.snapshot();
+
+    if let Ok(mut guard) = state.inner.lock() {
+        guard.live_sor = Some(runner);
+    }
+
+    Ok(Json(serde_json::json!({
+        "session_id": snap.runner_id,
+        "completed_slices": snap.slices_completed,
+        "total_slices": snap.horizon_slices,
+        "report": report,
+        "snapshot": snap,
+    })))
+}
+
+#[derive(Deserialize)]
+struct DesktopLiveSorStepReq {
+    symbol: String,
+    #[serde(default = "default_live_tf")]
+    tf: String,
+    current_price: Option<f64>,
+}
+
+async fn api_exec_live_step(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopLiveSorStepReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let (candles, _, _) = load_series(&state, &sym, tf, 120, false).await;
+    let last_px = candles.last().map(|c| c.close.to_f64()).unwrap_or(100.0);
+    let avg_vol = if candles.is_empty() {
+        1_000.0
+    } else {
+        let pos: Vec<f64> = candles
+            .iter()
+            .map(|c| c.volume.to_f64())
+            .filter(|v| *v > 0.0)
+            .collect();
+        if pos.is_empty() {
+            1_000.0
+        } else {
+            pos.iter().sum::<f64>() / pos.len() as f64
+        }
+    };
+    let live_px = req
+        .current_price
+        .filter(|p| p.is_finite() && *p > 0.0)
+        .unwrap_or(last_px);
+
+    let mut guard = state
+        .inner
+        .lock()
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "workspace lock".into()))?;
+    let runner = guard.live_sor.as_mut().ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            "Live SOR session is not active".into(),
+        )
+    })?;
+
+    let snap = runner
+        .step(&LiveSorStepInput {
+            live_price: live_px,
+            live_bid: Some(live_px * 0.9999),
+            live_ask: Some(live_px * 1.0001),
+            bar_volume: avg_vol,
+            ofi_imbalance: 0.05,
+        })
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    Ok(Json(serde_json::json!({
+        "session_id": snap.runner_id,
+        "completed_slices": snap.slices_completed,
+        "total_slices": snap.horizon_slices,
+        "filled_pct": snap.completion_pct,
+        "latest_slice": snap.last_slice,
+        "active": snap.status == LiveRunnerStatus::Running,
+        "snapshot": snap,
+    })))
+}
+
+async fn api_exec_live_stop(
+    State(state): State<DesktopServerState>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let mut guard = state
+        .inner
+        .lock()
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "workspace lock".into()))?;
+    let snap = guard.live_sor.as_mut().map(|r| r.abort());
+    guard.live_sor = None;
+    Ok(Json(serde_json::json!({
+        "active": false,
+        "stopped": true,
+        "snapshot": snap,
+    })))
+}
+
+#[derive(Deserialize)]
+struct DesktopIntrabarReq {
+    symbol: String,
+    #[serde(default = "default_live_tf")]
+    tf: String,
+    bar_index: Option<usize>,
+    #[serde(default = "default_desktop_subdiv")]
+    subdivisions: usize,
+}
+
+fn default_desktop_subdiv() -> usize {
+    4
+}
+
+async fn api_stream_intrabar_ticks(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopIntrabarReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let sym_key = format!("{}:{}", sym.exchange, sym.ticker);
+    let (candles, _, _) = load_series(&state, &sym, tf, 360, false).await;
+    let idx = req
+        .bar_index
+        .map(|i| i.min(candles.len().saturating_sub(1)))
+        .unwrap_or_else(|| candles.len().saturating_sub(1));
+    let slice = if candles.is_empty() {
+        &[][..]
+    } else {
+        &candles[idx..=idx]
+    };
+    let ticks = expand_candles_to_intrabar_ticks(slice, req.subdivisions);
+    Ok(Json(serde_json::json!({
+        "symbol": sym_key,
+        "bar_index": idx,
+        "ticks": ticks,
+    })))
+}
+
+#[derive(Deserialize)]
+struct DesktopWsNormalizeReq {
+    raw_json: String,
+}
+
+async fn api_stream_normalize(
+    Json(req): Json<DesktopWsNormalizeReq>,
+) -> Result<Json<Vec<NormalizedTickDto>>, (StatusCode, String)> {
+    let ticks = parse_exchange_ws_frame(&req.raw_json).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(ticks))
+}
+
+#[derive(Deserialize)]
+struct DesktopWebGl2PackReq {
+    symbol: String,
+    #[serde(default = "default_live_tf")]
+    tf: String,
+    #[serde(default)]
+    start_idx: usize,
+    end_idx: Option<usize>,
+    #[serde(default = "default_desktop_max_gpu")]
+    max_gpu_instances: usize,
+}
+
+fn default_desktop_max_gpu() -> usize {
+    4096
+}
+
+async fn api_render_webgl2_pack(
+    State(state): State<DesktopServerState>,
+    Json(req): Json<DesktopWebGl2PackReq>,
+) -> Result<Json<WebGl2ViewportPackDto>, (StatusCode, String)> {
+    let sym = parse_user_symbol(&req.symbol)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
+    let tf = parse_timeframe(&req.tf)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
+    let (candles, _, _) = load_series(&state, &sym, tf, 360, false).await;
+    let end = req.end_idx.unwrap_or(candles.len());
+    Ok(Json(pack_webgl2_viewport_instances(
+        &candles,
+        req.start_idx,
+        end,
+        req.max_gpu_instances,
+    )))
+}
+
+async fn serve_docs_html() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        DOCS_HTML,
+    )
 }

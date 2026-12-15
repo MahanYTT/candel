@@ -1,0 +1,20 @@
+# Candel v6.0.0 GA — Docker Build Context Exclusions
+target/
+.git/
+.github/
+_site/
+dist/
+dist-installer/
+release-artifacts/
+candel_data/
+*.dmg
+*.exe
+*.AppImage
+*.deb
+*.tar.gz
+*.zip
+.env
+.env.*
+!deploy/.env.example
+.DS_Store
+Thumbs.db

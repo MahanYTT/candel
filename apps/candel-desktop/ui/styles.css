@@ -523,7 +523,20 @@ pre {
   overflow: hidden;
 }
 
+.chart-gl-layer,
+#chartGlCanvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  z-index: 0;
+}
+
 #chartCanvas {
+  position: relative;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;
@@ -2754,4 +2767,145 @@ select.text-input option {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ==========================================================================
+   GENERATION III (v6.0.0): WEBGL2 120 FPS CHART LAYER, LIVE WS TELEMETRY,
+   TIME-STEPPING LIVE ALGO SOR RUNNER & INTERACTIVE TICK/BAR REPLAY SCRUBBER
+   ========================================================================== */
+.gpu-ws-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 21px;
+  padding: 0 7.5px;
+  border-radius: 999px;
+  border: 1px solid rgba(20, 184, 151, 0.36);
+  background: rgba(20, 184, 151, 0.12);
+  color: #e6fcf5;
+  font-size: 10.2px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  white-space: nowrap;
+  pointer-events: auto;
+  transition: background 140ms ease, border-color 140ms ease, transform 100ms ease;
+}
+[data-theme="light"] .gpu-ws-badge {
+  color: #065f46;
+  background: rgba(20, 184, 151, 0.14);
+}
+.gpu-ws-badge:hover {
+  background: rgba(20, 184, 151, 0.22);
+  border-color: rgba(20, 184, 151, 0.56);
+}
+.gpu-ws-badge:active {
+  transform: scale(0.97);
+}
+.gpu-ws-badge.is-canvas2d {
+  border-color: rgba(180, 197, 255, 0.34);
+  background: rgba(180, 197, 255, 0.12);
+  color: var(--accent-pill);
+}
+.gpu-ws-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #14b897;
+  box-shadow: 0 0 8px #14b897;
+  flex-shrink: 0;
+  animation: gpuWsPulse 1.75s ease-in-out infinite;
+}
+.gpu-ws-badge.is-canvas2d .gpu-ws-dot {
+  background: var(--accent-pill);
+  box-shadow: 0 0 6px var(--accent-glow);
+}
+@keyframes gpuWsPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.84);
+  }
+}
+
+.replay-bar {
+  max-width: calc(100% - 20px);
+  gap: 5px;
+  padding: 0 10px;
+  overflow-x: auto;
+}
+.replay-bar::-webkit-scrollbar {
+  height: 0;
+}
+.replay-scrubber-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+}
+.replay-scrubber {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 112px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  outline: none;
+  cursor: pointer;
+}
+[data-theme="light"] .replay-scrubber {
+  background: rgba(0, 0, 0, 0.15);
+}
+.replay-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--accent-pill);
+  border: 1.5px solid #0a0a0a;
+  box-shadow: 0 0 8px var(--accent-glow);
+  cursor: pointer;
+  transition: transform 110ms ease;
+}
+.replay-scrubber::-webkit-slider-thumb:hover {
+  transform: scale(1.16);
+}
+.replay-pos-lbl {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent-pill);
+  white-space: nowrap;
+}
+
+#dock-exec .quant-sidebar {
+  padding: 6px 9px;
+  gap: 4px;
+  justify-content: flex-start;
+}
+#dock-exec .quant-sidebar select {
+  flex: 0 0 auto;
+}
+.exec-live-btn {
+  background: rgba(20, 184, 151, 0.14);
+  color: #14b897;
+  border: 1px solid rgba(20, 184, 151, 0.34);
+  font-weight: 600;
+}
+.exec-live-btn:hover {
+  background: rgba(20, 184, 151, 0.24);
+  color: #5eead4;
+}
+.exec-live-btn.is-running {
+  background: rgba(244, 63, 94, 0.18);
+  color: #fda4af;
+  border-color: rgba(244, 63, 94, 0.44);
+  box-shadow: 0 0 10px rgba(244, 63, 94, 0.22);
+}
+.exec-live-btn.is-running:hover {
+  background: rgba(244, 63, 94, 0.28);
+  color: #ffffff;
 }
