@@ -70,7 +70,7 @@
   const state = {
     symbol: "BTC/USDT",
     tf: "15m",
-    layers: { ema: true, liquidity: true, fib: true, rr: true },
+    layers: { ema: true, liquidity: true, fib: true, rr: false },
     bars: [],
     chgPct: null,
     prevDayPx: null,
@@ -941,13 +941,13 @@
         zStartIdx = bestDemandIdx >= 0 ? bestDemandIdx : swingLoIdx;
         zLo = bestDemandIdx >= 0 ? bars[bestDemandIdx].lo : swingLo;
         zHi = zLo + zoneHeight;
-        zLabel = `AI: Demand Zone (${fmt(zLo)} – ${fmt(zHi)})`;
+        zLabel = "Demand Zone";
       } else {
         isDemand = false;
         zStartIdx = bestSupplyIdx >= 0 ? bestSupplyIdx : swingHiIdx;
         zHi = bestSupplyIdx >= 0 ? bars[bestSupplyIdx].hi : swingHi;
         zLo = zHi - zoneHeight;
-        zLabel = `AI: Supply Zone (${fmt(zLo)} – ${fmt(zHi)})`;
+        zLabel = "Supply Zone";
       }
 
       const xZ = Math.max(8, Math.min(cw - 110, barToX(zStartIdx, lastIdx, rightAnchorX)));
@@ -1769,11 +1769,11 @@
 
   // Install snippet switcher + copy
   const SNIPPETS = {
-    desktop: "git clone https://github.com/MahanYTT/candel.git\ncd candel\ncargo run --release -p candel-desktop",
-    daemon: "git clone https://github.com/MahanYTT/candel.git\ncd candel\ncargo run --release -p candel-daemon",
-    test: "cargo fmt --all -- --check\ncargo clippy --workspace --all-targets -- -D warnings\ncargo test --workspace",
+    shell: "curl" + " -fsSL https://candel.app/install.sh | sh",
+    docker: "git clone https://github.com/MahanYTT/candel.git\ncd candel\ndocker compose up -d",
+    source: "git clone https://github.com/MahanYTT/candel.git\ncd candel\ncargo run --release -p candel-desktop",
   };
-  let activeTab = "desktop";
+  let activeTab = "shell";
   const codeEl = document.getElementById("install-cmd");
   document.querySelectorAll("[data-cmd]").forEach((btn) => {
     btn.addEventListener("click", () => {

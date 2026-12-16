@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Candel v6.1.0 — Institutional Rust Charting, WebGL2, Quant CLI/MCP, Macro RAG &amp; FIX 4.4 Terminal</title>
-  <meta name="description" content="Candel v6.1.0 GA — Native Rust &amp; WebGL2/WebGPU charting, 100% Live Multi-Venue Streaming, .clake L3 MBO Lakehouse, 3D SVI+SABR Options Vol Desk, Almgren-Chriss SOR &amp; TCA, 5-Agent Alpha Lab + HMM/BOCPD, Sovereign NSS Yield Curves &amp; Temporal RAG, FIX 4.4 + FIDO2 Prop CRO, candel CLI/MCP &amp; 1-Command Docker Self-Hosting." />
-  <meta property="og:title" content="Candel v6.1.0 — Institutional Rust Charting, Quant SDK, CLI/MCP &amp; FIX 4.4 Terminal" />
-  <meta property="og:description" content="Generation I–III 100% Shipped: Live Multi-Venue WS, WebGL2 GPU Engine, candel CLI + stdio MCP, 1-Command Cloud/Docker Stack, L3 .clake, 3D SVI+SABR, SOR/TCA, 5-Agent Alpha, NSS Temporal RAG &amp; FIX 4.4." />
+  <title>Candel — Open-Source Rust Charting &amp; Execution Terminal</title>
+  <meta name="description" content="Fast, open-source trading terminal built in Rust for desktop and web. Live market data, orderflow, backtesting, and local AI." />
+  <meta property="og:title" content="Candel — Open-Source Rust Charting &amp; Execution Terminal" />
+  <meta property="og:description" content="Fast, open-source trading terminal built in Rust for desktop and web. Live market data, orderflow, backtesting, and local AI." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://candel.app/" />
   <meta property="og:image" content="https://candel.app/og-card.svg" />
@@ -15,8 +15,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=13" />
-  <link rel="stylesheet" href="styles.css?v=13" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=14" />
+  <link rel="stylesheet" href="styles.css?v=14" />
 </head>
 <body>
   <header class="hb">
@@ -36,33 +36,28 @@
         <div class="hb-dock">
           <nav class="hb-links" aria-label="Primary">
             <span class="hb-pill" id="hb-pill" aria-hidden="true"></span>
-            <a class="hb-link" href="app/">Web App</a>
-            <a class="hb-link" href="docs/">Docs &amp; SDK</a>
-            <a class="hb-link" href="mobile/">Mobile</a>
-            <a class="hb-link" href="#institutional">Gen II–III Stack</a>
             <a class="hb-link" href="#features">Features</a>
-            <a class="hb-link" href="#download">Install</a>
-            <a class="hb-link" href="#faq">FAQ</a>
-            <a class="hb-link" href="https://github.com/MahanYTT/candel/blob/main/ROADMAP.md">Roadmap</a>
+            <a class="hb-link" href="#install">Install</a>
+            <a class="hb-link" href="docs/">Docs</a>
+            <a class="hb-link" href="app/">Web App</a>
           </nav>
           <span class="hb-sep" aria-hidden="true"></span>
-          <a class="hb-github" href="https://github.com/MahanYTT/candel/releases/tag/v6.1.0" target="_blank" rel="noopener">
+          <a class="hb-github" href="https://github.com/MahanYTT/candel" target="_blank" rel="noopener" aria-label="GitHub">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.54 2.87 8.39 6.84 9.75.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.36 1.12 2.94.86.09-.67.35-1.12.64-1.38-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.3 9.3 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.81-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.26 10.26 0 0 0 22 12.26C22 6.58 17.52 2 12 2z"/></svg>
-            <span>v6.1.0</span>
           </a>
         </div>
       </div>
 
       <div class="hb-right">
         <div class="theme-toggle" role="group" aria-label="Theme">
-          <button type="button" class="theme-opt" data-theme-set="light" aria-pressed="true" aria-label="Light mode">
+          <button type="button" class="theme-opt" data-theme-set="light" aria-pressed="false" aria-label="Light mode">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
           </button>
-          <button type="button" class="theme-opt" data-theme-set="dark" aria-pressed="false" aria-label="Dark mode">
+          <button type="button" class="theme-opt" data-theme-set="dark" aria-pressed="true" aria-label="Dark mode">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
           </button>
         </div>
-        <a class="hb-cta" data-smart-dl href="https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-Setup-windows-x86_64.exe">Download v6.1.0</a>
+        <a class="hb-cta" data-smart-dl href="https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-Setup-windows-x86_64.exe">Download</a>
       </div>
     </div>
   </header>
@@ -70,57 +65,27 @@
   <main>
     <section class="hero">
       <div class="wrap">
-        <div class="hero-meta" style="margin-top:0; margin-bottom:14px;">
-          <a href="https://github.com/MahanYTT/candel/releases/tag/v6.1.0" style="display:inline-flex; align-items:center; gap:8px; padding:5px 13px; border-radius:999px; border:1px solid var(--border-strong); background:var(--surface); color:var(--ink); font-weight:600;">
-            <span style="color:#14b897;">●</span> Candel v6.1.0 GA — 100% Live Multi-Venue Market Data, WebGL2, CLI/MCP, Cloud &amp; Docs
-          </a>
-        </div>
-        <h1>Your charts, AI, macro and institutional execution in one terminal.</h1>
-        <p class="hero-sub" style="max-width: 760px;">
-          Candel v6.1.0 GA — ~5 MB native Rust desktop app, zero-install WebGL2/WebGPU WebAssembly browser terminal (/app), interactive Docs &amp; Quant SDK (/docs), standalone <code>candel</code> CLI &amp; Claude/Cursor <code>stdio</code> MCP server, 1-command Docker/VPS stack, and 1-tap Kill-Switch Mobile Companion (/mobile).
+        <h1>Fast, open-source charting and execution.</h1>
+        <p class="hero-sub">
+          Native Rust terminal for desktop and web. Live market feeds, orderflow, backtesting, and local AI.
         </p>
         <div class="hero-actions">
           <a class="btn btn-dark" id="hero-dl-btn" data-smart-dl href="https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-Setup-windows-x86_64.exe">Download for Windows</a>
-          <a class="btn btn-light" href="app/">Launch Web Terminal</a>
-          <a class="btn btn-light" href="docs/">Docs &amp; SDK (/docs)</a>
-          <a class="btn btn-light" href="app/?dock=macro">Macro &amp; RAG Dock</a>
-          <a class="btn btn-light" href="app/?dock=fix">FIX 4.4 &amp; CRO Dock</a>
-          <a class="btn btn-light" href="mobile/">Mobile Companion</a>
+          <a class="btn btn-light" href="app/">Open Web App</a>
         </div>
 
-        <!-- Copyable 1-Command Installer Box -->
-        <div style="max-width: 620px; margin: 18px auto 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 14px; border-radius:12px; background:#0c0f15; color:#f3f5fa; border:1px solid rgba(180,197,255,0.28); font-family:'JetBrains Mono', ui-monospace, monospace; font-size:13px; text-align:left;">
-          <div style="overflow-x:auto; white-space:nowrap;">
-            <span style="color:#14b897; font-weight:700; user-select:none;">$&nbsp;</span><code id="hero-oneliner-code" style="color:#f3f5fa;">curl -fsSL https://candel.app/install.sh | sh</code>
-          </div>
-          <button type="button" id="copy-hero-oneliner" style="flex-shrink:0; background:#b4c5ff; color:#071028; border:none; border-radius:8px; padding:5px 11px; font-family:'JetBrains Mono', ui-monospace, monospace; font-size:11.5px; font-weight:700; cursor:pointer;">Copy</button>
-        </div>
-
-        <div class="hero-meta">
-          v6.1.0 GA installers (SHA-256 verified):
-          <a href="https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-Setup-windows-x86_64.exe" style="text-decoration:underline;">Windows (.exe)</a> ·
-          <a href="https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-macos-aarch64.dmg" style="text-decoration:underline;">macOS (.dmg)</a> ·
-          <a href="https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-linux-x86_64.AppImage" style="text-decoration:underline;">Linux (.AppImage)</a> ·
-          <a href="https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-linux-amd64.deb" style="text-decoration:underline;">Debian (.deb)</a> ·
-          <a href="https://github.com/MahanYTT/candel/releases/download/v6.1.0/candel-daemon-v6.1.0-linux-aarch64.tar.gz" style="text-decoration:underline;">ARM64 Daemon</a> ·
-          <a href="docs/" style="text-decoration:underline;">Docs &amp; SDK</a> ·
-          <a href="https://github.com/MahanYTT/candel/releases/tag/v6.1.0" style="text-decoration:underline;">Release v6.1.0</a>
-        </div>
-
-        <div class="app-stage" aria-label="Candel interactive terminal preview">
+        <div class="app-stage" aria-label="Candel live chart preview">
           <div class="app-topbar">
             <div class="app-topbar-left">
               <div class="win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-              <div class="seg-group" aria-label="Market Symbols">
-                <button class="seg-btn active" data-sym="BTC/USDT">BTC/USDT</button>
-                <button class="seg-btn" data-sym="ETH/USDT">ETH/USDT</button>
+              <div class="seg-group" aria-label="Symbols">
+                <button class="seg-btn active" data-sym="BTC/USDT">BTC</button>
+                <button class="seg-btn" data-sym="ETH/USDT">ETH</button>
                 <button class="seg-btn" data-sym="NVDA">NVDA</button>
                 <button class="seg-btn" data-sym="SP500">SP500</button>
                 <button class="seg-btn" data-sym="EUR/USD">EUR/USD</button>
-                <button class="seg-btn" data-sym="GOLD">GOLD</button>
               </div>
               <div class="seg-group" aria-label="Timeframes">
-                <button class="seg-btn" data-tf="1m">1m</button>
                 <button class="seg-btn" data-tf="5m">5m</button>
                 <button class="seg-btn active" data-tf="15m">15m</button>
                 <button class="seg-btn" data-tf="1H">1H</button>
@@ -128,7 +93,7 @@
               </div>
             </div>
             <div class="app-topbar-right">
-              <span class="venue-pill is-loading" id="hud-venue">● CONNECTING…</span>
+              <span class="venue-pill is-loading" id="hud-venue">● LIVE</span>
               <div class="hud-price-wrap">
                 <span class="hud-price" id="hud-price">—</span>
                 <span class="hud-chg up" id="hud-chg">LIVE</span>
@@ -137,8 +102,8 @@
           </div>
 
           <div class="app-workspace">
-            <div class="tool-rail" aria-label="Drawing tools">
-              <button class="tool-btn active" title="Drag Pan &amp; Crosshair (Double-click to reset view)">
+            <div class="tool-rail" aria-label="Tools">
+              <button class="tool-btn active" title="Pan &amp; Crosshair">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>
               </button>
               <button class="tool-btn" title="Trendline">
@@ -149,9 +114,6 @@
               </button>
               <button class="tool-btn" title="Zone">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="6" width="16" height="12" rx="2"/></svg>
-              </button>
-              <button class="tool-btn" title="Long / Short R:R">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
               </button>
             </div>
 
@@ -165,10 +127,9 @@
                   <span>V <strong>—</strong></span>
                 </div>
                 <div class="layer-pills">
-                  <button class="layer-pill on" data-layer="ema">EMA 14/34</button>
-                  <button class="layer-pill on" data-layer="liquidity">AI: Liquidity</button>
-                  <button class="layer-pill on" data-layer="fib">AI: Fibs</button>
-                  <button class="layer-pill on" data-layer="rr">AI: 2.5R</button>
+                  <button class="layer-pill on" data-layer="ema">EMA</button>
+                  <button class="layer-pill on" data-layer="fib">Fibs</button>
+                  <button class="layer-pill on" data-layer="liquidity">Zones</button>
                 </div>
               </div>
               <div class="canvas-box">
@@ -180,108 +141,22 @@
       </div>
     </section>
 
-    <section id="institutional" class="section">
-      <div class="wrap">
-        <div class="slug">/generation-iii · v6.1.0-ga</div>
-        <h2 class="section-title">Complete Generation I–III institutional stack. 100% pure Rust.</h2>
-        <p class="section-lead" style="max-width: 720px;">All 12 Institutional Phases plus Generation III Live Multi-Venue Streaming, WebGL2 GPU Charting, <code>candel</code> Quant CLI &amp; <code>stdio</code> MCP, and 1-Command Docker Self-Hosting — documented end-to-end at <a href="docs/" style="text-decoration:underline;">candel.app/docs</a>.</p>
-
-        <div class="spec-grid">
-          <div class="spec-cell">
-            <h3>wgpu .clake L3 MBO Lakehouse</h3>
-            <p>Lossless CLK1 Structure-of-Arrays L3 Market-By-Order replay, lock-free SPSC tick ring buffers, López de Prado VPIN &amp; information bars, and @compute WGSL 3D parameter cube sweeps.</p>
-          </div>
-          <div class="spec-cell">
-            <h3>3D SVI + SABR Options Vol Desk</h3>
-            <p>Arbitrage-free 119-node SVI &amp; SABR implied-vol surface (0DTE–180D), Barone-Adesi-Whaley American pricing, 1st–3rd order Greeks (Vanna, Charm, Vomma, Speed), and 5×7 Spot×IV stress matrices.</p>
-          </div>
-          <div class="spec-cell">
-            <h3>Almgren-Chriss Multi-Venue SOR &amp; TCA</h3>
-            <p>TWAP, intraday U-curve VWAP, POV, Iceberg, and Almgren-Chriss IS slicers with FIFO/OFI toxicity re-pegging, 9-venue Crypto + US Equities Smart Order Routing, and full post-trade TCA attribution.</p>
-          </div>
-          <div class="spec-cell">
-            <h3>5-Agent Alpha Lab + 3-State HMM/BOCPD</h3>
-            <p>Autonomous Hypothesis → Symbolic AST Genetic Evolver → Purged CPCV/DSR → 3× Spread Stress → Shadow-Paper pipeline, 6-Factor Barra Risk Neutralizer, and 3-State Gaussian HMM + BOCPD + GELU/tanh Tensor Regime Scorer.</p>
-          </div>
-          <div class="spec-cell">
-            <h3>Sovereign NSS Curves &amp; Temporal RAG</h3>
-            <p>Svensson 6-parameter US Treasury &amp; ECB Bund yield curves (1M–30Y) with FOMC/CPI shocks, 2s10s/3m10y &amp; Fed Net Liquidity, point-in-time SEC EDGAR + On-Chain Whale/Hyperliquid overlays, and &lt;= bar.timestamp_ns Zero-Lookahead Candle-Pinned Vector RAG.</p>
-          </div>
-          <div class="spec-cell">
-            <h3>FIX 4.4, FIDO2, CLI/MCP &amp; Cloud Stack</h3>
-            <p>Pure-Rust FIX 4.4 wire engine (35=A/0/2/D/8), FIDO2/TPM/Enclave attestation, QUIC mTLS 4-Pod CRO Crossing at Mid, standalone <code>candel</code> CLI + Claude/Cursor <code>stdio</code> MCP, and 1-command Docker / Caddy E2EE self-hosting.</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
     <section id="features" class="section">
       <div class="wrap">
-        <div class="slug">/features</div>
-        <h2 class="section-title">Everything in sync. Down to the nanosecond.</h2>
-        <p class="section-lead">Built in Rust from the ground up: WebGL2/WebGPU charting, live WebSocket streaming, BYOK AI + MCP tools, zero-lookahead Temporal RAG, and hardware-attested execution.</p>
+        <h2 class="section-title">Built for speed and clarity.</h2>
 
         <div class="bento-grid">
           <div class="bento-tile">
             <div class="tile-stage">
-              <div class="prov-pills">
-                <button class="prov-pill active" data-prov="openai">OpenAI</button>
-                <button class="prov-pill" data-prov="anthropic">Anthropic</button>
-                <button class="prov-pill" data-prov="gemini">Gemini</button>
-                <button class="prov-pill" data-prov="ollama">Ollama</button>
-                <button class="prov-pill" data-prov="offline">Offline</button>
-              </div>
-              <div class="prov-readout">
-                <div class="prov-row">
-                  <span style="color: var(--ink-muted);">MODEL</span>
-                  <strong id="prov-model">gpt-4o</strong>
-                </div>
-                <div class="prov-row">
-                  <span style="color: var(--ink-muted);">MODE</span>
-                  <span id="prov-mode">BYOK · Dual-Modal</span>
-                </div>
-                <div class="prov-row">
-                  <span style="color: var(--ink-muted);">STATUS</span>
-                  <span class="status-dot" id="prov-lat">420 ms</span>
-                </div>
-              </div>
-            </div>
-            <div>
-              <div class="tile-caption">Bring any model, connect Claude/Cursor via MCP, or run offline.</div>
-              <div class="tile-sub">Connect OpenAI, Anthropic, Gemini, OpenRouter, Ollama, or vLLM with 1-click /v1/models discovery, or expose Candel's engines directly to Claude Desktop &amp; Cursor via <code>candel mcp</code>.</div>
-            </div>
-          </div>
-
-          <div class="bento-tile">
-            <div class="tile-stage">
               <div class="search-input-wrap">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7e8699" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input id="demo-search" type="text" placeholder="Search live symbols (BTC, NVDA, SP500, GOLD), macro, or FIX..." />
+                <input id="demo-search" type="text" placeholder="Search BTC, NVDA, SP500, GOLD, EUR/USD..." />
               </div>
               <div class="search-results" id="demo-results"></div>
             </div>
             <div>
-              <div class="tile-caption">Search live venues &amp; deep-link every institutional desk.</div>
-              <div class="tile-sub">Click any live symbol row to load real-time candles above, or jump straight into Sovereign NSS Macro &amp; Temporal RAG (?dock=macro), FIX 4.4 &amp; CRO Crossing (?dock=fix), and <a href="docs/">Docs &amp; Quant SDK (/docs)</a>.</div>
-            </div>
-          </div>
-
-          <div class="bento-tile">
-            <div class="tile-stage dark-stage">
-              <div class="api-log">
-                <div><span class="api-ok">POST</span> /api/v1/macro/analyze · /api/v1/fix/simulate <span class="api-ok">200 OK</span></div>
-                <div class="api-dim">NSS 2s10s: +18.4 bps · Temporal RAG: &lt;= bar.ts_ns (0 leak)</div>
-                <div class="api-dim">FIX 4.4 (35=D→8) · FIDO2 attested · CRO Internal Cross @ Mid</div>
-                <div class="api-hi" style="margin-top:8px;" id="bt-summary">EMA 9/21 · Computing on live OHLCV…</div>
-              </div>
-              <div class="mc-bar-wrap">
-                <span class="api-dim">v6.1.0 Live Zero-lookahead &amp; FIX 4.4 engine</span>
-                <button class="mini-run-btn" id="rerun-bt">Cycle EMA</button>
-              </div>
-            </div>
-            <div>
-              <div class="tile-caption">Deterministic backtests on live OHLCV, CLI workflows &amp; FIX 4.4.</div>
-              <div class="tile-sub">Run sandboxed Pine v5 &amp; Candel Script, <code>#![no_std]</code> <code>.wasm</code> indicators, <code>candel backtest</code> / <code>candel alpha</code> / <code>candel fix</code> CLI runs, and hardware-attested FIX 4.4 drop-copy reconciliation.</div>
+              <div class="tile-caption">Live multi-venue feeds.</div>
+              <div class="tile-sub">Stream real-time crypto, equities, indices, commodities, and FX with zero setup.</div>
             </div>
           </div>
 
@@ -290,191 +165,130 @@
               <div class="layer-list">
                 <div class="layer-row">
                   <div>
-                    <div class="layer-name">AI: Liquidity</div>
-                    <div class="layer-meta">Real swing demand &amp; supply zones</div>
+                    <div class="layer-name">Liquidity Zones</div>
+                    <div class="layer-meta">Swing demand &amp; supply clusters</div>
                   </div>
-                  <button class="switch on" data-switch="liquidity" aria-label="Toggle AI Liquidity"></button>
+                  <button class="switch on" data-switch="liquidity" aria-label="Toggle Liquidity Zones"></button>
                 </div>
                 <div class="layer-row">
                   <div>
-                    <div class="layer-name">AI: Structure</div>
-                    <div class="layer-meta">Visible Swing High/Low Fibs</div>
+                    <div class="layer-name">Fibonacci Levels</div>
+                    <div class="layer-meta">Visible swing retracements</div>
                   </div>
-                  <button class="switch on" data-switch="fib" aria-label="Toggle AI Structure"></button>
+                  <button class="switch on" data-switch="fib" aria-label="Toggle Fibonacci Levels"></button>
                 </div>
                 <div class="layer-row">
                   <div>
-                    <div class="layer-name">AI: Scenarios</div>
-                    <div class="layer-meta">ATR-14 calibrated 2.5R plans</div>
+                    <div class="layer-name">2.5R Risk Plan</div>
+                    <div class="layer-meta">ATR-calibrated stop &amp; target</div>
                   </div>
-                  <button class="switch on" data-switch="rr" aria-label="Toggle AI Scenarios"></button>
+                  <button class="switch" data-switch="rr" aria-label="Toggle 2.5R Plan"></button>
                 </div>
               </div>
             </div>
             <div>
-              <div class="tile-caption">AI draws on isolated layers you control.</div>
-              <div class="tile-sub">Toggle, promote, or clear AI drawings and point-in-time SEC EDGAR / On-Chain Whale overlays in one click without touching your own work.</div>
+              <div class="tile-caption">Isolated AI overlays.</div>
+              <div class="tile-sub">Toggle or clear AI levels anytime without touching your own drawings.</div>
             </div>
           </div>
-        </div>
 
-        <div class="spec-grid">
-          <div class="spec-cell">
-            <h3>XChaCha20-Poly1305 &amp; FIDO2 Vault</h3>
-            <p>Zero telemetry, atomic 0600 13-service API Key Vault, blinded E2EE CRDT sync, and FIDO2/YubiKey + TPM 2.0 + Secure Enclave attestation.</p>
+          <div class="bento-tile">
+            <div class="tile-stage">
+              <div class="prov-pills">
+                <button class="prov-pill active" data-prov="openai">OpenAI</button>
+                <button class="prov-pill" data-prov="anthropic">Anthropic</button>
+                <button class="prov-pill" data-prov="gemini">Gemini</button>
+                <button class="prov-pill" data-prov="ollama">Ollama</button>
+              </div>
+              <div class="prov-readout">
+                <div class="prov-row">
+                  <span style="color: var(--ink-muted);">MODEL</span>
+                  <strong id="prov-model">gpt-4o</strong>
+                </div>
+                <div class="prov-row">
+                  <span style="color: var(--ink-muted);">MODE</span>
+                  <span id="prov-mode">BYOK · Vision</span>
+                </div>
+                <div class="prov-row">
+                  <span style="color: var(--ink-muted);">LATENCY</span>
+                  <span class="status-dot" id="prov-lat">420 ms</span>
+                </div>
+              </div>
+            </div>
+            <div>
+              <div class="tile-caption">Bring your own model.</div>
+              <div class="tile-sub">Use your own API keys, run local Ollama models offline, or connect Claude and Cursor via MCP.</div>
+            </div>
           </div>
-          <div class="spec-cell">
-            <h3>WebGL2 GPU &amp; ~5 MB Native Shell</h3>
-            <p>60–120 FPS hardware-accelerated WebGL2/wgpu viewport inside a frameless native desktop shell with synced 1×1, 2×1, and 2×2 multi-chart grids.</p>
-          </div>
-          <div class="spec-cell">
-            <h3>1e-8 fixed-point market math</h3>
-            <p>Exact 1e-8 integer pricing and deterministic modulo-256 FIX 4.4 wire framing eliminate floating-point drift across backtests and live routing.</p>
-          </div>
-          <div class="spec-cell">
-            <h3>CLI, stdio MCP &amp; .wasm SDK</h3>
-            <p>First-class <code>candel</code> CLI, Claude Desktop &amp; Cursor <code>stdio</code> MCP integration, and <code>#![no_std]</code> Rust <code>on_bar()</code> WebAssembly plugins.</p>
-          </div>
-          <div class="spec-cell">
-            <h3>Mobile 1-Tap Kill-Switch</h3>
-            <p>Installable OLED PWA (/mobile) monitoring live equity, uPnL, and alerts with 1-tap Flatten All &amp; Pre-Trade RiskEngine Lockout across paired nodes.</p>
-          </div>
-          <div class="spec-cell">
-            <h3>1-Command Docker, Brew &amp; Winget</h3>
-            <p>Deploy anywhere via <code>curl -fsSL https://candel.app/install.sh | sh</code>, Homebrew, Winget, or <code>docker compose up -d</code> with Caddy auto-TLS.</p>
+
+          <div class="bento-tile">
+            <div class="tile-stage dark-stage">
+              <div class="api-log">
+                <div><span class="api-ok">WASM</span> 120 FPS WebGL2 · Fixed-point 1e-8 pricing</div>
+                <div class="api-dim">L2 DOM · Footprints · 3D Options Vol · Smart Order Routing</div>
+                <div class="api-hi" style="margin-top:10px;" id="bt-summary">EMA 9/21 · Computing on live bars…</div>
+              </div>
+              <div class="mc-bar-wrap">
+                <span class="api-dim">Zero-lookahead live bar engine</span>
+                <button class="mini-run-btn" id="rerun-bt">Cycle EMA</button>
+              </div>
+            </div>
+            <div>
+              <div class="tile-caption">Instant backtesting &amp; execution.</div>
+              <div class="tile-sub">Run Pine v5, Candel Script, and WebAssembly indicators on live candles in milliseconds.</div>
+            </div>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="download" class="section">
+    <section id="install" class="section">
       <div class="wrap">
-        <div class="slug">/install &amp; build · v6.1.0</div>
         <div class="install-card">
           <div>
-            <h2 class="section-title" style="font-size: clamp(1.5rem, 2.6vw, 2rem);">Install or build v6.1.0 in seconds.</h2>
-            <p class="section-lead" style="margin-bottom: 14px;">Install prebuilt SHA-256 verified binaries via <code>install.sh</code>, Homebrew, Winget, or Docker Compose — or compile from source with standard Cargo.</p>
-            <div style="display:flex; gap:10px; flex-wrap:wrap;">
-              <a class="btn btn-dark btn-sm" href="docs/">Open Docs &amp; Quant SDK</a>
-              <a class="btn btn-light btn-sm" href="https://github.com/MahanYTT/candel/releases/tag/v6.1.0">View v6.1.0 Release</a>
+            <h2 class="section-title" style="font-size: clamp(1.45rem, 2.4vw, 1.9rem); margin-bottom: 10px;">Install in one command.</h2>
+            <p class="section-lead" style="margin-bottom: 18px;">
+              ~5 MB native app for Windows, macOS, and Linux — or self-host anywhere with Docker.
+            </p>
+            <div class="platform-links">
+              <a href="https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-Setup-windows-x86_64.exe">Windows (.exe)</a>
+              <span>·</span>
+              <a href="https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-macos-aarch64.dmg">macOS (.dmg)</a>
+              <span>·</span>
+              <a href="https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-linux-x86_64.AppImage">Linux (.AppImage)</a>
+              <span>·</span>
+              <a href="https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-linux-amd64.deb">Debian (.deb)</a>
             </div>
           </div>
           <div class="cmd-box">
             <div class="cmd-box-bar">
               <div class="seg-group">
-                <button class="seg-btn active" data-cmd="desktop">Desktop</button>
-                <button class="seg-btn" data-cmd="daemon">Daemon</button>
-                <button class="seg-btn" data-cmd="test">Test</button>
+                <button class="seg-btn active" data-cmd="shell">Shell</button>
+                <button class="seg-btn" data-cmd="docker">Docker</button>
+                <button class="seg-btn" data-cmd="source">Cargo</button>
               </div>
               <button class="copy-btn" id="copy-cmd">Copy</button>
             </div>
-            <pre><code id="install-cmd">git clone https://github.com/MahanYTT/candel.git
-cd candel
-cargo run --release -p candel-desktop</code></pre>
+            <pre><code id="install-cmd">curl -fsSL https://candel.app/install.sh | sh</code></pre>
           </div>
         </div>
       </div>
     </section>
-
-    <section id="faq" class="section">
-      <div class="wrap">
-        <div class="slug">/faq</div>
-        <h2 class="section-title" style="margin-bottom: 24px;">Common questions</h2>
-        <div class="faq-list">
-          <div class="faq-item is-open">
-            <button type="button" class="faq-trigger" aria-expanded="true">
-              <span>Is Candel v6.1.0 completely free and open source?</span>
-              <span class="faq-icon" aria-hidden="true"></span>
-            </button>
-            <div class="faq-body">
-              <div class="faq-inner">
-                <p>Yes. Candel v6.1.0 GA is licensed under GNU AGPL-3.0-or-later. All Generation I, II, and III features — including WebGL2 GPU charting, live multi-venue streaming, .clake L3 MBO Lakehouse, 3D SVI+SABR Options Vol Desk, Almgren-Chriss SOR &amp; TCA, 5-Agent Alpha Lab, Sovereign NSS Yield Curves &amp; Temporal RAG, FIX 4.4 + FIDO2 Prop CRO Mesh, and the <code>candel</code> CLI/MCP server — are free and open source with zero paywalled limits.</p>
-              </div>
-            </div>
-          </div>
-          <div class="faq-item">
-            <button type="button" class="faq-trigger" aria-expanded="false">
-              <span>How do I connect Candel to Claude Desktop, Cursor, or self-host via Docker?</span>
-              <span class="faq-icon" aria-hidden="true"></span>
-            </button>
-            <div class="faq-body">
-              <div class="faq-inner">
-                <p>Install via <code>curl -fsSL https://candel.app/install.sh | sh</code> (or Homebrew/Winget), add <code>{"command": "candel", "args": ["mcp"]}</code> to <code>claude_desktop_config.json</code> or <code>.cursor/mcp.json</code>, or run <code>docker compose up -d</code> on any Raspberry Pi 5 or VPS. Full copy-paste snippets are in <a href="docs/">candel.app/docs/</a>.</p>
-              </div>
-            </div>
-          </div>
-          <div class="faq-item">
-            <button type="button" class="faq-trigger" aria-expanded="false">
-              <span>What platforms and institutional wire protocols are supported?</span>
-              <span class="faq-icon" aria-hidden="true"></span>
-            </button>
-            <div class="faq-body">
-              <div class="faq-inner">
-                <p>Windows (.exe Setup &amp; Winget), macOS (.dmg app bundle &amp; Homebrew), Linux (.AppImage, .deb &amp; POSIX install.sh), zero-install WebGL2/WebGPU WebAssembly (/app), installable OLED Mobile PWA (/mobile), and Docker / headless x86_64 &amp; ARM64 candel-daemon — complete with pure-Rust FIX 4.4 wire framing, QUIC/TLS 1.3 mTLS Prop CRO Mesh, and live multi-venue REST/WebSocket feeds.</p>
-              </div>
-            </div>
-          </div>
-          <div class="faq-item">
-            <button type="button" class="faq-trigger" aria-expanded="false">
-              <span>Does Candel collect my data or API keys?</span>
-              <span class="faq-icon" aria-hidden="true"></span>
-            </button>
-            <div class="faq-body">
-              <div class="faq-inner">
-                <p>No. Credentials stay strictly on your machine inside Candel's atomic 0600 API Key Vault with FIDO2 / YubiKey, Windows Hello TPM 2.0, and macOS Secure Enclave cryptographic attestation, blinded XChaCha20-Poly1305 CRDT workspace sync, and optional self-hosted Mailcow SMTPS (:465) / STARTTLS (:587) OTP verification.</p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <div class="wrap">
-      <section class="closing-cta">
-        <h2>Run the full v6.1.0 institutional desk today.</h2>
-        <p>Free forever. Native for Windows, macOS, Linux, Docker, CLI/MCP, WebAssembly, and Mobile.</p>
-        <div class="hero-actions">
-          <a class="btn btn-dark" id="closing-dl-btn" data-smart-dl href="https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-Setup-windows-x86_64.exe">Download for Windows</a>
-          <a class="btn btn-light" href="app/">Launch in Browser</a>
-          <a class="btn btn-light" href="docs/">Docs &amp; Quant SDK</a>
-          <a class="btn btn-light" href="https://github.com/MahanYTT/candel/releases/tag/v6.1.0">Release v6.1.0</a>
-        </div>
-      </section>
-    </div>
   </main>
 
   <footer>
     <div class="wrap footer-row">
-      <div>&copy; 2026 <strong>MahanYTT</strong> · Candel v6.1.0 GA (candel.app) · GNU AGPL-3.0-or-later</div>
+      <div>&copy; 2026 <strong>MahanYTT</strong> · AGPL-3.0</div>
       <div class="footer-links">
-        <a href="docs/">Docs &amp; SDK</a>
         <a href="app/">Web App</a>
-        <a href="mobile/">Mobile PWA</a>
+        <a href="mobile/">Mobile</a>
+        <a href="docs/">Docs</a>
         <a href="https://github.com/MahanYTT/candel">GitHub</a>
-        <a href="https://github.com/MahanYTT/candel/releases/tag/v6.1.0">v6.1.0 Release</a>
-        <a href="https://github.com/MahanYTT/candel/blob/main/ROADMAP.md">Roadmap (100%)</a>
-        <a href="https://github.com/MahanYTT/candel/blob/main/LICENSE">License</a>
+        <a href="https://github.com/MahanYTT/candel/releases/latest">Releases</a>
       </div>
     </div>
   </footer>
 
-  <script src="app.js?v=13"></script>
-  <script>
-    (function () {
-      const btn = document.getElementById("copy-hero-oneliner");
-      const code = document.getElementById("hero-oneliner-code");
-      if (btn && code) {
-        btn.addEventListener("click", () => {
-          const text = code.textContent || "curl -fsSL https://candel.app/install.sh | sh";
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(() => {
-              btn.textContent = "Copied ✓";
-              setTimeout(() => { btn.textContent = "Copy"; }, 1500);
-            });
-          }
-        });
-      }
-    })();
-  </script>
+  <script src="app.js?v=14"></script>
 </body>
 </html>
