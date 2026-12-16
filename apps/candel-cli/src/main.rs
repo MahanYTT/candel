@@ -1,7 +1,7 @@
 // Candel (https://candel.app) — Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
-//! `candel` — Developer `.wasm` Plugin SDK, Headless Quant Runner & Native `stdio` MCP CLI (`v6.0.0` GA).
+//! `candel` — Developer `.wasm` Plugin SDK, Headless Quant Runner & Native `stdio` MCP CLI (`v6.1.0` GA).
 
 pub mod mcp_stdio;
 pub mod quant_cmd;
@@ -20,7 +20,7 @@ use wasm_sdk::{
     DEFAULT_FUEL_LIMIT_PER_BAR, DEFAULT_VERIFY_BARS,
 };
 
-pub const CANDEL_VERSION_BANNER: &str = "candel 6.0.0 (AGPL-3.0-or-later · MahanYTT)";
+pub const CANDEL_VERSION_BANNER: &str = "candel 6.1.0 (AGPL-3.0-or-later · MahanYTT)";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CliCommand {
@@ -763,7 +763,7 @@ mod tests {
         let ver_cmd = parse_cli_args(&args(&["--version"])).expect("parse --version");
         assert_eq!(ver_cmd, CliCommand::Version);
         let ver_out = execute_cli_command(ver_cmd).expect("exec --version");
-        assert_eq!(ver_out, "candel 6.0.0 (AGPL-3.0-or-later · MahanYTT)");
+        assert_eq!(ver_out, "candel 6.1.0 (AGPL-3.0-or-later · MahanYTT)");
 
         let help_cmd = parse_cli_args(&args(&["--help"])).expect("parse --help");
         assert_eq!(help_cmd, CliCommand::Help);
@@ -1016,7 +1016,7 @@ mod tests {
         assert_eq!(init_val["result"]["protocolVersion"], "2024-11-05");
         assert!(init_val["result"]["capabilities"]["tools"].is_object());
         assert_eq!(init_val["result"]["serverInfo"]["name"], "candel-mcp");
-        assert_eq!(init_val["result"]["serverInfo"]["version"], "6.0.0");
+        assert_eq!(init_val["result"]["serverInfo"]["version"], "6.1.0");
 
         // `ping`
         let ping_req = json!({"jsonrpc": "2.0", "id": "ping-1", "method": "ping"}).to_string();

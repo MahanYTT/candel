@@ -65,127 +65,127 @@ pub const DEFAULT_INSTRUMENTS: &[InstrumentInfo] = &[
 
 pub fn builtin_watchlist() -> Vec<InstrumentInfo> {
     vec![
-        // Stocks & ETFs
+        // Stocks & ETFs (Dec 2026 calibrated fallback levels)
         InstrumentInfo {
             symbol: Symbol::new("NASDAQ", "NVDA"),
             name: "NVIDIA Corp.",
             asset_class: AssetClass::Stock,
-            seed_price: 138.50,
+            seed_price: 121.30,
         },
         InstrumentInfo {
             symbol: Symbol::new("NASDAQ", "AAPL"),
             name: "Apple Inc.",
             asset_class: AssetClass::Stock,
-            seed_price: 232.40,
+            seed_price: 327.68,
         },
         InstrumentInfo {
             symbol: Symbol::new("NASDAQ", "MSFT"),
             name: "Microsoft Corp.",
             asset_class: AssetClass::Stock,
-            seed_price: 428.80,
+            seed_price: 423.49,
         },
         InstrumentInfo {
             symbol: Symbol::new("NASDAQ", "TSLA"),
             name: "Tesla Inc.",
             asset_class: AssetClass::Stock,
-            seed_price: 345.20,
+            seed_price: 370.24,
         },
         InstrumentInfo {
             symbol: Symbol::new("NASDAQ", "AMZN"),
             name: "Amazon.com Inc.",
             asset_class: AssetClass::Stock,
-            seed_price: 214.90,
+            seed_price: 251.16,
         },
         InstrumentInfo {
             symbol: Symbol::new("NASDAQ", "META"),
             name: "Meta Platforms",
             asset_class: AssetClass::Stock,
-            seed_price: 608.10,
+            seed_price: 667.68,
         },
         InstrumentInfo {
             symbol: Symbol::new("NASDAQ", "GOOGL"),
             name: "Alphabet Inc.",
             asset_class: AssetClass::Stock,
-            seed_price: 184.60,
+            seed_price: 263.90,
         },
         InstrumentInfo {
             symbol: Symbol::new("NASDAQ", "AMD"),
             name: "AMD Inc.",
             asset_class: AssetClass::Stock,
-            seed_price: 139.20,
+            seed_price: 442.58,
         },
         InstrumentInfo {
             symbol: Symbol::new("NASDAQ", "PLTR"),
             name: "Palantir Tech.",
             asset_class: AssetClass::Stock,
-            seed_price: 72.40,
+            seed_price: 178.61,
         },
         InstrumentInfo {
             symbol: Symbol::new("NASDAQ", "NFLX"),
             name: "Netflix Inc.",
             asset_class: AssetClass::Stock,
-            seed_price: 912.00,
+            seed_price: 58.51,
         },
         InstrumentInfo {
             symbol: Symbol::new("NASDAQ", "COIN"),
             name: "Coinbase Global",
             asset_class: AssetClass::Stock,
-            seed_price: 298.50,
+            seed_price: 88.77,
         },
         InstrumentInfo {
             symbol: Symbol::new("AMEX", "SPY"),
             name: "SPDR S&P 500 ETF",
             asset_class: AssetClass::Etf,
-            seed_price: 604.25,
+            seed_price: 688.57,
         },
         InstrumentInfo {
             symbol: Symbol::new("NASDAQ", "QQQ"),
             name: "Invesco QQQ ETF",
             asset_class: AssetClass::Etf,
-            seed_price: 526.80,
+            seed_price: 626.53,
         },
         // Crypto Spot
         InstrumentInfo {
             symbol: Symbol::new("BINANCE", "BTCUSDT"),
             name: "Bitcoin / USDT",
             asset_class: AssetClass::Crypto,
-            seed_price: 96_400.0,
+            seed_price: 43_853.0,
         },
         InstrumentInfo {
             symbol: Symbol::new("BINANCE", "ETHUSDT"),
             name: "Ethereum / USDT",
             asset_class: AssetClass::Crypto,
-            seed_price: 3_620.0,
+            seed_price: 1_369.0,
         },
         InstrumentInfo {
             symbol: Symbol::new("BINANCE", "SOLUSDT"),
             name: "Solana / USDT",
             asset_class: AssetClass::Crypto,
-            seed_price: 224.50,
+            seed_price: 55.01,
         },
         InstrumentInfo {
             symbol: Symbol::new("BINANCE", "BNBUSDT"),
             name: "BNB / USDT",
             asset_class: AssetClass::Crypto,
-            seed_price: 705.00,
+            seed_price: 426.55,
         },
         InstrumentInfo {
             symbol: Symbol::new("BINANCE", "XRPUSDT"),
             name: "XRP / USDT",
             asset_class: AssetClass::Crypto,
-            seed_price: 2.38,
+            seed_price: 0.733,
         },
         InstrumentInfo {
             symbol: Symbol::new("BINANCE", "AVAXUSDT"),
             name: "Avalanche / USDT",
             asset_class: AssetClass::Crypto,
-            seed_price: 48.60,
+            seed_price: 5.61,
         },
         InstrumentInfo {
             symbol: Symbol::new("BINANCE", "DOGEUSDT"),
             name: "Dogecoin / USDT",
             asset_class: AssetClass::Crypto,
-            seed_price: 0.415,
+            seed_price: 0.0437,
         },
     ]
 }
@@ -197,6 +197,7 @@ pub fn classify_symbol(symbol: &Symbol) -> AssetClass {
     if ex == "BINANCE"
         || ex == "COINBASE"
         || ex == "CRYPTO"
+        || (ex == "HYPERLIQUID" && !tk.starts_with("XYZ:"))
         || tk.ends_with("USDT")
         || tk.ends_with("USDC")
         || tk.ends_with("-USD")
@@ -204,7 +205,18 @@ pub fn classify_symbol(symbol: &Symbol) -> AssetClass {
         AssetClass::Crypto
     } else if matches!(
         tk.as_str(),
-        "SPY" | "QQQ" | "IWM" | "DIA" | "GLD" | "TLT" | "VOO"
+        "SPY"
+            | "QQQ"
+            | "IWM"
+            | "DIA"
+            | "GLD"
+            | "TLT"
+            | "VOO"
+            | "SMH"
+            | "TQQQ"
+            | "SOXL"
+            | "XLE"
+            | "XBI"
     ) {
         AssetClass::Etf
     } else {
@@ -244,7 +256,7 @@ pub fn parse_user_symbol(raw: &str) -> Option<Symbol> {
 }
 
 /// Unified multi-asset historical & live candle router across Stocks (Yahoo Finance)
-/// and Crypto (Binance with automatic Coinbase fallback for US/451 regions).
+/// and Crypto (`data-api.binance.vision` primary with automatic `api.binance.com` & Coinbase fallback).
 #[derive(Debug, Clone, Default)]
 pub struct MarketRouter {
     pub binance: BinanceFeed,
@@ -305,7 +317,7 @@ impl MarketRouter {
                     });
                 }
 
-                // Try Binance primary, fallback to Coinbase automatically (e.g. HTTP 451 geo-block)
+                // Try Binance Vision / Binance primary, fallback to Coinbase automatically
                 let binance_ticker = symbol.ticker.replace(['-', '/'], "");
                 match self
                     .binance

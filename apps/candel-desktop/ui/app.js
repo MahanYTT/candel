@@ -1,4 +1,4 @@
-/* Candel v6.0.0 Desktop & WASM/WebGL2 120 FPS Frontend Engine — Hardware-Accelerated Instanced Charting + Multi-Exchange Live WS + Live Algo SOR + Tick/Bar Replay Scrubber */
+/* Candel v6.1.0 Desktop & WASM/WebGL2 120 FPS Frontend Engine — Hardware-Accelerated Instanced Charting + Multi-Exchange Live WS + Live Algo SOR + Tick/Bar Replay Scrubber */
 (() => {
   "use strict";
 
@@ -242,17 +242,17 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     selectedDrawingId: null,
     hoveredPaperLine: null,
 
-    // v6.0.0 WebGL2 120 FPS Renderer + Multi-Exchange Live WS Telemetry
+    // v6.1.0 WebGL2 120 FPS Renderer + Real Multi-Venue Live WS Telemetry
     webgl2Supported: false,
     webgl2Enabled: true,
     webgl2Active: false,
     webgl2RendererName: "WebGL2",
     renderFps: 120,
     liveStreamEnabled: true,
-    liveWsVenue: "QUANT PULSE",
+    liveWsVenue: "HYPERLIQUID L1 WS",
     liveWsConnected: false,
     lastExternalWsTickMs: 0,
-    liveTicksPerSec: 2.2,
+    liveTicksPerSec: 0,
     liveMicroPrice: null,
     liveBestBid: null,
     liveBestAsk: null,
@@ -480,7 +480,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       const spanSec = Math.max(0.45, (nowMs - state.tickTimestamps[0]) / 1000);
       state.liveTicksPerSec = (state.tickTimestamps.length - 1) / spanSec;
     } else {
-      state.liveTicksPerSec = Math.max(state.liveTicksPerSec || 2.2, 1.0);
+      state.liveTicksPerSec = state.tickTimestamps.length / 3.0;
     }
   }
 
@@ -592,28 +592,90 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     }
   }
 
+  const HIP3_DIRECT_TICKERS = new Set([
+    "NVDA", "AAPL", "MSFT", "TSLA", "META", "GOOGL", "AMZN", "AMD", "NFLX",
+    "PLTR", "COIN", "HOOD", "MSTR", "ORCL", "INTC", "AVGO", "ASML", "ARM",
+    "TSM", "MU", "SMCI", "SP500", "XYZ100", "TQQQ", "SMH", "SOXL", "SOXS",
+    "TLT", "XLE", "XBI", "GOLD", "SILVER", "CL", "BRENTOIL", "NATGAS",
+    "DXY", "VIX", "COST", "LLY", "BABA", "GME", "DKNG", "MRVL", "RKLB",
+    "DELL", "IBM", "NOW", "QCOM", "AMAT", "NET", "CRWD", "RDDT", "MRNA",
+    "CVX", "LRCX", "SNOW", "PANW", "RBLX", "APP", "TTWO", "RIVN", "COPPER",
+    "PLATINUM", "PALLADIUM", "JP225", "NIFTY",
+  ]);
+
+  const HIP3_ALIAS_MAP = {
+    GOOG: { coin: "xyz:GOOGL", scale: 1.0 },
+    SPY: { coin: "xyz:SP500", scale: 0.1 },
+    SPX: { coin: "xyz:SP500", scale: 1.0 },
+    "^GSPC": { coin: "xyz:SP500", scale: 1.0 },
+    NDX100: { coin: "xyz:XYZ100", scale: 1.0 },
+    NDX: { coin: "xyz:XYZ100", scale: 1.0 },
+    NAS100: { coin: "xyz:XYZ100", scale: 1.0 },
+    "^NDX": { coin: "xyz:XYZ100", scale: 1.0 },
+    QQQ: { coin: "xyz:XYZ100", scale: 0.02411 },
+    XAUUSD: { coin: "xyz:GOLD", scale: 1.0 },
+    XAU: { coin: "xyz:GOLD", scale: 1.0 },
+    GLD: { coin: "xyz:GOLD", scale: 0.0922 },
+    XAGUSD: { coin: "xyz:SILVER", scale: 1.0 },
+    XAG: { coin: "xyz:SILVER", scale: 1.0 },
+    WTI: { coin: "xyz:CL", scale: 1.0 },
+    USOIL: { coin: "xyz:CL", scale: 1.0 },
+    BRENT: { coin: "xyz:BRENTOIL", scale: 1.0 },
+    UKOIL: { coin: "xyz:BRENTOIL", scale: 1.0 },
+    NG: { coin: "xyz:NATGAS", scale: 1.0 },
+    EURUSD: { coin: "xyz:EUR", scale: 1.0 },
+    EUR: { coin: "xyz:EUR", scale: 1.0 },
+    GBPUSD: { coin: "xyz:GBP", scale: 1.0 },
+    GBP: { coin: "xyz:GBP", scale: 1.0 },
+    USDJPY: { coin: "xyz:JPY", scale: 1.0 },
+    JPY: { coin: "xyz:JPY", scale: 1.0 },
+    "^VIX": { coin: "xyz:VIX", scale: 1.0 },
+  };
+
+  const HYPERLIQUID_CRYPTO_COINS = new Set([
+    "BTC", "ETH", "SOL", "BNB", "XRP", "AVAX", "DOGE", "ADA", "DOT", "LINK",
+    "LTC", "BCH", "NEAR", "APT", "ARB", "OP", "SUI", "TON", "SEI", "TIA",
+    "INJ", "PEPE", "WIF", "BONK", "AAVE", "UNI", "TRX", "ATOM", "FIL", "HYPE",
+  ]);
+
   class LiveMarketStreamManager {
     constructor() {
       this.ws = null;
       this.activeKey = "";
-      this.pulseTimer = null;
-      this.pulseStep = 0;
-      this.anchorClose = null;
+      this.activeVenue = null;
+      this.connSeq = 0;
+      this.connectTimeout = null;
       this.reconnectTimer = null;
+      this.hlPingTimer = null;
+      this.fallbackPollTimer = null;
+      this.pollInFlight = false;
+      this.lastTradePrintMs = 0;
     }
 
     start() {
-      if (!this.pulseTimer) {
-        this.pulseTimer = setInterval(() => this.runMicroTickPulse(), 450);
+      if (!this.fallbackPollTimer) {
+        this.fallbackPollTimer = setInterval(() => this.pollLiveQuoteFallback(), 3500);
       }
       this.switchSymbol(state.symbol, state.exchange, state.ticker, state.assetClass);
     }
 
-    closeSocket() {
+    clearTimers() {
+      if (this.connectTimeout) {
+        clearTimeout(this.connectTimeout);
+        this.connectTimeout = null;
+      }
       if (this.reconnectTimer) {
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
       }
+      if (this.hlPingTimer) {
+        clearInterval(this.hlPingTimer);
+        this.hlPingTimer = null;
+      }
+    }
+
+    closeSocket() {
+      this.clearTimers();
       if (this.ws) {
         try {
           this.ws.onopen = null;
@@ -627,127 +689,318 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       state.liveWsConnected = false;
     }
 
+    normalizeBinancePair(ticker) {
+      const clean = String(ticker || "BTCUSDT")
+        .trim()
+        .replace(/[-/]/g, "")
+        .toLowerCase();
+      const symLower =
+        clean.endsWith("usdt") || clean.endsWith("usdc")
+          ? clean
+          : clean.endsWith("usd")
+          ? `${clean}t`
+          : `${clean}usdt`;
+      const symUpper = symLower.toUpperCase();
+      const baseCoin =
+        symUpper.replace(/USDT$/, "").replace(/USDC$/, "").replace(/USD$/, "") || "BTC";
+      return { symLower, symUpper, baseCoin };
+    }
+
     classifyVenue(exchange, ticker, assetClass) {
-      const ex = String(exchange || "").toUpperCase();
-      const tk = String(ticker || "").toUpperCase();
+      const ex = String(exchange || "").trim().toUpperCase();
+      const rawTk = String(ticker || "").trim().toUpperCase();
+      const cleanTk = rawTk.replace(/[/]/g, "");
+
+      if (rawTk.startsWith("XYZ:")) {
+        return {
+          kind: "hyperliquid_hip3",
+          coin: `xyz:${rawTk.slice(4)}`,
+          scale: 1.0,
+          label: "HYPERLIQUID L1 WS",
+        };
+      }
+
       const isCrypto =
         assetClass === "CRYPTO" ||
-        ["BINANCE", "COINBASE", "HYPERLIQUID", "CRYPTO"].includes(ex) ||
-        tk.endsWith("USDT") ||
-        tk.endsWith("-USD");
-      if (!isCrypto) return { kind: "pulse", label: `${ex || "EQUITY"} MICRO-PULSE` };
-      if (ex === "COINBASE" || tk.includes("-USD")) return { kind: "coinbase", label: "COINBASE WS" };
-      if (ex === "HYPERLIQUID") return { kind: "hyperliquid", label: "HYPERLIQUID WS" };
-      return { kind: "binance", label: "BINANCE WS" };
+        ["BINANCE", "COINBASE", "CRYPTO"].includes(ex) ||
+        (ex === "HYPERLIQUID" && !HIP3_ALIAS_MAP[cleanTk] && !HIP3_DIRECT_TICKERS.has(cleanTk)) ||
+        cleanTk.endsWith("USDT") ||
+        cleanTk.endsWith("USDC") ||
+        cleanTk.endsWith("-USD");
+
+      if (isCrypto) {
+        if (ex === "COINBASE" || cleanTk.includes("-USD")) {
+          const base =
+            cleanTk.replace(/[-/]/g, "").replace(/USDT$/, "").replace(/USDC$/, "").replace(/USD$/, "") ||
+            "BTC";
+          return {
+            kind: "coinbase",
+            productId: `${base}-USD`,
+            baseCoin: base,
+            symUpper: `${base}USDT`,
+            label: "COINBASE WS",
+          };
+        }
+        if (ex === "HYPERLIQUID") {
+          const coin =
+            cleanTk.replace(/[-/]/g, "").replace(/USDT$/, "").replace(/USDC$/, "").replace(/USD$/, "") ||
+            "BTC";
+          return {
+            kind: "hyperliquid",
+            coin,
+            scale: 1.0,
+            label: "HYPERLIQUID L1 WS",
+          };
+        }
+        const pair = this.normalizeBinancePair(cleanTk);
+        return {
+          kind: "binance",
+          symLower: pair.symLower,
+          symUpper: pair.symUpper,
+          baseCoin: pair.baseCoin,
+          label: "BINANCE VISION WS",
+        };
+      }
+
+      const alias = HIP3_ALIAS_MAP[cleanTk] || HIP3_ALIAS_MAP[cleanTk.replace(/-/g, "")];
+      if (alias) {
+        return {
+          kind: "hyperliquid_hip3",
+          coin: alias.coin,
+          scale: alias.scale,
+          label: "HYPERLIQUID L1 WS",
+        };
+      }
+      if (HIP3_DIRECT_TICKERS.has(cleanTk)) {
+        return {
+          kind: "hyperliquid_hip3",
+          coin: `xyz:${cleanTk}`,
+          scale: 1.0,
+          label: "HYPERLIQUID L1 WS",
+        };
+      }
+
+      return { kind: "rest_inactive", label: `${ex || "EQUITY"} HISTORICAL` };
     }
 
     switchSymbol(symbolKey, exchange, ticker, assetClass) {
       const nextKey = `${exchange}:${ticker}:${assetClass}`;
-      if (state.bars.length > 0) {
-        this.anchorClose = state.bars[state.bars.length - 1].c;
-      } else {
-        this.anchorClose = null;
-      }
       if (this.activeKey === nextKey && this.ws && this.ws.readyState <= 1) {
         updateGpuWsTelemetryBadge();
         return;
       }
       this.activeKey = nextKey;
+      this.connSeq += 1;
+      const seq = this.connSeq;
+      this.lastTradePrintMs = 0;
       this.closeSocket();
 
       const venue = this.classifyVenue(exchange, ticker, assetClass);
+      this.activeVenue = venue;
       state.liveWsVenue = venue.label;
       updateGpuWsTelemetryBadge();
 
-      if (venue.kind === "pulse") {
+      if (!state.liveStreamEnabled || venue.kind === "rest_inactive") {
         return;
       }
 
+      if (venue.kind === "binance") {
+        this.connectBinanceWithFailover(seq, venue, 0);
+      } else if (venue.kind === "coinbase") {
+        this.connectCoinbaseSocket(seq, venue.productId, () => {
+          if (HYPERLIQUID_CRYPTO_COINS.has(venue.baseCoin)) {
+            this.connectHyperliquidSocket(seq, venue.baseCoin, 1.0, "HYPERLIQUID L1 WS");
+          }
+        });
+      } else if (venue.kind === "hyperliquid" || venue.kind === "hyperliquid_hip3") {
+        this.connectHyperliquidSocket(seq, venue.coin, venue.scale || 1.0, venue.label);
+      }
+    }
+
+    connectBinanceWithFailover(seq, venue, stage = 0) {
+      if (seq !== this.connSeq) return;
+      this.closeSocket();
+
+      const hosts = [
+        {
+          url: `wss://data-stream.binance.vision/stream?streams=${venue.symLower}@trade/${venue.symLower}@bookTicker`,
+          label: "BINANCE VISION WS",
+        },
+        {
+          url: `wss://stream.binance.com:9443/stream?streams=${venue.symLower}@trade/${venue.symLower}@bookTicker`,
+          label: "BINANCE WS",
+        },
+      ];
+
+      if (stage >= hosts.length) {
+        if (HYPERLIQUID_CRYPTO_COINS.has(venue.baseCoin)) {
+          this.connectHyperliquidSocket(seq, venue.baseCoin, 1.0, "HYPERLIQUID L1 WS", () => {
+            this.connectCoinbaseSocket(seq, `${venue.baseCoin}-USD`);
+          });
+        } else {
+          this.connectCoinbaseSocket(seq, `${venue.baseCoin}-USD`);
+        }
+        return;
+      }
+
+      const target = hosts[stage];
+      let opened = false;
+      let failedOver = false;
+      const triggerFailover = () => {
+        if (failedOver || seq !== this.connSeq) return;
+        failedOver = true;
+        this.connectBinanceWithFailover(seq, venue, stage + 1);
+      };
+
       try {
-        if (venue.kind === "binance") {
-          const clean = String(ticker || "BTCUSDT").replace(/[-/]/g, "").toLowerCase();
-          const symLower = clean.endsWith("usdt")
-            ? clean
-            : clean.endsWith("usd")
-            ? `${clean}t`
-            : `${clean}usdt`;
-          const url = `wss://stream.binance.com:9443/ws/${symLower}@trade/${symLower}@bookTicker`;
-          const ws = new WebSocket(url);
-          this.ws = ws;
-          ws.onopen = () => {
-            state.liveWsConnected = true;
-            state.liveWsVenue = "BINANCE WS";
-            updateGpuWsTelemetryBadge();
-          };
-          ws.onmessage = (ev) => {
-            try {
-              const raw = JSON.parse(ev.data);
-              const d = raw && raw.data ? raw.data : raw;
-              if (!d) return;
-              if (d.b && d.a && d.e !== "trade") {
-                const bid = Number(d.b);
-                const bidSz = Number(d.B || 1);
-                const ask = Number(d.a);
-                const askSz = Number(d.A || 1);
-                if (bid > 0 && ask > 0) {
-                  state.liveBestBid = bid;
-                  state.liveBestAsk = ask;
-                  state.liveMicroPrice = (bid * askSz + ask * bidSz) / Math.max(1e-9, bidSz + askSz);
-                  state.lastExternalWsTickMs = Date.now();
-                  const microEl = document.getElementById("domMicroPriceLbl");
-                  if (microEl) microEl.textContent = `Micro ${formatPrice(state.liveMicroPrice)}`;
+        const ws = new WebSocket(target.url);
+        this.ws = ws;
+        this.connectTimeout = setTimeout(() => {
+          if (!opened && seq === this.connSeq && this.ws === ws) {
+            triggerFailover();
+          }
+        }, 3500);
+
+        ws.onopen = () => {
+          if (seq !== this.connSeq || this.ws !== ws) return;
+          opened = true;
+          if (this.connectTimeout) {
+            clearTimeout(this.connectTimeout);
+            this.connectTimeout = null;
+          }
+          state.liveWsConnected = true;
+          state.liveWsVenue = target.label;
+          updateGpuWsTelemetryBadge();
+        };
+
+        ws.onmessage = (ev) => {
+          if (seq !== this.connSeq || this.ws !== ws) return;
+          try {
+            const raw = JSON.parse(ev.data);
+            const d = raw && raw.data ? raw.data : raw;
+            if (!d) return;
+            if (d.b && d.a && d.e !== "trade") {
+              const bid = Number(d.b);
+              const bidSz = Number(d.B || 1);
+              const ask = Number(d.a);
+              const askSz = Number(d.A || 1);
+              if (bid > 0 && ask > 0) {
+                state.liveWsConnected = true;
+                state.liveWsVenue = target.label;
+                state.liveBestBid = bid;
+                state.liveBestAsk = ask;
+                state.liveMicroPrice =
+                  (bid * askSz + ask * bidSz) / Math.max(1e-9, bidSz + askSz);
+                state.lastExternalWsTickMs = Date.now();
+                const microEl = document.getElementById("domMicroPriceLbl");
+                if (microEl) microEl.textContent = `Micro ${formatPrice(state.liveMicroPrice)}`;
+                const spreadEl = document.getElementById("domSpreadLbl");
+                if (spreadEl && ask >= bid) {
+                  spreadEl.textContent = `Spread ${formatPrice(ask - bid)}`;
                 }
-                return;
+                if (Date.now() - this.lastTradePrintMs > 1500) {
+                  handleLiveTick({
+                    ticker: state.ticker,
+                    price: (bid + ask) * 0.5,
+                    quantity: 0,
+                    bestBid: bid,
+                    bestAsk: ask,
+                    microPrice: state.liveMicroPrice,
+                  });
+                }
               }
-              if (d.p) {
+              return;
+            }
+            if (d.p) {
+              const px = Number(d.p);
+              if (px > 0) {
+                this.lastTradePrintMs = Date.now();
                 state.liveWsConnected = true;
                 state.lastExternalWsTickMs = Date.now();
-                state.liveWsVenue = "BINANCE WS";
+                state.liveWsVenue = target.label;
                 handleLiveTick({
                   ticker: state.ticker,
-                  price: Number(d.p),
+                  price: px,
                   quantity: Number(d.q || 0),
                   bestBid: state.liveBestBid,
                   bestAsk: state.liveBestAsk,
-                  microPrice: state.liveMicroPrice || Number(d.p),
+                  microPrice: state.liveMicroPrice || px,
                 });
               }
-            } catch (_) {}
-          };
-          ws.onclose = () => {
-            state.liveWsConnected = false;
-          };
-        } else if (venue.kind === "coinbase") {
-          const base = String(ticker || "BTC-USD")
-            .toUpperCase()
-            .replace(/[-/]/g, "")
-            .replace(/USDT$/, "")
-            .replace(/USD$/, "") || "BTC";
-          const productId = `${base}-USD`;
-          const ws = new WebSocket("wss://ws-feed.exchange.coinbase.com");
-          this.ws = ws;
-          ws.onopen = () => {
-            state.liveWsConnected = true;
-            state.liveWsVenue = "COINBASE WS";
-            try {
-              ws.send(
-                JSON.stringify({
-                  type: "subscribe",
-                  product_ids: [productId],
-                  channels: ["ticker"],
-                })
-              );
-            } catch (_) {}
-            updateGpuWsTelemetryBadge();
-          };
-          ws.onmessage = (ev) => {
-            try {
-              const d = JSON.parse(ev.data);
-              if (d && d.type === "ticker" && d.price) {
+            }
+          } catch (_) {}
+        };
+
+        ws.onerror = () => {
+          if (!opened) triggerFailover();
+        };
+
+        ws.onclose = () => {
+          if (seq !== this.connSeq || this.ws !== ws) return;
+          state.liveWsConnected = false;
+          if (!opened) {
+            triggerFailover();
+          } else {
+            this.reconnectTimer = setTimeout(() => {
+              if (seq === this.connSeq) this.connectBinanceWithFailover(seq, venue, stage);
+            }, 2500);
+          }
+        };
+      } catch (_) {
+        triggerFailover();
+      }
+    }
+
+    connectCoinbaseSocket(seq, productId, onFailover = null) {
+      if (seq !== this.connSeq) return;
+      this.closeSocket();
+      let opened = false;
+      let failedOver = false;
+      const fail = () => {
+        if (failedOver || seq !== this.connSeq) return;
+        failedOver = true;
+        if (typeof onFailover === "function") onFailover();
+      };
+
+      try {
+        const ws = new WebSocket("wss://ws-feed.exchange.coinbase.com");
+        this.ws = ws;
+        this.connectTimeout = setTimeout(() => {
+          if (!opened && seq === this.connSeq && this.ws === ws) fail();
+        }, 3500);
+
+        ws.onopen = () => {
+          if (seq !== this.connSeq || this.ws !== ws) return;
+          opened = true;
+          if (this.connectTimeout) {
+            clearTimeout(this.connectTimeout);
+            this.connectTimeout = null;
+          }
+          state.liveWsConnected = true;
+          state.liveWsVenue = "COINBASE WS";
+          try {
+            ws.send(
+              JSON.stringify({
+                type: "subscribe",
+                product_ids: [productId],
+                channels: ["ticker"],
+              })
+            );
+          } catch (_) {}
+          updateGpuWsTelemetryBadge();
+        };
+
+        ws.onmessage = (ev) => {
+          if (seq !== this.connSeq || this.ws !== ws) return;
+          try {
+            const d = JSON.parse(ev.data);
+            if (d && d.type === "ticker" && d.price) {
+              const px = Number(d.price);
+              if (px > 0) {
+                this.lastTradePrintMs = Date.now();
                 state.liveWsConnected = true;
                 state.lastExternalWsTickMs = Date.now();
                 state.liveWsVenue = "COINBASE WS";
-                const px = Number(d.price);
                 const bid = Number(d.best_bid || px);
                 const ask = Number(d.best_ask || px);
                 handleLiveTick({
@@ -759,115 +1012,245 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
                   microPrice: (bid + ask) * 0.5,
                 });
               }
-            } catch (_) {}
-          };
-          ws.onclose = () => {
-            state.liveWsConnected = false;
-          };
-        } else if (venue.kind === "hyperliquid") {
-          const coin = String(ticker || "BTC")
-            .toUpperCase()
-            .replace(/[-/]/g, "")
-            .replace(/USDT$/, "")
-            .replace(/USD$/, "") || "BTC";
-          const ws = new WebSocket("wss://api.hyperliquid.xyz/ws");
-          this.ws = ws;
-          ws.onopen = () => {
-            state.liveWsConnected = true;
-            state.liveWsVenue = "HYPERLIQUID WS";
-            try {
-              ws.send(JSON.stringify({ method: "subscribe", subscription: { type: "trades", coin } }));
-              ws.send(JSON.stringify({ method: "subscribe", subscription: { type: "l2Book", coin } }));
-            } catch (_) {}
-            updateGpuWsTelemetryBadge();
-          };
-          ws.onmessage = (ev) => {
-            try {
-              const d = JSON.parse(ev.data);
-              if (!d) return;
-              if (d.channel === "l2Book" && d.data && Array.isArray(d.data.levels)) {
-                const bids = d.data.levels[0] || [];
-                const asks = d.data.levels[1] || [];
-                if (bids.length && asks.length) {
-                  const bid = Number(bids[0].px);
-                  const bidSz = Number(bids[0].sz || 1);
-                  const ask = Number(asks[0].px);
-                  const askSz = Number(asks[0].sz || 1);
-                  state.liveBestBid = bid;
-                  state.liveBestAsk = ask;
-                  state.liveMicroPrice = (bid * askSz + ask * bidSz) / Math.max(1e-9, bidSz + askSz);
-                  state.lastExternalWsTickMs = Date.now();
-                }
-              } else if (d.channel === "trades" && Array.isArray(d.data) && d.data.length > 0) {
-                const t = d.data[d.data.length - 1];
-                if (t && t.px) {
-                  state.liveWsConnected = true;
-                  state.lastExternalWsTickMs = Date.now();
-                  state.liveWsVenue = "HYPERLIQUID WS";
-                  handleLiveTick({
-                    ticker: state.ticker,
-                    price: Number(t.px),
-                    quantity: Number(t.sz || 0),
-                    bestBid: state.liveBestBid,
-                    bestAsk: state.liveBestAsk,
-                    microPrice: state.liveMicroPrice || Number(t.px),
-                  });
-                }
-              }
-            } catch (_) {}
-          };
-          ws.onclose = () => {
-            state.liveWsConnected = false;
-          };
-        }
+            }
+          } catch (_) {}
+        };
+
+        ws.onerror = () => {
+          if (!opened) fail();
+        };
+
+        ws.onclose = () => {
+          if (seq !== this.connSeq || this.ws !== ws) return;
+          state.liveWsConnected = false;
+          if (!opened && onFailover) {
+            fail();
+          } else {
+            this.reconnectTimer = setTimeout(() => {
+              if (seq === this.connSeq) this.connectCoinbaseSocket(seq, productId, null);
+            }, 3000);
+          }
+        };
       } catch (_) {
-        state.liveWsConnected = false;
+        fail();
       }
     }
 
-    runMicroTickPulse() {
-      if (!state.liveStreamEnabled || state.replaySnapshot || !state.bars.length) return;
-      const wsFresh = state.liveWsConnected && Date.now() - state.lastExternalWsTickMs < 2500;
-      if (wsFresh) return;
+    connectHyperliquidSocket(seq, coin, scale = 1.0, label = "HYPERLIQUID L1 WS", onFailover = null) {
+      if (seq !== this.connSeq) return;
+      this.closeSocket();
+      let opened = false;
+      let failedOver = false;
+      const fail = () => {
+        if (failedOver || seq !== this.connSeq) return;
+        failedOver = true;
+        if (typeof onFailover === "function") onFailover();
+      };
 
-      const last = state.bars[state.bars.length - 1];
-      if (!last || !Number.isFinite(last.c) || last.c <= 0) return;
-      if (!this.anchorClose || Math.abs(last.c - this.anchorClose) / this.anchorClose > 0.08) {
-        this.anchorClose = last.c;
+      try {
+        const ws = new WebSocket("wss://api.hyperliquid.xyz/ws");
+        this.ws = ws;
+        this.connectTimeout = setTimeout(() => {
+          if (!opened && seq === this.connSeq && this.ws === ws) fail();
+        }, 3500);
+
+        ws.onopen = () => {
+          if (seq !== this.connSeq || this.ws !== ws) return;
+          opened = true;
+          if (this.connectTimeout) {
+            clearTimeout(this.connectTimeout);
+            this.connectTimeout = null;
+          }
+          state.liveWsConnected = true;
+          state.liveWsVenue = label;
+          try {
+            ws.send(JSON.stringify({ method: "subscribe", subscription: { type: "trades", coin } }));
+            ws.send(JSON.stringify({ method: "subscribe", subscription: { type: "l2Book", coin } }));
+          } catch (_) {}
+          this.hlPingTimer = setInterval(() => {
+            if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send(JSON.stringify({ method: "ping" }));
+              } catch (_) {}
+            }
+          }, 28000);
+          updateGpuWsTelemetryBadge();
+        };
+
+        ws.onmessage = (ev) => {
+          if (seq !== this.connSeq || this.ws !== ws) return;
+          try {
+            const d = JSON.parse(ev.data);
+            if (!d) return;
+            if (d.channel === "l2Book" && d.data && Array.isArray(d.data.levels)) {
+              const bids = d.data.levels[0] || [];
+              const asks = d.data.levels[1] || [];
+              if (bids.length && asks.length) {
+                const bid = Number(bids[0].px) * scale;
+                const bidSz = Number(bids[0].sz || 1);
+                const ask = Number(asks[0].px) * scale;
+                const askSz = Number(asks[0].sz || 1);
+                if (bid > 0 && ask > 0) {
+                  state.liveWsConnected = true;
+                  state.liveWsVenue = label;
+                  state.liveBestBid = bid;
+                  state.liveBestAsk = ask;
+                  state.liveMicroPrice =
+                    (bid * askSz + ask * bidSz) / Math.max(1e-9, bidSz + askSz);
+                  state.lastExternalWsTickMs = Date.now();
+                  const microEl = document.getElementById("domMicroPriceLbl");
+                  if (microEl) microEl.textContent = `Micro ${formatPrice(state.liveMicroPrice)}`;
+                  const spreadEl = document.getElementById("domSpreadLbl");
+                  if (spreadEl && ask >= bid) {
+                    spreadEl.textContent = `Spread ${formatPrice(ask - bid)}`;
+                  }
+                  if (Date.now() - this.lastTradePrintMs > 1500) {
+                    handleLiveTick({
+                      ticker: state.ticker,
+                      price: (bid + ask) * 0.5,
+                      quantity: 0,
+                      bestBid: bid,
+                      bestAsk: ask,
+                      microPrice: state.liveMicroPrice,
+                    });
+                  }
+                }
+              }
+            } else if (d.channel === "trades" && Array.isArray(d.data) && d.data.length > 0) {
+              const t = d.data[d.data.length - 1];
+              const batchQty = d.data.reduce((acc, item) => acc + Number(item.sz || 0), 0);
+              if (t && t.px) {
+                const px = Number(t.px) * scale;
+                if (px > 0) {
+                  this.lastTradePrintMs = Date.now();
+                  state.liveWsConnected = true;
+                  state.lastExternalWsTickMs = Date.now();
+                  state.liveWsVenue = label;
+                  handleLiveTick({
+                    ticker: state.ticker,
+                    price: px,
+                    quantity: batchQty,
+                    bestBid: state.liveBestBid,
+                    bestAsk: state.liveBestAsk,
+                    microPrice: state.liveMicroPrice || px,
+                  });
+                }
+              }
+            }
+          } catch (_) {}
+        };
+
+        ws.onerror = () => {
+          if (!opened && onFailover) fail();
+        };
+
+        ws.onclose = () => {
+          if (seq !== this.connSeq || this.ws !== ws) return;
+          state.liveWsConnected = false;
+          if (!opened && onFailover) {
+            fail();
+          } else {
+            this.reconnectTimer = setTimeout(() => {
+              if (seq === this.connSeq) {
+                this.connectHyperliquidSocket(seq, coin, scale, label, null);
+              }
+            }, 3000);
+          }
+        };
+      } catch (_) {
+        fail();
+      }
+    }
+
+    async pollLiveQuoteFallback() {
+      if (
+        this.pollInFlight ||
+        state.replaySnapshot ||
+        !state.liveStreamEnabled ||
+        !state.bars.length
+      ) {
+        return;
+      }
+      if (state.liveWsConnected && Date.now() - state.lastExternalWsTickMs <= 4000) {
+        return;
       }
 
-      this.pulseStep += 1;
-      const k = this.pulseStep;
-      const symHash = Array.from(String(state.symbol || "NVDA")).reduce(
-        (acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0) % 9973,
-        17
-      );
-      const wave =
-        Math.sin(k * 0.63 + symHash * 0.11) * 0.52 +
-        Math.cos(k * 1.37 + symHash * 0.07) * 0.33 +
-        Math.sin(k * 2.41) * 0.15;
-      const meanRevert = ((this.anchorClose - last.c) / Math.max(1e-9, this.anchorClose)) * 0.28;
-      const stepScale = state.assetClass === "CRYPTO" ? 0.00024 : 0.00018;
-      const nextPx = Math.max(1e-6, last.c * (1 + wave * stepScale + meanRevert));
-      const halfSpread = Math.max(nextPx * 0.00008, 0.01);
-      const skew = 0.5 + 0.22 * Math.sin(k * 0.91);
-      const bestBid = nextPx - halfSpread;
-      const bestAsk = nextPx + halfSpread;
-      const microPrice = bestBid * (1 - skew) + bestAsk * skew;
-      const microVol = Math.max(0.05, (last.v || 100) * 0.0012 * (0.6 + Math.abs(wave)));
+      const venue =
+        this.activeVenue || this.classifyVenue(state.exchange, state.ticker, state.assetClass);
+      if (!venue || venue.kind === "rest_inactive") return;
 
-      const ex = String(state.exchange || "MARKET").toUpperCase();
-      state.liveWsVenue =
-        state.assetClass === "CRYPTO" ? `${ex} WS · PULSE` : `${ex} LIVE PULSE`;
+      const pollKey = this.activeKey;
+      const pollTicker = state.ticker;
+      this.pollInFlight = true;
 
-      handleLiveTick({
-        ticker: state.ticker,
-        price: nextPx,
-        quantity: microVol,
-        bestBid,
-        bestAsk,
-        microPrice,
-      });
+      try {
+        if (venue.kind === "binance" || venue.kind === "coinbase") {
+          const symUpper =
+            venue.symUpper || this.normalizeBinancePair(pollTicker).symUpper;
+          const resp = await fetch(
+            `https://data-api.binance.vision/api/v3/ticker/bookTicker?symbol=${encodeURIComponent(
+              symUpper
+            )}`
+          );
+          if (resp.ok && this.activeKey === pollKey && !state.replaySnapshot) {
+            const d = await resp.json();
+            const bid = Number(d && d.bidPrice);
+            const bidSz = Number((d && d.bidQty) || 1);
+            const ask = Number(d && d.askPrice);
+            const askSz = Number((d && d.askQty) || 1);
+            if (bid > 0 && ask > 0) {
+              const mid = (bid + ask) * 0.5;
+              const micro =
+                (bid * askSz + ask * bidSz) / Math.max(1e-9, bidSz + askSz);
+              if (!state.liveWsConnected) state.liveWsVenue = "BINANCE VISION REST";
+              handleLiveTick({
+                ticker: pollTicker,
+                price: mid,
+                quantity: 0,
+                bestBid: bid,
+                bestAsk: ask,
+                microPrice: micro,
+              });
+            }
+          }
+        } else if (venue.kind === "hyperliquid" || venue.kind === "hyperliquid_hip3") {
+          const resp = await fetch("https://api.hyperliquid.xyz/info", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ type: "l2Book", coin: venue.coin }),
+          });
+          if (resp.ok && this.activeKey === pollKey && !state.replaySnapshot) {
+            const d = await resp.json();
+            const bids = (d && d.levels && d.levels[0]) || [];
+            const asks = (d && d.levels && d.levels[1]) || [];
+            if (bids.length > 0 && asks.length > 0) {
+              const scale = venue.scale || 1.0;
+              const bid = Number(bids[0].px) * scale;
+              const bidSz = Number(bids[0].sz || 1);
+              const ask = Number(asks[0].px) * scale;
+              const askSz = Number(asks[0].sz || 1);
+              if (bid > 0 && ask > 0) {
+                const mid = (bid + ask) * 0.5;
+                const micro =
+                  (bid * askSz + ask * bidSz) / Math.max(1e-9, bidSz + askSz);
+                if (!state.liveWsConnected) state.liveWsVenue = "HYPERLIQUID L1 REST";
+                handleLiveTick({
+                  ticker: pollTicker,
+                  price: mid,
+                  quantity: 0,
+                  bestBid: bid,
+                  bestAsk: ask,
+                  microPrice: micro,
+                });
+              }
+            }
+          }
+        }
+      } catch (_) {
+        // Offline or network restricted — leave real historical candle close untouched.
+      } finally {
+        this.pollInFlight = false;
+      }
     }
   }
 
@@ -896,8 +1279,11 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
 
     try {
       const boot = await apiGet("/api/bootstrap");
+      const rawBootVer = boot.version ? String(boot.version).replace(/^v/i, "") : "";
       const displayVersion =
-        boot.version && !String(boot.version).startsWith("5.") ? boot.version : "6.0.0";
+        rawBootVer && !rawBootVer.startsWith("5.") && rawBootVer !== "6.0.0"
+          ? rawBootVer
+          : "6.1.0";
       document.getElementById("versionLabel").textContent = `v${displayVersion}`;
       document.getElementById("scriptSourceEditor").value = boot.default_script || PRESET_SCRIPTS.ema_cross;
       state.watchlist = boot.watchlist || [];
@@ -1709,6 +2095,32 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       accentFg: light ? "#ffffff" : "#0b101b",
       crosshair: light ? "rgba(59,91,219,0.45)" : "rgba(180,197,255,0.42)",
     };
+  }
+
+  function clampRightOffset(val, totalBars, plotW) {
+    if (!Number.isFinite(val)) return 10;
+    const minOff = -Math.max(0, (totalBars || 0) - 6);
+    const maxOff = Math.max(
+      40,
+      Math.round(((plotW || 800) / Math.max(2.5, state.barSpacing)) * 0.8)
+    );
+    return Math.max(minOff, Math.min(maxOff, val));
+  }
+
+  function applyVerticalPanBounds(dy, minP0, maxP0, mainH) {
+    const h = Math.max(1, mainH);
+    if (state.scaleMode === "log") {
+      const lMin = Math.log(Math.max(1e-8, minP0));
+      const lMax = Math.log(Math.max(1e-7, maxP0));
+      const dLog = (dy / h) * (lMax - lMin);
+      state.manualPriceMin = Math.max(1e-8, Math.exp(lMin + dLog));
+      state.manualPriceMax = Math.max(state.manualPriceMin * 1.0001, Math.exp(lMax + dLog));
+    } else {
+      const span = maxP0 - minP0;
+      const dPrice = (dy / h) * span;
+      state.manualPriceMin = minP0 + dPrice;
+      state.manualPriceMax = maxP0 + dPrice;
+    }
   }
 
   function barIndexToX(idx, totalBars, plotW) {
@@ -4177,6 +4589,17 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         state.barSpacing = 10.5;
         state.rightOffsetBars = 10;
         requestRender();
+      } else if (state.activeTool === "cursor" && !state.autoFitY && my < layout.mainBottom) {
+        const bars = state.displayBars.length ? state.displayBars : state.bars;
+        if (bars.length) {
+          const bounds = computeVisiblePriceBounds(bars, layout);
+          const hit = hitTestDrawings(mx, my, bars, bounds, layout);
+          if (!hit.obj) {
+            state.autoFitY = true;
+            document.getElementById("scaleAutoBtn").classList.add("is-active");
+            requestRender();
+          }
+        }
       }
     });
 
@@ -4234,7 +4657,12 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
 
       if (my >= layout.timeTop && mx < layout.plotW) {
         state.dragMode = "scale_x";
-        state.dragStart = { mx, spacing: state.barSpacing };
+        state.dragStart = {
+          mx,
+          spacing: state.barSpacing,
+          rightEdgeBar: xToBarFloat(layout.plotW, bars.length, layout.plotW),
+        };
+        canvas.style.cursor = "ew-resize";
         return;
       }
 
@@ -4313,6 +4741,10 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         }
       }
 
+      if (e.altKey && state.autoFitY) {
+        state.autoFitY = false;
+        document.getElementById("scaleAutoBtn").classList.remove("is-active");
+      }
       state.dragMode = "pan";
       state.dragStart = {
         mx,
@@ -4322,6 +4754,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         maxP: bounds.maxP,
         mainH: layout.mainH,
       };
+      canvas.style.cursor = "grabbing";
     });
 
     window.addEventListener("mousemove", (e) => {
@@ -4372,26 +4805,64 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       }
 
       if (state.dragMode === "pan") {
+        canvas.style.cursor = "grabbing";
         const dxBars = (mx - state.dragStart.mx) / state.barSpacing;
-        state.rightOffsetBars = state.dragStart.rightOffset + dxBars;
+        state.rightOffsetBars = clampRightOffset(
+          state.dragStart.rightOffset - dxBars,
+          bars.length,
+          layout.plotW
+        );
+        if (e.altKey && state.autoFitY && Math.abs(my - state.dragStart.my) > 1) {
+          state.autoFitY = false;
+          document.getElementById("scaleAutoBtn").classList.remove("is-active");
+          state.dragStart.my = my;
+          state.dragStart.minP = bounds.minP;
+          state.dragStart.maxP = bounds.maxP;
+        }
         if (!state.autoFitY) {
-          const span = state.dragStart.maxP - state.dragStart.minP;
-          const dPrice = ((my - state.dragStart.my) / Math.max(1, state.dragStart.mainH)) * span;
-          state.manualPriceMin = state.dragStart.minP + dPrice;
-          state.manualPriceMax = state.dragStart.maxP + dPrice;
+          applyVerticalPanBounds(
+            my - state.dragStart.my,
+            state.dragStart.minP,
+            state.dragStart.maxP,
+            state.dragStart.mainH
+          );
         }
         requestRender();
       } else if (state.dragMode === "scale_y") {
         const dy = my - state.dragStart.my;
         const factor = Math.exp(dy * 0.0065);
-        const mid = (state.dragStart.minP + state.dragStart.maxP) * 0.5;
-        const half = (state.dragStart.maxP - state.dragStart.minP) * 0.5 * factor;
-        state.manualPriceMin = mid - half;
-        state.manualPriceMax = mid + half;
+        if (state.scaleMode === "log") {
+          const lMin = Math.log(Math.max(1e-8, state.dragStart.minP));
+          const lMax = Math.log(Math.max(1e-7, state.dragStart.maxP));
+          const lMid = (lMin + lMax) * 0.5;
+          const lHalf = Math.max(1e-6, (lMax - lMin) * 0.5 * factor);
+          state.manualPriceMin = Math.max(1e-8, Math.exp(lMid - lHalf));
+          state.manualPriceMax = Math.max(state.manualPriceMin * 1.0001, Math.exp(lMid + lHalf));
+        } else {
+          const mid = (state.dragStart.minP + state.dragStart.maxP) * 0.5;
+          const half = Math.max(1e-8, (state.dragStart.maxP - state.dragStart.minP) * 0.5 * factor);
+          state.manualPriceMin = mid - half;
+          state.manualPriceMax = mid + half;
+        }
         requestRender();
       } else if (state.dragMode === "scale_x") {
+        canvas.style.cursor = "ew-resize";
         const dx = mx - state.dragStart.mx;
-        state.barSpacing = Math.max(2.5, Math.min(56, state.dragStart.spacing * Math.exp(dx * 0.005)));
+        const nextSpacing = Math.max(
+          2.5,
+          Math.min(56, state.dragStart.spacing * Math.exp(-dx * 0.0055))
+        );
+        const lastIdx = Math.max(0, bars.length - 1);
+        const rightEdgeBar =
+          state.dragStart.rightEdgeBar != null
+            ? state.dragStart.rightEdgeBar
+            : xToBarFloat(layout.plotW, bars.length, layout.plotW);
+        state.barSpacing = nextSpacing;
+        state.rightOffsetBars = clampRightOffset(
+          rightEdgeBar - lastIdx,
+          bars.length,
+          layout.plotW
+        );
         requestRender();
       } else if (state.dragMode === "splitter") {
         const dy = state.dragStart.my - my;
@@ -4503,13 +4974,17 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       (e) => {
         e.preventDefault();
         const rect = canvas.getBoundingClientRect();
-        const mx = Math.min(e.clientX - rect.left, rect.width - 76);
+        const mx = Math.max(0, Math.min(e.clientX - rect.left, rect.width - 76));
         const layout = getLayout(rect.width, rect.height);
         const bars = state.displayBars.length ? state.displayBars : state.bars;
         if (!bars.length) return;
 
         if (Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.2) {
-          state.rightOffsetBars -= e.deltaX / state.barSpacing;
+          state.rightOffsetBars = clampRightOffset(
+            state.rightOffsetBars + e.deltaX / state.barSpacing,
+            bars.length,
+            layout.plotW
+          );
           requestRender();
           return;
         }
@@ -4517,14 +4992,140 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         const anchorBar = xToBarFloat(mx, bars.length, layout.plotW);
         const zoomFactor = e.deltaY < 0 ? 1.11 : 0.9;
         const nextSpacing = Math.max(2.5, Math.min(56, state.barSpacing * zoomFactor));
-        const lastIdx = bars.length - 1;
+        const lastIdx = Math.max(0, bars.length - 1);
         const newRightAnchorX = mx + (lastIdx - anchorBar) * nextSpacing;
         state.barSpacing = nextSpacing;
-        state.rightOffsetBars = (layout.plotW - newRightAnchorX) / nextSpacing;
+        state.rightOffsetBars = clampRightOffset(
+          (layout.plotW - newRightAnchorX) / nextSpacing,
+          bars.length,
+          layout.plotW
+        );
         requestRender();
       },
       { passive: false }
     );
+
+    let touchGesture = null;
+
+    const initTouchGesture = (touches) => {
+      const rect = canvas.getBoundingClientRect();
+      const layout = getLayout(rect.width, rect.height);
+      const bars = state.displayBars.length ? state.displayBars : state.bars;
+      if (!bars.length) {
+        touchGesture = null;
+        return;
+      }
+      if (touches.length === 1) {
+        const tx = touches[0].clientX - rect.left;
+        const ty = touches[0].clientY - rect.top;
+        const bounds = computeVisiblePriceBounds(bars, layout);
+        touchGesture = {
+          mode: "pan",
+          startX: tx,
+          startY: ty,
+          startRightOffset: state.rightOffsetBars,
+          minP: bounds.minP,
+          maxP: bounds.maxP,
+          mainH: layout.mainH,
+        };
+      } else if (touches.length >= 2) {
+        const x0 = touches[0].clientX - rect.left;
+        const y0 = touches[0].clientY - rect.top;
+        const x1 = touches[1].clientX - rect.left;
+        const y1 = touches[1].clientY - rect.top;
+        const startDist = Math.max(12, Math.hypot(x1 - x0, y1 - y0));
+        const midX = Math.max(0, Math.min(layout.plotW, (x0 + x1) * 0.5));
+        touchGesture = {
+          mode: "pinch",
+          startDist,
+          startSpacing: state.barSpacing,
+          midX,
+          anchorBar: xToBarFloat(midX, bars.length, layout.plotW),
+        };
+      }
+    };
+
+    canvas.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length >= 1) {
+          closeMenus();
+          initTouchGesture(e.touches);
+        }
+      },
+      { passive: true }
+    );
+
+    canvas.addEventListener(
+      "touchmove",
+      (e) => {
+        if (!touchGesture || !e.touches.length) return;
+        const rect = canvas.getBoundingClientRect();
+        const layout = getLayout(rect.width, rect.height);
+        const bars = state.displayBars.length ? state.displayBars : state.bars;
+        if (!bars.length) return;
+
+        if (e.touches.length >= 2) {
+          e.preventDefault();
+          if (touchGesture.mode !== "pinch") {
+            initTouchGesture(e.touches);
+            if (!touchGesture) return;
+          }
+          const x0 = e.touches[0].clientX - rect.left;
+          const y0 = e.touches[0].clientY - rect.top;
+          const x1 = e.touches[1].clientX - rect.left;
+          const y1 = e.touches[1].clientY - rect.top;
+          const dist = Math.max(12, Math.hypot(x1 - x0, y1 - y0));
+          const curMidX = Math.max(0, Math.min(layout.plotW, (x0 + x1) * 0.5));
+          const nextSpacing = Math.max(
+            2.5,
+            Math.min(56, touchGesture.startSpacing * (dist / touchGesture.startDist))
+          );
+          const lastIdx = Math.max(0, bars.length - 1);
+          const newRightAnchorX = curMidX + (lastIdx - touchGesture.anchorBar) * nextSpacing;
+          state.barSpacing = nextSpacing;
+          state.rightOffsetBars = clampRightOffset(
+            (layout.plotW - newRightAnchorX) / nextSpacing,
+            bars.length,
+            layout.plotW
+          );
+          requestRender();
+        } else if (e.touches.length === 1) {
+          if (touchGesture.mode !== "pan") {
+            initTouchGesture(e.touches);
+            if (!touchGesture) return;
+          }
+          e.preventDefault();
+          const touchX = e.touches[0].clientX - rect.left;
+          const touchY = e.touches[0].clientY - rect.top;
+          state.rightOffsetBars = clampRightOffset(
+            touchGesture.startRightOffset - (touchX - touchGesture.startX) / state.barSpacing,
+            bars.length,
+            layout.plotW
+          );
+          if (!state.autoFitY) {
+            applyVerticalPanBounds(
+              touchY - touchGesture.startY,
+              touchGesture.minP,
+              touchGesture.maxP,
+              touchGesture.mainH
+            );
+          }
+          requestRender();
+        }
+      },
+      { passive: false }
+    );
+
+    const handleTouchEnd = (e) => {
+      if (e.touches && e.touches.length >= 1) {
+        initTouchGesture(e.touches);
+      } else {
+        touchGesture = null;
+      }
+    };
+    canvas.addEventListener("touchend", handleTouchEnd);
+    canvas.addEventListener("touchcancel", handleTouchEnd);
   }
 
   // ==========================================================================
@@ -7109,7 +7710,12 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
 
     // Global Keyboard Shortcuts
     window.addEventListener("keydown", async (e) => {
-      const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement && document.activeElement.tagName);
+      const activeEl = document.activeElement;
+      const inInput =
+        Boolean(activeEl) &&
+        (["INPUT", "TEXTAREA", "SELECT"].includes(activeEl.tagName) ||
+          activeEl.isContentEditable ||
+          Boolean(activeEl.closest && activeEl.closest("[contenteditable='true']")));
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -7171,6 +7777,68 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
         state.rightOffsetBars = 10;
         document.getElementById("scaleAutoBtn").classList.add("is-active");
         requestRender();
+      } else if (
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !document.querySelector(".modal-backdrop.is-open")
+      ) {
+        const bars = state.displayBars.length ? state.displayBars : state.bars;
+        if (!bars.length) return;
+        const rect = canvas.getBoundingClientRect();
+        const layout = getLayout(rect.width || 900, rect.height || 540);
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          state.rightOffsetBars = clampRightOffset(
+            state.rightOffsetBars - 6,
+            bars.length,
+            layout.plotW
+          );
+          requestRender();
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          state.rightOffsetBars = clampRightOffset(
+            state.rightOffsetBars + 6,
+            bars.length,
+            layout.plotW
+          );
+          requestRender();
+        } else if (e.key === "+" || e.key === "=" || e.key === "-") {
+          e.preventDefault();
+          const zoomFactor = e.key === "-" ? 0.89 : 1.12;
+          const lastIdx = Math.max(0, bars.length - 1);
+          const lastBarX = barIndexToX(lastIdx, bars.length, layout.plotW);
+          const anchorX =
+            lastBarX >= 40 && lastBarX <= layout.plotW
+              ? lastBarX
+              : layout.plotW * 0.5;
+          const anchorBar = xToBarFloat(anchorX, bars.length, layout.plotW);
+          const nextSpacing = Math.max(2.5, Math.min(56, state.barSpacing * zoomFactor));
+          const newRightAnchorX = anchorX + (lastIdx - anchorBar) * nextSpacing;
+          state.barSpacing = nextSpacing;
+          state.rightOffsetBars = clampRightOffset(
+            (layout.plotW - newRightAnchorX) / nextSpacing,
+            bars.length,
+            layout.plotW
+          );
+          requestRender();
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          const visBars = Math.max(
+            6,
+            Math.min(bars.length, Math.floor((layout.plotW * 0.85) / Math.max(2.5, state.barSpacing)))
+          );
+          state.rightOffsetBars = clampRightOffset(
+            -(Math.max(0, bars.length - visBars)),
+            bars.length,
+            layout.plotW
+          );
+          requestRender();
+        } else if (e.key === "End") {
+          e.preventDefault();
+          state.rightOffsetBars = 10;
+          requestRender();
+        }
       }
     });
 

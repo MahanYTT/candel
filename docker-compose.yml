@@ -1,4 +1,4 @@
-# Candel v6.0.0 GA — Self-Hosted Cloud, VPS & Raspberry Pi 5 Stack
+# Candel v6.1.0 GA — Self-Hosted Cloud, VPS & Raspberry Pi 5 Stack
 #
 # Quickstart (Local / LAN / SSH-tunneled / Reverse-proxied on 127.0.0.1:8787):
 #   cp deploy/.env.example .env
@@ -12,7 +12,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ghcr.io/mahanytt/candel-daemon:v6.0.0
+    image: ghcr.io/mahanytt/candel-daemon:v6.1.0
     container_name: candel-daemon
     restart: unless-stopped
     ports:

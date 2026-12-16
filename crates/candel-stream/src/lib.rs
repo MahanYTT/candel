@@ -1,7 +1,7 @@
 // Candel (https://candel.app) — Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
-//! Generation III (`v6.0.0` GA): Multi-Exchange Live WebSocket Wire Normalizer,
+//! Generation III (`v6.1.0` GA): Multi-Exchange Live WebSocket Wire Normalizer,
 //! Stateful Time-Stepping Algo `SOR` Execution Runner, Causal Intrabar Tick Replay
 //! Synthesizer, and `WebGL2` / `wgpu` Instanced `Float32` Viewport Packer.
 

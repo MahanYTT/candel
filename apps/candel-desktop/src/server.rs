@@ -5505,7 +5505,7 @@ async fn api_fix_simulate(
 }
 
 // ============================================================================
-// GENERATION III (v6.0.0 GA): LIVE TIME-STEPPING SOR, WS STREAM & WEBGL2 PACKER
+// GENERATION III (v6.1.0 GA): LIVE TIME-STEPPING SOR, WS STREAM & WEBGL2 PACKER
 // ============================================================================
 
 #[derive(Deserialize)]

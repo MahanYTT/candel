@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Candel v6.0.0 GA — Multi-Stage Production Container (x86_64 & ARM64 / Raspberry Pi 5)
+# Candel v6.1.0 GA — Multi-Stage Production Container (x86_64 & ARM64 / Raspberry Pi 5)
 # Builds `candel-daemon` + `candel` CLI with `--profile rpi5` (fat LTO, symbol-stripped)
 # into a hardened, non-root `debian:bookworm-slim` runtime image.
 
@@ -34,8 +34,8 @@ RUN if [ -f apps/candel-cli/Cargo.toml ]; then \
 FROM debian:bookworm-slim AS runtime
 
 LABEL org.opencontainers.image.title="Candel Daemon & CLI" \
-      org.opencontainers.image.description="Candel v6.0.0 GA — Headless Rust Quant API, Blinded XChaCha20-Poly1305 CRDT Relay, Cluster Worker, Mailcow Auth & MCP Server" \
-      org.opencontainers.image.version="6.0.0" \
+      org.opencontainers.image.description="Candel v6.1.0 GA — Headless Rust Quant API, Blinded XChaCha20-Poly1305 CRDT Relay, Cluster Worker, Mailcow Auth & MCP Server" \
+      org.opencontainers.image.version="6.1.0" \
       org.opencontainers.image.url="https://candel.app" \
       org.opencontainers.image.documentation="https://candel.app/docs/" \
       org.opencontainers.image.source="https://github.com/MahanYTT/candel" \

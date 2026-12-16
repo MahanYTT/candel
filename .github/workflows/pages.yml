@@ -1,5 +1,5 @@
-# Candel v6.0.0 GA — GitHub Pages Deployment Workflow (candel.app, /app WASM, /mobile PWA & /docs SDK Hub)
-name: Deploy candel.app (v6.0.0), WebAssembly Terminal (/app), Mobile Companion (/mobile) & Docs (/docs)
+# Candel v6.1.0 GA — GitHub Pages Deployment Workflow (candel.app, /app WASM, /mobile PWA & /docs SDK Hub)
+name: Deploy candel.app (v6.1.0), WebAssembly Terminal (/app), Mobile Companion (/mobile) & Docs (/docs)
 
 on:
   push:
@@ -36,10 +36,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Compile Candel v6.0.0 Rust WebAssembly Engine (wasm32-unknown-unknown)
+      - name: Compile Candel v6.1.0 Rust WebAssembly Engine (wasm32-unknown-unknown)
         run: cargo build --profile rpi5 --target wasm32-unknown-unknown -p candel-web-wasm
 
-      - name: Assemble candel.app (v6.0.0) + /app WebAssembly Terminal + /docs Quant SDK + install.sh
+      - name: Assemble candel.app (v6.1.0) + /app WebAssembly Terminal + /docs Quant SDK + install.sh
         run: |
           mkdir -p _site/app/fonts
           cp -r apps/candel-site/* _site/

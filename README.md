@@ -1,6 +1,6 @@
-# Candel (`candel.app`) — v6.0.0 GA
+# Candel (`candel.app`) — v6.1.0 GA
 
-[![Release v6.0.0 GA](https://img.shields.io/badge/release-v6.0.0_GA-4f46e5)](https://github.com/MahanYTT/candel/releases/tag/v6.0.0)
+[![Release v6.1.0 GA](https://img.shields.io/badge/release-v6.1.0_GA-4f46e5)](https://github.com/MahanYTT/candel/releases/tag/v6.1.0)
 [![Docs & Quant SDK](https://img.shields.io/badge/docs_%26_SDK-candel.app%2Fdocs-14b897)](https://candel.app/docs/)
 [![Master Roadmap](https://img.shields.io/badge/roadmap-100%25_Shipped_(Gen_I--III)-16a34a)](./ROADMAP.md)
 [![Workspace](https://img.shields.io/badge/rust_workspace-24_crates_%26_apps-0f172a)](./Cargo.toml)
@@ -8,9 +8,9 @@
 
 **Commercial-grade, open-source Rust & WebGL2/WebGPU charting, live multi-venue WebSocket streaming, L2/L3 orderflow, 3D `SVI`+`SABR` Options Volatility, `Almgren-Chriss` Smart Order Routing & `TCA`, 5-Agent Autonomous Alpha & `HMM`/`BOCPD` Lab, Sovereign `NSS` Yield Curves & Zero-Lookahead Temporal RAG, `FIX 4.4` Wire Gateway + `FIDO2` Enclave + Multi-Seat Prop-Desk `CRO` Crossing, E2EE `XChaCha20-Poly1305` CRDT Sync, `candel` Quant CLI + `stdio` MCP & AI trading terminal — available as a ~5 MB native OS desktop app, a zero-install WebAssembly terminal at [`candel.app/app`](https://candel.app/app/), an interactive Quant SDK portal at [`candel.app/docs`](https://candel.app/docs/), and a 1-tap Kill-Switch Mobile Companion at [`candel.app/mobile`](https://candel.app/mobile/).**
 
-Candel `v6.0.0` GA completes **100% of Generation I (`v1.0` → `v3.0`, Phases 1–6)**, **Generation II (`v3.1` → `v5.0`, Phases 7–12)**, and **Generation III (`v6.0.0` GA, Tracks 1–4)**: **Live Multi-Venue WebSocket Market Streaming & Auto-Reconnect**, **Hardware-Accelerated 60–120 FPS WebGL2 GPU Charting Engine**, **Standalone `candel` Quant CLI & Claude Desktop / Cursor `stdio` MCP Server (`apps/candel-cli`)**, **1-Command Cloud / Docker / Raspberry Pi 5 Self-Host Stack + Package Managers (`Dockerfile`, `docker-compose.yml`, `install.sh`, Homebrew, Winget)**, and the **Interactive `candel.app/docs/` Developer & Quant Documentation Portal** — atop **Sovereign `NSS` Yield Curves & Zero-Lookahead Temporal Vector RAG (`crates/candel-macro`)**, **`FIX 4.4` Wire Gateway + `FIDO2` Enclave + Prop `CRO` Internal Crossing (`crates/candel-fix`)**, **`Almgren-Chriss` `SOR` & `TCA` (`crates/candel-exec`)**, **5-Agent Autonomous Alpha Lab & `HMM`/`BOCPD` (`crates/candel-alpha`)**, **3D `SVI`+`SABR` Options Volatility (`crates/candel-options`)**, and **Columnar `.clake` L3 MBO Lakehouse (`crates/candel-lake`)**.
+Candel `v6.1.0` GA completes **100% of Generation I (`v1.0` → `v3.0`, Phases 1–6)**, **Generation II (`v3.1` → `v5.0`, Phases 7–12)**, and **Generation III (`v6.1.0` GA, Tracks 1–4)**: **Live Multi-Venue WebSocket Market Streaming & Auto-Reconnect**, **Hardware-Accelerated 60–120 FPS WebGL2 GPU Charting Engine**, **Standalone `candel` Quant CLI & Claude Desktop / Cursor `stdio` MCP Server (`apps/candel-cli`)**, **1-Command Cloud / Docker / Raspberry Pi 5 Self-Host Stack + Package Managers (`Dockerfile`, `docker-compose.yml`, `install.sh`, Homebrew, Winget)**, and the **Interactive `candel.app/docs/` Developer & Quant Documentation Portal** — atop **Sovereign `NSS` Yield Curves & Zero-Lookahead Temporal Vector RAG (`crates/candel-macro`)**, **`FIX 4.4` Wire Gateway + `FIDO2` Enclave + Prop `CRO` Internal Crossing (`crates/candel-fix`)**, **`Almgren-Chriss` `SOR` & `TCA` (`crates/candel-exec`)**, **5-Agent Autonomous Alpha Lab & `HMM`/`BOCPD` (`crates/candel-alpha`)**, **3D `SVI`+`SABR` Options Volatility (`crates/candel-options`)**, and **Columnar `.clake` L3 MBO Lakehouse (`crates/candel-lake`)**.
 
-## 1-Command Install (`v6.0.0` GA)
+## 1-Command Install (`v6.1.0` GA)
 
 ```sh
 # Linux & macOS (x86_64 / aarch64) — auto-detects OS/CPU & verifies SHA256SUMS.txt
@@ -22,28 +22,28 @@ curl -fsSL https://candel.app/install.sh | sh
 brew tap mahanytt/tap https://github.com/MahanYTT/candel && brew install --cask candel
 
 # Windows (Winget Package Manager)
-winget install --id MahanYTT.Candel --version 6.0.0
+winget install --id MahanYTT.Candel --version 6.1.0
 
 # Docker / Raspberry Pi 5 / Cloud VPS (Blinded E2EE Relay + Quant Worker + Mailcow Auth)
 cp deploy/.env.example .env && docker compose up -d
 ```
 
-## Launch, Documentation & Direct Downloads (`v6.0.0` GA)
+## Launch, Documentation & Direct Downloads (`v6.1.0` GA)
 
 - **Interactive Developer & Quant SDK Portal:** **[`https://candel.app/docs/`](https://candel.app/docs/)** *(CLI, Claude/Cursor `stdio` MCP, Docker/Caddy, Pine v5, `#![no_std]` `.wasm` ABI & REST/WS/WASM RPC Reference)*
-- **GitHub Release (`v6.0.0` GA Notes & Assets):** **[`github.com/MahanYTT/candel/releases/tag/v6.0.0`](https://github.com/MahanYTT/candel/releases/tag/v6.0.0)** · [`SHA256SUMS.txt`](https://github.com/MahanYTT/candel/releases/download/v6.0.0/SHA256SUMS.txt)
+- **GitHub Release (`v6.1.0` GA Notes & Assets):** **[`github.com/MahanYTT/candel/releases/tag/v6.1.0`](https://github.com/MahanYTT/candel/releases/tag/v6.1.0)** · [`SHA256SUMS.txt`](https://github.com/MahanYTT/candel/releases/download/v6.1.0/SHA256SUMS.txt)
 - **Zero-Install Browser WebGL2 + WASM Terminal:** **[`https://candel.app/app/`](https://candel.app/app/)** *(Deep-links: [`?dock=macro`](https://candel.app/app/?dock=macro) · [`?dock=fix`](https://candel.app/app/?dock=fix))*
 - **Mobile Companion & 1-Tap Emergency Kill-Switch:** **[`https://candel.app/mobile/`](https://candel.app/mobile/)** *(Installable OLED PWA & `/mobile` on any Desktop/Daemon node)*
-- **Windows (`x86_64` Setup `.exe`):** [`Candel-Setup-windows-x86_64.exe`](https://github.com/MahanYTT/candel/releases/download/v6.0.0/Candel-Setup-windows-x86_64.exe)
-- **macOS (Apple Silicon `.dmg`):** [`Candel-macos-aarch64.dmg`](https://github.com/MahanYTT/candel/releases/download/v6.0.0/Candel-macos-aarch64.dmg)
-- **Linux (Portable `.AppImage` / Debian `.deb`):** [`Candel-linux-x86_64.AppImage`](https://github.com/MahanYTT/candel/releases/download/v6.0.0/Candel-linux-x86_64.AppImage) · [`Candel-linux-amd64.deb`](https://github.com/MahanYTT/candel/releases/download/v6.0.0/Candel-linux-amd64.deb)
-- **Headless Cluster / Blinded E2EE Relay / `x86_64` & `ARM64` Daemon (`candel-daemon`):** [`candel-daemon-v6.0.0-linux-x86_64.tar.gz`](https://github.com/MahanYTT/candel/releases/download/v6.0.0/candel-daemon-v6.0.0-linux-x86_64.tar.gz) · [`candel-daemon-v6.0.0-linux-aarch64.tar.gz`](https://github.com/MahanYTT/candel/releases/download/v6.0.0/candel-daemon-v6.0.0-linux-aarch64.tar.gz)
+- **Windows (`x86_64` Setup `.exe`):** [`Candel-Setup-windows-x86_64.exe`](https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-Setup-windows-x86_64.exe)
+- **macOS (Apple Silicon `.dmg`):** [`Candel-macos-aarch64.dmg`](https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-macos-aarch64.dmg)
+- **Linux (Portable `.AppImage` / Debian `.deb`):** [`Candel-linux-x86_64.AppImage`](https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-linux-x86_64.AppImage) · [`Candel-linux-amd64.deb`](https://github.com/MahanYTT/candel/releases/download/v6.1.0/Candel-linux-amd64.deb)
+- **Headless Cluster / Blinded E2EE Relay / `x86_64` & `ARM64` Daemon (`candel-daemon`):** [`candel-daemon-v6.1.0-linux-x86_64.tar.gz`](https://github.com/MahanYTT/candel/releases/download/v6.1.0/candel-daemon-v6.1.0-linux-x86_64.tar.gz) · [`candel-daemon-v6.1.0-linux-aarch64.tar.gz`](https://github.com/MahanYTT/candel/releases/download/v6.1.0/candel-daemon-v6.1.0-linux-aarch64.tar.gz)
 
 All desktop packages and `install.sh` verify releases against `SHA256SUMS.txt`.
 
-## Key Capabilities in `v6.0.0` GA
+## Key Capabilities in `v6.1.0` GA
 
-- **Generation III Live Streaming, WebGL2 GPU Engine, `candel` CLI / `stdio` MCP & Cloud Stack (`v6.0.0` GA — Tracks 1–4):**
+- **Generation III Live Streaming, WebGL2 GPU Engine, `candel` CLI / `stdio` MCP & Cloud Stack (`v6.1.0` GA — Tracks 1–4):**
   - **Live Multi-Venue WebSocket Market Streaming & Auto-Reconnect:** Real-time sub-second trade, ticker, and L2 orderbook streaming across Binance, Coinbase, Hyperliquid L1, and equities feeds with exponential backoff auto-reconnect and live tick-to-candle aggregation across Desktop, Daemon, and Browser WASM.
   - **Hardware-Accelerated WebGL2 GPU Charting Engine:** 60–120 FPS instanced WebGL2 candlestick, volume histogram, liquidity heatmap, and indicator ribbon pipeline with HiDPI Canvas2D crosshair/drawing HUD and automatic graceful fallback.
   - **Standalone `candel` Quant CLI & Native `stdio` MCP Server (`apps/candel-cli`):** First-class command-line workflows (`candel mcp`, `candel backtest`, `candel alpha`, `candel fix`, `candel wasm init/verify`) exposing Candel's quant engines directly to Claude Desktop and Cursor over JSON-RPC 2.0 `stdio`.
@@ -140,7 +140,7 @@ cargo run --release -p candel-daemon
 
 ## Master Engineering Roadmap (`v1.0` → `v6.0` GA — 100% Shipped)
 
-See [ROADMAP.md](./ROADMAP.md) for the complete, 100% shipped **Generation I (`v1.0` → `v3.0`, Phases 1–6)**, **Generation II (`v3.1` → `v5.0`, Phases 7–12)**, and **Generation III (`v6.0.0` GA, Tracks 1–4)** engineering architecture.
+See [ROADMAP.md](./ROADMAP.md) for the complete, 100% shipped **Generation I (`v1.0` → `v3.0`, Phases 1–6)**, **Generation II (`v3.1` → `v5.0`, Phases 7–12)**, and **Generation III (`v6.1.0` GA, Tracks 1–4)** engineering architecture.
 
 ## License & Attribution
 

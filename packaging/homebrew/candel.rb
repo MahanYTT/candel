@@ -1,13 +1,13 @@
 # typed: false
 # frozen_string_literal: true
 
-# Candel v6.0.0 GA — Homebrew Cask (macOS Apple Silicon & Rosetta 2)
+# Candel v6.1.0 GA — Homebrew Cask (macOS Apple Silicon & Rosetta 2)
 # Tap usage:
 #   brew tap mahanytt/tap https://github.com/MahanYTT/candel
 #   brew install --cask candel
 cask "candel" do
-  version "6.0.0"
-  sha256 :no_check # Verified against https://github.com/MahanYTT/candel/releases/download/v6.0.0/SHA256SUMS.txt
+  version "6.1.0"
+  sha256 :no_check # Verified against https://github.com/MahanYTT/candel/releases/download/v6.1.0/SHA256SUMS.txt
 
   url "https://github.com/MahanYTT/candel/releases/download/v#{version}/Candel-macos-aarch64.dmg",
       verified: "github.com/MahanYTT/candel/"

@@ -126,29 +126,29 @@ Built atop the Generation I native + WebAssembly + mobile + E2EE sync foundation
 
 ---
 
-# Part III: Generation III Live Streaming, WebGL2 Engine, Developer CLI/MCP & Cloud Stack (v6.0.0 GA) — 100% Shipped
+# Part III: Generation III Live Streaming, WebGL2 Engine, Developer CLI/MCP & Cloud Stack (v6.1.0 GA) — 100% Shipped
 
-Generation III (`v6.0.0` GA) elevates Candel from a feature-complete institutional workstation into a **live-streaming, GPU-accelerated, CLI/MCP-programmable, 1-command self-hostable quant platform** across 4 unified engineering tracks:
+Generation III (`v6.1.0` GA) elevates Candel from a feature-complete institutional workstation into a **live-streaming, GPU-accelerated, CLI/MCP-programmable, 1-command self-hostable quant platform** across 4 unified engineering tracks:
 
-## Track 1 (`v6.0.0`): Live Multi-Venue WebSocket Market Streaming, Auto-Reconnect & Real-Time Tick-to-Candle Pipeline (`crates/candel-feed`, `apps/candel-desktop`, `apps/candel-daemon`) *(Completed in `v6.0.0`)*
+## Track 1 (`v6.1.0`): Live Multi-Venue WebSocket Market Streaming, Auto-Reconnect & Real-Time Tick-to-Candle Pipeline (`crates/candel-feed`, `apps/candel-desktop`, `apps/candel-daemon`) *(Completed in `v6.1.0`)*
 - **Multi-Venue Real-Time WebSocket Multiplexing:**
   - Continuous sub-second trade, BBO quote, and L2 orderbook streaming across **Binance**, **Coinbase Exchange**, **Hyperliquid L1**, and multi-asset REST/WS fallbacks with jittered exponential-backoff reconnects and sequence gap healing.
 - **Deterministic Real-Time Bar Aggregation & Orderflow Sync:**
   - Live ticks aggregate seamlessly into in-flight OHLCV candles, DOM execution ladders, Bid×Ask Footprint clusters, CVD deltas, and alert triggers across `candel-desktop`, `candel-daemon` (`/api/v1/ws`), and the standalone browser terminal (`candel.app/app/`).
 
-## Track 2 (`v6.0.0`): Hardware-Accelerated WebGL2 GPU Charting Engine & 60–120 FPS Multi-Pane Viewport (`apps/candel-desktop/ui/`) *(Completed in `v6.0.0`)*
+## Track 2 (`v6.1.0`): Hardware-Accelerated WebGL2 GPU Charting Engine & 60–120 FPS Multi-Pane Viewport (`apps/candel-desktop/ui/`) *(Completed in `v6.1.0`)*
 - **Instanced WebGL2 GPU Candlestick, Volume & Heatmap Pipeline:**
   - Dedicated WebGL2 shader pipeline rendering instanced OHLC bodies/wicks, volume histograms, thermal resting-liquidity heatmaps, and smooth indicator ribbons at locked `60–120 FPS` across `100,000+` historical bars with zero GC stutter.
 - **Hybrid GPU + Crisp HiDPI Vector HUD Composition:**
   - Combines WebGL2 data-layer throughput with sub-pixel HiDPI Canvas2D crosshair telemetry, geometric/Harmonic/Elliott drawing overlays, draggable bracket orders, and automatic graceful Canvas2D fallback on headless or software-rendered devices.
 
-## Track 3 (`v6.0.0`): Standalone `candel` Quant CLI & Native `stdio` Model Context Protocol (`MCP`) Server (`apps/candel-cli`) *(Completed in `v6.0.0`)*
+## Track 3 (`v6.1.0`): Standalone `candel` Quant CLI & Native `stdio` Model Context Protocol (`MCP`) Server (`apps/candel-cli`) *(Completed in `v6.1.0`)*
 - **Native `stdio` JSON-RPC 2.0 MCP Server (`candel mcp`):**
   - Plug-and-play Model Context Protocol (`2024-11-05`) `stdio` server for **Claude Desktop**, **Cursor** (`.cursor/mcp.json`), Windsurf, and Zed — giving external AI coding & research agents direct access to Candel's `ChartCommand` schema, 4-Agent Market Council, Strategy Lab, zero-lookahead backtester, 5-Agent Alpha Lab, Sovereign `NSS` Temporal RAG, and `FIX 4.4` engines.
 - **Headless Developer & Quant CLI Workflows:**
   - First-class terminal subcommands for deterministic script/Pine v5 backtesting (`candel backtest`), 5-Agent CPCV/DSR + Barra + `HMM`/`BOCPD` alpha discovery (`candel alpha`), `FIX 4.4` wire framing & `CRO` crossing verification (`candel fix`), and `#![no_std]` WebAssembly indicator plugin scaffolding & sandbox verification (`candel wasm init` / `candel wasm verify`).
 
-## Track 4 (`v6.0.0`): 1-Command Cloud/Self-Host Stack, Package Managers & Interactive Quant Docs Hub (`Dockerfile`, `docker-compose.yml`, `deploy/`, `packaging/`, `candel.app/docs/`) *(Completed in `v6.0.0`)*
+## Track 4 (`v6.1.0`): 1-Command Cloud/Self-Host Stack, Package Managers & Interactive Quant Docs Hub (`Dockerfile`, `docker-compose.yml`, `deploy/`, `packaging/`, `candel.app/docs/`) *(Completed in `v6.1.0`)*
 - **Multi-Stage Production Container & Auto-TLS Self-Host Stack:**
   - Root multi-stage `Dockerfile` (`rust:1-bookworm` `--profile rpi5` → hardened non-root `debian:bookworm-slim` with `/data` volume, `candel-daemon` + `candel` CLI, and `:8787/health` `HEALTHCHECK`), `docker-compose.yml` with Mailcow `:465` SMTPS / `:587` STARTTLS OTP env wiring, and `deploy/Caddyfile` automatic Let's Encrypt HTTPS + HTTP/3 reverse proxy for self-hosted Blinded `XChaCha20-Poly1305` E2EE CRDT relays, Quant Cluster workers, and the `/mobile` Kill-Switch PWA.
 - **1-Command POSIX Installer & Native Package Managers:**

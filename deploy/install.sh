@@ -1,19 +1,19 @@
 #!/bin/sh
-# Candel v6.0.0 GA — Official 1-Command POSIX Installer
+# Candel v6.1.0 GA — Official 1-Command POSIX Installer
 # https://candel.app | https://candel.app/docs/ | https://github.com/MahanYTT/candel
 #
 # Usage:
 #   curl -fsSL https://candel.app/install.sh | sh
 #
 # Environment Overrides:
-#   CANDEL_VERSION=v6.0.0            Release tag to install (default: v6.0.0)
+#   CANDEL_VERSION=v6.1.0            Release tag to install (default: v6.1.0)
 #   CANDEL_INSTALL_DIR=~/.local/bin  Target binary directory (/usr/local/bin if root)
 #   CANDEL_COMPONENT=auto            auto | desktop | daemon | all
 #   CANDEL_REPO=MahanYTT/candel      GitHub repository slug
 
 set -eu
 
-CANDEL_VERSION="${CANDEL_VERSION:-v6.0.0}"
+CANDEL_VERSION="${CANDEL_VERSION:-v6.1.0}"
 CANDEL_REPO="${CANDEL_REPO:-MahanYTT/candel}"
 CANDEL_COMPONENT="${CANDEL_COMPONENT:-auto}"
 RELEASE_BASE="https://github.com/${CANDEL_REPO}/releases/download/${CANDEL_VERSION}"

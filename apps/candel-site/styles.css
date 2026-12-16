@@ -721,7 +721,36 @@ button {
   width: 100%;
   height: 100%;
   min-height: 416px;
-  cursor: crosshair;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#chart-canvas.is-dragging {
+  cursor: grabbing;
+}
+
+.venue-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: rgba(20, 184, 151, 0.14);
+  border: 1px solid rgba(20, 184, 151, 0.36);
+  color: #5eead4;
+  white-space: nowrap;
+}
+
+.venue-pill.is-loading {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.36);
+  color: #fcd34d;
 }
 
 /* Sections */
@@ -898,6 +927,22 @@ button {
   background: #ffffff;
   border: 1px solid var(--border);
   font-size: 0.8rem;
+  cursor: pointer;
+  transition: border-color 0.14s ease;
+}
+
+.search-row:hover {
+  border-color: var(--border-strong);
+}
+
+.search-quote-up {
+  color: var(--bull);
+  font-weight: 600;
+}
+
+.search-quote-down {
+  color: var(--bear);
+  font-weight: 600;
 }
 
 .search-kind {

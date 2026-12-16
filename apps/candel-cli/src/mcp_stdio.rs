@@ -17,7 +17,7 @@ use std::io::{self, BufRead, Write};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub const MCP_SERVER_NAME: &str = "candel-mcp";
-pub const MCP_SERVER_VERSION: &str = "6.0.0";
+pub const MCP_SERVER_VERSION: &str = "6.1.0";
 
 #[derive(Debug, Serialize)]
 struct JsonRpcResponse {

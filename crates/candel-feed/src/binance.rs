@@ -10,8 +10,17 @@ use tokio::sync::broadcast;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{info, warn};
 
-const BINANCE_REST_BASE: &str = "https://api.binance.com";
-const BINANCE_WS_BASE: &str = "wss://stream.binance.com:9443/ws";
+/// Primary public market-data host (`data-api.binance.vision` avoids regional HTTP 451 geo-blocks),
+/// with automatic fallback to `api.binance.com`.
+pub const BINANCE_REST_BASES: [&str; 2] =
+    ["https://data-api.binance.vision", "https://api.binance.com"];
+
+/// Primary public WebSocket market-data endpoint (`data-stream.binance.vision`),
+/// with automatic failover to `stream.binance.com:9443`.
+pub const BINANCE_WS_BASES: [&str; 2] = [
+    "wss://data-stream.binance.vision",
+    "wss://stream.binance.com:9443",
+];
 
 /// Binance Spot REST & WebSocket market data adapter (pure-Rust TLS).
 #[derive(Debug, Clone)]
@@ -29,7 +38,7 @@ impl BinanceFeed {
     pub fn new() -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
-            .user_agent("Candel/0.2 (https://candel.app)")
+            .user_agent("Candel/6.1.0 (https://candel.app)")
             .build()
             .expect("reqwest client builds");
         Self { client }
@@ -54,7 +63,8 @@ impl BinanceFeed {
         }
     }
 
-    /// Fetches historical OHLCV candles via Binance public REST API.
+    /// Fetches historical OHLCV candles via Binance public market-data REST API
+    /// (`data-api.binance.vision` primary, `api.binance.com` fallback).
     pub async fn fetch_historical_klines(
         &self,
         ticker: &str,
@@ -64,18 +74,40 @@ impl BinanceFeed {
         let interval = Self::interval_str(timeframe)?;
         let clamped = limit.clamp(1, 1000);
         let sym = ticker.to_uppercase();
-        let url = format!(
-            "{BINANCE_REST_BASE}/api/v3/klines?symbol={sym}&interval={interval}&limit={clamped}"
-        );
-        let body = self
-            .client
-            .get(url)
-            .send()
-            .await?
-            .error_for_status()?
-            .text()
-            .await?;
-        Self::parse_klines_json(&body)
+        let mut last_err: Option<FeedError> = None;
+
+        for base in BINANCE_REST_BASES {
+            let url =
+                format!("{base}/api/v3/klines?symbol={sym}&interval={interval}&limit={clamped}");
+            match self.client.get(&url).send().await {
+                Ok(resp) => match resp.error_for_status() {
+                    Ok(ok_resp) => match ok_resp.text().await {
+                        Ok(body) => match Self::parse_klines_json(&body) {
+                            Ok(candles) if !candles.is_empty() => return Ok(candles),
+                            Ok(_) => {
+                                last_err = Some(FeedError::MalformedPayload(
+                                    "empty klines response".into(),
+                                ));
+                            }
+                            Err(parse_err) => last_err = Some(parse_err),
+                        },
+                        Err(e) => last_err = Some(FeedError::Http(e)),
+                    },
+                    Err(e) => {
+                        warn!("Binance klines status fallback on {base} for {sym}: {e}");
+                        last_err = Some(FeedError::Http(e));
+                    }
+                },
+                Err(e) => {
+                    warn!("Binance klines network fallback on {base} for {sym}: {e}");
+                    last_err = Some(FeedError::Http(e));
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            FeedError::MalformedPayload(format!("failed to fetch Binance klines for {sym}"))
+        }))
     }
 
     /// Parses Binance `/api/v3/klines` JSON array into canonical fixed-point Candles.
@@ -109,7 +141,8 @@ impl BinanceFeed {
         Ok(candles)
     }
 
-    /// Parses a single Binance `@trade` WebSocket JSON message into a canonical Tick.
+    /// Parses a single Binance `@trade` WebSocket JSON message (raw or combined `/stream?streams=` envelope)
+    /// into a canonical Tick.
     pub fn parse_trade_json(raw: &str) -> Result<Tick, FeedError> {
         #[derive(Deserialize)]
         struct RawTrade {
@@ -122,7 +155,16 @@ impl BinanceFeed {
             #[serde(rename = "m")]
             is_buyer_maker: bool,
         }
-        let parsed: RawTrade = serde_json::from_str(raw)?;
+
+        #[derive(Deserialize)]
+        struct CombinedEnvelope {
+            data: RawTrade,
+        }
+
+        let parsed: RawTrade = match serde_json::from_str::<RawTrade>(raw) {
+            Ok(direct) => direct,
+            Err(_) => serde_json::from_str::<CombinedEnvelope>(raw)?.data,
+        };
         let price: f64 = parsed
             .price
             .parse()
@@ -140,22 +182,26 @@ impl BinanceFeed {
         })
     }
 
-    /// Resilient live trade stream loop with exponential backoff reconnection.
+    /// Resilient live trade stream loop with automatic `data-stream.binance.vision` -> `stream.binance.com`
+    /// endpoint failover and exponential backoff reconnection.
     pub async fn stream_trades(ticker: String, tx: broadcast::Sender<FeedEvent>) {
         let symbol = Symbol::new("BINANCE", ticker.to_uppercase());
-        let stream_name = format!("{}@trade", ticker.to_lowercase());
-        let url = format!("{BINANCE_WS_BASE}/{stream_name}");
+        let sym_lower = ticker.to_lowercase();
         let mut backoff_secs = 1_u64;
+        let mut host_idx = 0_usize;
 
         loop {
+            let ws_base = BINANCE_WS_BASES[host_idx % BINANCE_WS_BASES.len()];
+            let url = format!("{ws_base}/stream?streams={sym_lower}@trade");
+
             match connect_async(&url).await {
                 Ok((ws_stream, _)) => {
                     backoff_secs = 1;
-                    info!("Binance WS connected: {symbol}");
+                    info!("Binance WS connected ({ws_base}): {symbol}");
                     let _ = tx.send(FeedEvent::Status {
                         exchange: "BINANCE".into(),
                         connected: true,
-                        message: format!("Connected to {symbol}"),
+                        message: format!("Connected to {symbol} via {ws_base}"),
                     });
 
                     let (_, mut read) = ws_stream.split();
@@ -171,7 +217,7 @@ impl BinanceFeed {
                             }
                             Ok(Message::Close(_)) => break,
                             Err(e) => {
-                                warn!("Binance WS read error for {symbol}: {e}");
+                                warn!("Binance WS read error for {symbol} ({ws_base}): {e}");
                                 break;
                             }
                             _ => {}
@@ -179,7 +225,8 @@ impl BinanceFeed {
                     }
                 }
                 Err(e) => {
-                    warn!("Binance WS connect failed for {symbol}: {e}");
+                    warn!("Binance WS connect failed for {symbol} ({ws_base}): {e}");
+                    host_idx = host_idx.wrapping_add(1);
                 }
             }
 
@@ -213,6 +260,9 @@ mod tests {
 
     #[test]
     fn parses_binance_klines_and_trade_payloads() {
+        assert_eq!(BINANCE_REST_BASES[0], "https://data-api.binance.vision");
+        assert_eq!(BINANCE_WS_BASES[0], "wss://data-stream.binance.vision");
+
         let klines_json = r#"[
             [1700000000000, "95000.50", "95250.00", "94800.25", "95100.75", "124.5"]
         ]"#;
@@ -227,5 +277,11 @@ mod tests {
         assert_eq!(tick.price, Price::from_f64(95_120.0));
         assert_eq!(tick.quantity, Quantity::from_f64(0.25));
         assert!(!tick.is_buyer_maker);
+
+        let combined_json = r#"{"stream":"btcusdt@trade","data":{"e":"trade","E":1700000002000,"s":"BTCUSDT","T":1700000002000,"p":"95135.50","q":"0.40","m":true}}"#;
+        let combined_tick = BinanceFeed::parse_trade_json(combined_json).unwrap();
+        assert_eq!(combined_tick.price, Price::from_f64(95_135.5));
+        assert_eq!(combined_tick.quantity, Quantity::from_f64(0.40));
+        assert!(combined_tick.is_buyer_maker);
     }
 }

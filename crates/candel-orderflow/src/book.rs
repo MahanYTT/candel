@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
+/// Primary public market-data endpoint (`data-api.binance.vision`) avoiding HTTP 451 geo-blocks,
+/// with automatic fallback to `api.binance.com`.
+pub const BINANCE_DEPTH_HOSTS: [&str; 2] =
+    ["https://data-api.binance.vision", "https://api.binance.com"];
+
 #[derive(Debug, Error)]
 pub enum OrderBookError {
     #[error("sequence gap detected: local={local_seq}, incoming_first={incoming_first}")]
@@ -371,8 +376,9 @@ pub fn auto_ladder_tick_size(price: f64) -> f64 {
     }
 }
 
-/// Fetches a live L2 orderbook snapshot from Binance Spot or Coinbase Exchange,
-/// falling back cleanly to candle-calibrated microstructure depth for Equities/ETFs or offline sessions.
+/// Fetches a live L2 orderbook snapshot from Binance Spot (`data-api.binance.vision` primary,
+/// `api.binance.com` fallback) or Coinbase Exchange, falling back cleanly to candle-calibrated
+/// microstructure depth for Equities/ETFs or offline sessions.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn fetch_or_synthesize_l2(
     client: &reqwest::Client,
@@ -388,32 +394,36 @@ pub async fn fetch_or_synthesize_l2(
 
     let is_crypto = matches!(
         exchange.to_uppercase().as_str(),
-        "BINANCE" | "COINBASE" | "BYBIT" | "CRYPTO"
+        "BINANCE" | "COINBASE" | "BYBIT" | "HYPERLIQUID" | "CRYPTO"
     ) || clean_ticker.ends_with("USDT")
         || clean_ticker.ends_with("USD");
 
     if is_crypto {
-        // 1. Primary: Binance L2 depth REST snapshot
+        // 1. Primary: Binance Vision (`data-api.binance.vision`) -> `api.binance.com` L2 depth REST snapshot
         let binance_sym = if clean_ticker.ends_with("USD") && !clean_ticker.ends_with("USDT") {
             format!("{clean_ticker}T")
+        } else if !clean_ticker.ends_with("USDT") && !clean_ticker.ends_with("USDC") {
+            format!("{clean_ticker}USDT")
         } else {
             clean_ticker.clone()
         };
-        let binance_url =
-            format!("https://api.binance.com/api/v3/depth?symbol={binance_sym}&limit=100");
-        if let Ok(resp) = client.get(&binance_url).send().await {
-            if resp.status().is_success() {
-                if let Ok(val) = resp.json::<serde_json::Value>().await {
-                    let seq = val
-                        .get("lastUpdateId")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(1);
-                    let bids = parse_price_qty_pairs(val.get("bids"));
-                    let asks = parse_price_qty_pairs(val.get("asks"));
-                    if !bids.is_empty() && !asks.is_empty() {
-                        let mut book = L2OrderBook::new(&sym_key, tick);
-                        book.apply_snapshot(seq, &bids, &asks);
-                        return book.build_dom_ladder(levels_per_side, "BINANCE L2", true);
+
+        for host in BINANCE_DEPTH_HOSTS {
+            let binance_url = format!("{host}/api/v3/depth?symbol={binance_sym}&limit=100");
+            if let Ok(resp) = client.get(&binance_url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<serde_json::Value>().await {
+                        let seq = val
+                            .get("lastUpdateId")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(1);
+                        let bids = parse_price_qty_pairs(val.get("bids"));
+                        let asks = parse_price_qty_pairs(val.get("asks"));
+                        if !bids.is_empty() && !asks.is_empty() {
+                            let mut book = L2OrderBook::new(&sym_key, tick);
+                            book.apply_snapshot(seq, &bids, &asks);
+                            return book.build_dom_ladder(levels_per_side, "BINANCE L2", true);
+                        }
                     }
                 }
             }
@@ -554,6 +564,9 @@ mod tests {
 
     #[test]
     fn sequence_verified_l2_book_tracks_deltas_walls_and_gaps() {
+        assert_eq!(BINANCE_DEPTH_HOSTS[0], "https://data-api.binance.vision");
+        assert_eq!(BINANCE_DEPTH_HOSTS[1], "https://api.binance.com");
+
         let mut book = L2OrderBook::new("BINANCE:BTCUSDT", 0.5);
         book.apply_snapshot(
             100,

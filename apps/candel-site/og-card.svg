@@ -26,7 +26,7 @@
   <!-- Main MA-Music Outer Island -->
   <rect x="36" y="36" width="1128" height="558" rx="28" fill="#0a0a0a" stroke="rgba(255,255,255,0.10)" stroke-width="1.5"/>
 
-  <!-- Brand Wordmark + v6.0.0 GA Pill -->
+  <!-- Brand Wordmark + v6.1.0 GA Pill -->
   <g transform="translate(78, 78)">
     <path d="M16.5 2.5C8.1 2.5 1.2 9.1 1.2 17.2C1.2 25.3 8.1 31.9 16.5 31.9C20.7 31.9 24.4 30.3 27.1 27.6L22.4 23.1C20.9 24.5 18.8 25.4 16.5 25.4C11.7 25.4 7.9 21.7 7.9 17.2C7.9 12.7 11.7 9.0 16.5 9.0C18.8 9.0 20.9 9.9 22.4 11.3L27.1 6.8C24.4 4.1 20.7 2.5 16.5 2.5Z" fill="#f3f5fa"/>
     <rect x="30" y="5" width="6.4" height="24.5" rx="3.2" fill="#f3f5fa"/>
@@ -35,7 +35,7 @@
 
     <rect x="160" y="3" width="126" height="30" rx="15" fill="rgba(20,184,151,0.16)" stroke="rgba(20,184,151,0.45)" stroke-width="1.2"/>
     <circle cx="176" cy="18" r="4.5" fill="#14b897"/>
-    <text x="188" y="23" fill="#5eead4" font-family="JetBrains Mono, ui-monospace, monospace" font-size="13.5" font-weight="700">v6.0.0 GA</text>
+    <text x="188" y="23" fill="#5eead4" font-family="JetBrains Mono, ui-monospace, monospace" font-size="13.5" font-weight="700">v6.1.0 GA</text>
 
     <rect x="296" y="3" width="194" height="30" rx="15" fill="rgba(180,197,255,0.13)" stroke="rgba(180,197,255,0.34)" stroke-width="1.2"/>
     <text x="312" y="23" fill="#b4c5ff" font-family="JetBrains Mono, ui-monospace, monospace" font-size="13" font-weight="600">100% Pure Rust · AGPL-3</text>
@@ -76,7 +76,7 @@
     <circle cx="40" cy="24" r="5" fill="#f59e0b" fill-opacity="0.75"/>
     <circle cx="56" cy="24" r="5" fill="#14b897" fill-opacity="0.75"/>
     <text x="78" y="28" fill="#e5e9f5" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12.5" font-weight="700">BTCUSDT · 15m · WebGL2</text>
-    <text x="336" y="28" fill="#14b897" font-family="JetBrains Mono, ui-monospace, monospace" font-size="13" font-weight="700">$96,420 +2.84%</text>
+    <text x="320" y="28" fill="#14b897" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12.5" font-weight="700">● BINANCE WS LIVE</text>
     <line x1="0" y1="46" x2="454" y2="46" stroke="rgba(255,255,255,0.08)"/>
 
     <!-- Grid Lines -->
