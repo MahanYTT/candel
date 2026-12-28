@@ -195,18 +195,67 @@ pub enum WorkspaceKey {
     Listing(candel_core::Symbol, Option<String>, Timeframe),
     File(std::path::PathBuf, Timeframe),
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedAnchor {
+    time_ns: i64,
+    // A manually placed price is user-authored geometry. Computed levels
+    // retain only their bar time and are recalculated from loaded data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    value: Option<f64>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SavedDrawing {
     action: Action,
     color: u32,
-    anchors: Vec<(i64, f64)>,
+    anchors: Vec<SavedAnchor>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChartView {
     end_stamp: Option<i64>,
     bars: usize,
     indicators: [bool; 10],
     drawings: Vec<SavedDrawing>,
 }
-/// Bounded, session-only UI state; no persisted market history or account data.
+impl ChartView {
+    pub(super) fn drawing_count(&self) -> usize {
+        self.drawings.len()
+    }
+    pub(super) fn validate_layout(&self) -> Result<(), &'static str> {
+        if !(1..=500).contains(&self.bars) || self.drawings.len() > PALETTE.len() {
+            return Err("Layout exceeds the supported viewport or six-drawing limit.");
+        }
+        for d in &self.drawings {
+            let count = match d.action {
+                Action::Guide(Guide::Channel) => 3,
+                Action::Guide(Guide::Horizontal | Guide::Hray)
+                | Action::High
+                | Action::Low
+                | Action::Close => 1,
+                Action::Guide(_) | Action::Range => 2,
+                Action::Ema(p) | Action::Sma(p) if (2..=500).contains(&p) => 0,
+                _ => return Err("Layout contains an unsupported drawing."),
+            };
+            let manual = matches!(d.action, Action::Guide(_));
+            if d.color > 0xffffff
+                || d.anchors.len() != count
+                || d.anchors.iter().any(|a| {
+                    if manual {
+                        !a.value.is_some_and(|v| v.is_finite() && v > 0.)
+                    } else {
+                        a.value.is_some()
+                    }
+                })
+            {
+                return Err("Layout contains invalid geometry or saved market values.");
+            }
+        }
+        Ok(())
+    }
+}
+/// Bounded, session-only UI state; no automatic price or account storage.
 #[derive(Default)]
 pub struct Workspaces(std::collections::VecDeque<(WorkspaceKey, ChartView)>);
 impl Workspaces {
@@ -285,7 +334,10 @@ impl Chart {
                     anchors: study
                         .levels
                         .iter()
-                        .map(|p| (self.series.candles[p.at].timestamp_ns, p.value))
+                        .map(|p| SavedAnchor {
+                            time_ns: self.series.candles[p.at].timestamp_ns,
+                            value: matches!(study.action, Action::Guide(_)).then_some(p.value),
+                        })
                         .collect(),
                 })
                 .collect(),
@@ -314,10 +366,11 @@ impl Chart {
                 let anchors: Option<Vec<_>> = drawing
                     .anchors
                     .iter()
-                    .map(|&(stamp, value)| {
+                    .map(|a| {
+                        let value = a.value?;
                         self.series
                             .candles
-                            .binary_search_by_key(&stamp, |b| b.timestamp_ns)
+                            .binary_search_by_key(&a.time_ns, |b| b.timestamp_ns)
                             .ok()
                             .map(|at| Anchor { at, value })
                     })
@@ -339,7 +392,7 @@ impl Chart {
             } else {
                 // Prices/curves from the old feed response are never reused for
                 // computed annotations. Recalculate from the newly verified bars.
-                let times: Vec<_> = drawing.anchors.iter().map(|(stamp, _)| *stamp).collect();
+                let times: Vec<_> = drawing.anchors.iter().map(|a| a.time_ns).collect();
                 self.restore(drawing.action, &times)
             };
             if restored {
@@ -355,6 +408,44 @@ impl Chart {
         self.undo.clear();
         self.redo.clear();
         missing
+    }
+    /// Apply all or nothing. A missing bar or unavailable indicator never
+    /// leaves an existing chart half replaced, nor moves an anchor by a bar.
+    pub(super) fn replace_layout(&mut self, view: ChartView) -> Result<(), String> {
+        view.validate_layout()?;
+        if self.flight.is_some() || self.draft.is_some() {
+            return Err("Finish or cancel the current drawing first.".into());
+        }
+        if view.end_stamp.is_some_and(|at| {
+            self.series
+                .candles
+                .binary_search_by_key(&at, |b| b.timestamp_ns)
+                .is_err()
+        }) {
+            return Err(
+                "The layout's final visible bar isn't in this chart. No changes were made.".into(),
+            );
+        }
+        let old_range = (self.start, self.end);
+        let mut old = self.capture_view();
+        let old_overlays = std::mem::take(&mut self.overlays);
+        let old_undo = std::mem::take(&mut self.undo);
+        let old_redo = std::mem::take(&mut self.redo);
+        let missing = self.restore_view(view);
+        if missing != 0 {
+            self.overlays.clear();
+            old.drawings.clear();
+            self.restore_view(old);
+            (self.start, self.end) = old_range;
+            self.overlays = old_overlays;
+            self.undo = old_undo;
+            self.redo = old_redo;
+            return Err(format!("{missing} drawing(s) need bars not available on this chart, or repeat a drawing. No changes were made."));
+        }
+        self.hover = None;
+        self.editing = None;
+        self.settings.mouse_y = None;
+        Ok(())
     }
     pub fn refresh(&mut self, mut fresh: Self) -> usize {
         debug_assert_eq!(self.series.symbol, fresh.series.symbol);

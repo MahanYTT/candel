@@ -3,6 +3,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod chart;
+mod chart_layout;
 mod desk;
 mod editor;
 mod glyphs;
@@ -85,6 +86,7 @@ struct Terminal {
     runtime: Handle,
     router: Arc<MarketRouter>,
     market_ui: market_ui::MarketUi,
+    layout_ui: chart_layout::LayoutUi,
     browse: market_browse::BrowseState,
     search: Entity<TextInput>,
     composer: Entity<TextInput>,
@@ -142,6 +144,7 @@ impl Terminal {
             runtime,
             router: Arc::new(MarketRouter::new()),
             market_ui: market_ui::MarketUi::new(cx),
+            layout_ui: chart_layout::LayoutUi::default(),
             browse: market_browse::BrowseState::new(cx),
             search,
             composer: cx.new(|cx| TextInput::new("Ask about the chart…", cx)),
@@ -445,6 +448,7 @@ impl Terminal {
         .detach();
     }
     fn forget_displayed_chart(&mut self) {
+        self.layout_ui.changed_chart();
         if let (Some(key), Some(chart)) = (self.active_workspace.take(), self.chart.take()) {
             self.workspaces.remember(key, &chart);
         }

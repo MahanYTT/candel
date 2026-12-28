@@ -632,7 +632,7 @@ impl Terminal {
         self.search.read(cx).focus_handle(cx).focus(w, cx);
         cx.notify();
     }
-    fn presentation(&mut self, panel: Panel, w: &Window, cx: &mut Context<Self>) {
+    pub(super) fn presentation(&mut self, panel: Panel, w: &Window, cx: &mut Context<Self>) {
         self.desk.show_right = true;
         self.desk.panel = panel;
         if w.viewport_size().width < px(1190.) {
@@ -724,6 +724,8 @@ impl Terminal {
         if key == "escape" {
             if self.results_open {
                 self.dismiss_search(w, cx);
+            } else if self.layout_ui.dismiss() {
+                // The preview was dismissed without replacing drawings.
             } else if self.setup {
                 self.model_lookup.stop();
                 self.setup = false;
@@ -746,6 +748,11 @@ impl Terminal {
                 "k" => self.show_search(w, cx),
                 "m" if m.shift => self.open_market_access(w, cx),
                 "j" => self.toggle_chat(w, cx),
+                "o" if m.shift && !self.results_open && !typing => self.choose_layout(false, w, cx),
+                "s" if !self.results_open && !typing => self.choose_layout(true, w, cx),
+                "enter" if !self.results_open && !typing && self.desk.panel == Panel::Objects => {
+                    self.apply_layout(cx)
+                }
                 "o" => self.import(cx),
                 "z" if !typing => {
                     self.edit_chart(if m.shift { Action::Redo } else { Action::Undo }, cx)
@@ -1452,7 +1459,7 @@ impl Terminal {
                     .child(muted("Custom moving averages are managed under Objects."));
             }
             Panel::Objects => {
-                panel=panel.child(row().justify_between().child(bold(format!("Drawings · {}/6",c.overlays.len())))
+                panel=panel.child(self.chart_layout_controls(cx)).child(row().justify_between().child(bold(format!("Drawings · {}/6",c.overlays.len())))
                     .child(tab("show-all",if c.settings.hidden{"Show all"}else{"Hide all"},false)
                         .on_click(cx.listener(|s,_,_,cx|{if let Some(c)=&mut s.chart{c.settings.hidden=!c.settings.hidden;}cx.notify();}))))
                     .when(c.overlays.is_empty(),|e|e.child(muted("Select a drawing tool in the left rail, then click the chart to place its anchors.")))

@@ -43,7 +43,7 @@ candel-macro = { path = "../../crates/candel-macro", optional = true }
 candel-fix = { path = "../../crates/candel-fix", optional = true }
 candel-stream = { path = "../../crates/candel-stream", optional = true }
 candel-wasm = { path = "../../crates/candel-wasm", optional = true }
-sha2 = { workspace = true, optional = true }
+sha2.workspace = true
 uuid = { workspace = true, optional = true }
 webbrowser = { workspace = true, optional = true }
 
@@ -68,7 +68,6 @@ legacy-api-tests = [
     "dep:candel-fix",
     "dep:candel-stream",
     "dep:candel-wasm",
-    "dep:sha2",
     "dep:uuid",
     "dep:webbrowser",
 ]
