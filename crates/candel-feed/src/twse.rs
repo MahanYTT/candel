@@ -47,6 +47,20 @@ pub struct TwsePublishedDirectory {
     pub received_at_s: i64,
 }
 
+/// Additional observations from the *same single dated official row*, not
+/// intraday updates or a historical series. All values retain the source's
+/// reported units and precision; absent observations stay absent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishedSession {
+    pub open_decimal: Option<String>,
+    pub high_decimal: Option<String>,
+    pub low_decimal: Option<String>,
+    /// 成交股數: number of shares/ETF units traded, not board lots or money.
+    pub volume: Option<u64>,
+    /// 成交筆數: count of transactions, not the number of shares.
+    pub transactions: Option<u64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PublishedClose {
     pub symbol: Symbol,
@@ -59,11 +73,20 @@ pub struct PublishedClose {
     pub close: Price,
     /// The exact spelling of the published closing value, suitable for display.
     pub close_decimal: String,
+    pub session: PublishedSession,
     /// When the official session snapshot was retrieved, even on a cache hit.
     pub received_at_s: i64,
     pub reference_checked_at_s: i64,
 }
 impl PublishedClose {
+    pub fn volume_unit(&self) -> Option<&'static str> {
+        match self.instrument_type.as_str() {
+            "Common Stock" => Some("shares"),
+            "ETF" => Some("fund_units"),
+            _ => None,
+        }
+    }
+
     pub fn source_label(&self) -> String {
         let checked = DateTime::<Utc>::from_timestamp(self.received_at_s, 0)
             .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
@@ -159,6 +182,7 @@ enum Row {
         date: NaiveDate,
         raw: String,
         price: Price,
+        session: PublishedSession,
     },
     Unavailable,
     Invalid,
@@ -236,43 +260,74 @@ struct WireRow {
     trade_volume: Option<String>,
     transaction: Option<String>,
 }
+fn amount(s: Option<String>) -> Result<Option<(String, i64)>, ()> {
+    let Some(s) = s.filter(|s| !s.is_empty() && s != "--") else {
+        return Ok(None);
+    };
+    let p = fixed(&s).map_err(|_| ())?;
+    if p <= 0 {
+        return Err(());
+    }
+    Ok(Some((s, p)))
+}
+fn count(s: Option<String>) -> Result<Option<u64>, ()> {
+    let Some(s) = s.filter(|s| !s.is_empty() && s != "--") else {
+        return Ok(None);
+    };
+    if !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(());
+    }
+    s.parse().map(Some).map_err(|_| ())
+}
 fn decode_row(row: WireRow, current_day: NaiveDate) -> Row {
     let Some(date) = row.date.as_deref().and_then(|d| roc_date(d, current_day)) else {
         return Row::Invalid;
     };
-    let (Some(q), Some(n)) = (
-        row.trade_volume
-            .as_deref()
-            .and_then(|v| v.parse::<u64>().ok()),
-        row.transaction
-            .as_deref()
-            .and_then(|v| v.parse::<u64>().ok()),
-    ) else {
+    let (Ok(q), Ok(n)) = (count(row.trade_volume), count(row.transaction)) else {
         return Row::Invalid;
     };
-    // Reject a reference-only / no-trades row; never substitute an auction
-    // reference, special change field, last-known price or indicative value.
-    if q == 0 || n == 0 {
+    // At least one measured positive activity field must corroborate the
+    // published close, neither may explicitly contradict trading. Do not
+    // assume a board lot, share-count multiplier, or source default.
+    if q == Some(0) || n == Some(0) || (q.is_none() && n.is_none()) {
         return Row::Unavailable;
     }
-    let (Some(o), Some(h), Some(l), Some(c)) = (
-        row.opening_price,
-        row.highest_price,
-        row.lowest_price,
-        row.closing_price,
+    if q.zip(n)
+        .is_some_and(|(volume, transactions)| transactions > volume)
+    {
+        return Row::Invalid;
+    }
+    let (Ok(o), Ok(h), Ok(l), Ok(c)) = (
+        amount(row.opening_price),
+        amount(row.highest_price),
+        amount(row.lowest_price),
+        amount(row.closing_price),
     ) else {
         return Row::Invalid;
     };
-    let (Ok(o), Ok(h), Ok(l), Ok(close)) = (fixed(&o), fixed(&h), fixed(&l), fixed(&c)) else {
-        return Row::Invalid;
+    let Some((raw, close)) = c else {
+        return Row::Unavailable;
     };
-    if l <= 0 || l > o.min(close) || h < o.max(close) {
+    let opening = o.as_ref().map(|(_, p)| *p);
+    if h.as_ref()
+        .is_some_and(|(_, p)| *p < close || opening.is_some_and(|o| o > *p))
+        || l.as_ref()
+            .is_some_and(|(_, p)| *p > close || opening.is_some_and(|o| o < *p))
+    {
         return Row::Invalid;
     }
+    let session = PublishedSession {
+        open_decimal: o.map(|(s, _)| s),
+        high_decimal: h.map(|(s, _)| s),
+        low_decimal: l.map(|(s, _)| s),
+        volume: q,
+        transactions: n,
+    };
     Row::Close {
         date,
-        raw: c,
+        raw,
         price: Price(close),
+        session,
     }
 }
 fn parse_snapshot(raw: &[u8], retrieved: i64) -> Result<Snapshot, FeedError> {
@@ -354,7 +409,12 @@ fn extract(
     verified: i64,
 ) -> Result<PublishedClose, FeedError> {
     match snapshot.rows.get(&id.symbol) {
-        Some(Row::Close { date, raw, price }) => Ok(PublishedClose {
+        Some(Row::Close {
+            date,
+            raw,
+            price,
+            session,
+        }) => Ok(PublishedClose {
             symbol: symbol.clone(),
             exchange_name: id.exchange.clone(),
             mic_code: id.mic_code.clone(),
@@ -363,6 +423,7 @@ fn extract(
             session_date: date.to_string(),
             close: *price,
             close_decimal: raw.clone(),
+            session: session.clone(),
             received_at_s: snapshot.retrieved,
             reference_checked_at_s: verified,
         }),
@@ -679,6 +740,64 @@ mod tests {
             assert!(validate_current_mapping_date(v, now).is_err());
         }
     }
+    #[test]
+    fn dated_session_preserves_optional_actual_ohl_and_counts_no_lot_or_change_inference() {
+        let q = deliver(vec![price()]).unwrap();
+        assert_eq!(q.volume_unit(), Some("shares"));
+        assert_eq!(
+            q.session,
+            PublishedSession {
+                open_decimal: Some("8.1".into()),
+                high_decimal: Some("9".into()),
+                low_decimal: Some("7.75".into()),
+                volume: Some(220),
+                transactions: Some(11)
+            }
+        );
+        let mut partial = price();
+        partial["OpeningPrice"] = json!("");
+        partial["HighestPrice"] = Value::Null;
+        partial["LowestPrice"] = json!("--");
+        partial["Transaction"] = Value::Null;
+        let q = deliver(vec![partial.clone()]).unwrap();
+        assert_eq!(
+            q.session,
+            PublishedSession {
+                open_decimal: None,
+                high_decimal: None,
+                low_decimal: None,
+                volume: Some(220),
+                transactions: None
+            }
+        );
+        partial["TradeVolume"] = Value::Null;
+        assert!(deliver(vec![partial.clone()]).is_err());
+        partial["Transaction"] = json!("2");
+        assert_eq!(deliver(vec![partial.clone()]).unwrap().session.volume, None);
+        for (f, v) in [
+            ("OpeningPrice", "NaN"),
+            ("HighestPrice", "0"),
+            ("LowestPrice", "15.5"),
+            ("HighestPrice", "7"),
+            ("TradeVolume", "1"),
+            ("TradeVolume", "1.5"),
+            ("TradeVolume", "+100"),
+            ("Transaction", "-2"),
+        ] {
+            let mut r = partial.clone();
+            r[f] = json!(v);
+            assert!(deliver(vec![r]).is_err(), "{f}={v}");
+        }
+        let mut absence = price();
+        absence["ClosingPrice"] = json!("--");
+        assert!(matches!(deliver(vec![absence]), Err(FeedError::NoData(_))));
+        let mut q = q;
+        q.instrument_type = "ETF".into();
+        assert_eq!(q.volume_unit(), Some("fund_units"));
+        q.instrument_type = "unverified".into();
+        assert_eq!(q.volume_unit(), None);
+    }
+
     #[test]
     fn underlying_unit_exchange_and_instrument_kind_are_not_accessible_by_guessing_an_identifier() {
         let h = hit();

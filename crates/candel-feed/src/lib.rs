@@ -39,7 +39,7 @@ pub use search::{
 pub use stocks::{StockHistoryIdentity, StockKeySource, StocksFeed};
 pub use twse_issuers::{TwseIssuerFeed,TWSE_ISSUER_ATTRIBUTION,TWSE_ISSUER_DATA_URL,TWSE_ISSUER_JSON_URL,TWSE_ISSUER_KIND};
 pub use twse::{
-    twse_eligibility, twse_openfigi_eligible, OpenFigiTwseClose, PublishedClose, TwseFeed,
+    twse_eligibility, twse_openfigi_eligible, OpenFigiTwseClose, PublishedClose, PublishedSession, TwseFeed,
     TwsePublishedDirectory, TwsePublishedListing, TWSE_ATTRIBUTION, TWSE_DATASET_URL, TWSE_LICENSE_URL,
 };
 pub use validated::parse_ohlcv_fields;

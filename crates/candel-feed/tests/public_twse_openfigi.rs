@@ -39,6 +39,19 @@ async fn actual_official_only_missing_reference_1623_resolves_real_unit_and_date
         "review the published venue identity if listing changes"
     );
     assert!(r.published.close.raw() > 0);
+    // The test only expects coherence, not an immutable trade value. New
+    // sessions, holidays and incomplete source rows must never be hardcoded.
+    assert_eq!(r.published.volume_unit(), Some("shares"));
+    assert!(r.published.session.volume.is_some() || r.published.session.transactions.is_some());
+    println!(
+        "TWSE official same-session O/H/L: {:?}/{:?}/{:?}; volume {:?} {}, transactions {:?}",
+        r.published.session.open_decimal,
+        r.published.session.high_decimal,
+        r.published.session.low_decimal,
+        r.published.session.volume,
+        r.published.volume_unit().unwrap(),
+        r.published.session.transactions
+    );
     let rr = rt
         .clone()
         .fetch_twse_close_via_openfigi(&hit.symbol)
@@ -51,4 +64,60 @@ async fn actual_official_only_missing_reference_1623_resolves_real_unit_and_date
     println!("TWSE official {} ({}) {} : {} {} | source session {} | OpenFIGI venue {} {} | reference checked {}",
         r.official_name,r.reference_name,r.published.symbol,r.published.close_decimal,r.published.currency,r.published.session_date,
         r.reference_provider,r.venue_figi,r.published.reference_checked_at_s);
+}
+
+/// Example: CANDEL_TWSE_COVERAGE_CODES=1623,2072 with this individual --ignored
+/// test. Performs at most 50 explicit, sequential two-job OpenFIGI verifications,
+/// at most one per four seconds, using a single actual TWSE session snapshot.
+#[tokio::test]
+#[ignore = "opt-in audit of specifically named public Taiwan stock codes, at the feed rate limit"]
+async fn audit_explicit_twse_codes_without_promoting_missing_mapping_to_fake_price() {
+    use std::collections::BTreeSet;
+    let Some(codes) = std::env::var("CANDEL_TWSE_COVERAGE_CODES")
+        .ok()
+        .filter(|s| !s.is_empty())
+    else {
+        eprintln!(
+            "No coverage run: set CANDEL_TWSE_COVERAGE_CODES to an explicit comma-delimited list."
+        );
+        return;
+    };
+    let codes: Vec<_> = codes.split(',').map(str::trim).collect();
+    assert!((1..=50).contains(&codes.len()), "1..50 explicit codes only");
+    assert_eq!(
+        codes.len(),
+        codes.iter().collect::<BTreeSet<_>>().len(),
+        "duplicate code"
+    );
+    assert!(codes
+        .iter()
+        .all(|c| c.len() == 4 && !c.starts_with('0') && c.bytes().all(|b| b.is_ascii_digit())));
+    let rt = MarketRouter::new();
+    let publication = rt
+        .twse_published_directory()
+        .await
+        .expect("official TWSE publication must be reachable for this run");
+    let (mut verified, mut unavailable, mut rejected) = (0, 0, 0);
+    for code in codes {
+        let sym = Symbol::new("XTAI", code);
+        match rt.fetch_twse_close_via_openfigi(&sym).await {
+            Ok(q)=> {
+                assert_eq!(q.published.currency,"TWD");assert_eq!(q.published.instrument_type,"Common Stock");
+                assert_eq!(q.published.symbol,sym);assert!(q.published.close.raw()>0);
+                assert!(publication.rows.iter().any(|r|r.code==code && r.has_published_close && r.name==q.official_name && r.session_date==q.published.session_date));
+                println!("OPENFIGI_AUDIT {}",serde_json::json!({"code":code,"status":"verified","date":q.published.session_date,
+                    "value":q.published.close_decimal,"unit":q.published.currency,"venue_figi":q.venue_figi,
+                    "reference_checked_at_s":q.published.reference_checked_at_s,"official_snapshot_at_s":q.published.received_at_s}));
+                verified+=1;
+            }
+            Err(candel_feed::FeedError::NoData(p))=>{println!("OPENFIGI_AUDIT {}",serde_json::json!({"code":code,"status":"no_data","provider":p}));unavailable+=1;},
+            Err(candel_feed::FeedError::IdentityMismatch(p))=>{println!("OPENFIGI_AUDIT {}",serde_json::json!({"code":code,"status":"ambiguous","provider":p}));rejected+=1;},
+            Err(e)=>panic!("Stopped on provider error for {code}; this is not evidence the stock does not exist: {e}"),
+        }
+    }
+    println!(
+        "OPENFIGI_AUDIT_SUMMARY {}",
+        serde_json::json!({"verified":verified,"no_data":unavailable,"ambiguous":rejected,
+        "official_rows":publication.rows.len(),"official_snapshot_at_s":publication.received_at_s})
+    );
 }
