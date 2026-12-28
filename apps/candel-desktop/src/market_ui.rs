@@ -7,6 +7,10 @@ pub(super) struct MarketUi {
     pub key_input: Entity<TextInput>,
     pub(super) quote_focus: gpui::FocusHandle,
     pub access_open: bool,
+    pub(super) twse_focus: gpui::FocusHandle,
+    twse_lane: Lane,
+    twse: Option<candel_feed::PublishedClose>,
+    twse_error: String,
     access_note: String,
     quote_lane: Lane,
     quote: Option<StockQuote>,
@@ -18,6 +22,10 @@ impl MarketUi {
             quote_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             key_input: cx.new(|cx| TextInput::secret("Paste a Twelve Data API key", cx)),
             access_open: false,
+            twse_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            twse_lane: Lane::default(),
+            twse: None,
+            twse_error: String::new(),
             access_note: String::new(),
             quote_lane: Lane::default(),
             quote: None,
@@ -34,13 +42,29 @@ impl MarketUi {
     }
     pub(super) fn cancel_quote(&mut self) -> bool {
         if self.quote_lane.task.is_none() {
-            return false;
+            if self.twse_lane.task.is_none() {
+                return false;
+            }
+            self.twse_lane.stop();
+            self.twse_error = "Request cancelled.".into();
+            return true;
         }
         self.quote_lane.stop();
         self.quote_error = "Request cancelled.".into();
         true
     }
+    #[cfg(feature = "native-qa")]
+    pub(super) fn qa_twse(&self) -> (bool, Option<&candel_feed::PublishedClose>, &str) {
+        (
+            self.twse_lane.task.is_some(),
+            self.twse.as_ref(),
+            &self.twse_error,
+        )
+    }
     pub fn clear_quote(&mut self) {
+        self.twse_lane.stop();
+        self.twse = None;
+        self.twse_error.clear();
         self.quote_lane.stop();
         self.quote = None;
         self.quote_error.clear();
@@ -95,7 +119,10 @@ impl Terminal {
         self.credentials_changed("Session key set. No request has been sent.", cx);
     }
     fn credentials_changed(&mut self, note: &str, cx: &mut Context<Self>) {
-        self.market_ui.clear_quote();
+        // This preference applies only to Twelve Data, not an already published TWSE close.
+        self.market_ui.quote_lane.stop();
+        self.market_ui.quote = None;
+        self.market_ui.quote_error.clear();
         if self.equity_listing().is_some() && self.history_request != HistoryRequest::Import {
             self.fetch.stop();
             self.data_error =
@@ -198,7 +225,8 @@ impl Terminal {
         let mut panel = col()
             .gap_2()
             .pt_2()
-            .child(bold("Daily quote snapshot"))
+            .when(self.equity_listing().is_some_and(candel_feed::twse_eligibility),|p|p.child(self.twse_panel(cx)))
+            .child(bold("Twelve Data daily quote"))
             .child(muted(
             "Requested separately from chart history. Nothing streams or refreshes automatically.",
         ));
@@ -280,6 +308,101 @@ impl Terminal {
                         )),
                     )
                 }),
+        )
+    }
+}
+impl Terminal {
+    fn request_twse(&mut self, cx: &mut Context<Self>) {
+        if self.market_ui.twse_lane.task.is_some() {
+            return;
+        }
+        let Some(hit) = self
+            .equity_listing()
+            .filter(|h| candel_feed::twse_eligibility(h))
+            .cloned()
+        else {
+            return;
+        };
+        let expected = hit.clone();
+        let router = self.router.clone();
+        let job = self.runtime.spawn(async move {
+            router
+                .fetch_twse_close(&hit)
+                .await
+                .map_err(|e| e.to_string())
+        });
+        let id = self.market_ui.twse_lane.begin(job.abort_handle());
+        self.market_ui.twse_error.clear();
+        cx.notify();
+        cx.spawn(async move|entity,cx|{
+            let outcome=job.await.unwrap_or_else(|_|Err("Exchange close request interrupted.".into()));
+            let _=entity.update(cx,|s,cx|{
+                if !s.market_ui.twse_lane.finish(id) || !s.equity_listing().is_some_and(|h|candel_feed::twse_eligibility(h)&&crate::watchlist::same_listing(h,&expected)){return;}
+                match outcome {
+                    Ok(q) if q.symbol==expected.symbol && q.mic_code==expected.symbol.exchange && Some(q.currency.as_str())==expected.currency.as_deref() && q.instrument_type==expected.kind => s.market_ui.twse=Some(q),
+                    Ok(_)=>s.market_ui.twse_error="The public source returned another listing, type or currency. Close withheld.".into(),
+                    Err(msg)=>s.market_ui.twse_error=msg,
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+    fn twse_panel(&self, cx: &mut Context<Self>) -> Div {
+        let state = &self.market_ui;
+        let mut pane=col().gap_2().pt_2().child(bold("Taiwan Stock Exchange")).child(muted("Official published session close for this TWD listing. No stock key required. Not a current quote or chart history."));
+        if let Some(q) = &state.twse {
+            pane=pane.child(bold(format!("{} {} · {}",q.close_decimal,q.currency,q.symbol)))
+                .child(muted(format!("Trading session {} (Asia/Taipei) · {}",q.session_date,q.mic_code)))
+                .child(muted(format!("Source snapshot retrieved {}. No minute price or prior close is provided by this source.",timestamp(q.received_at_s))));
+        }
+        if !state.twse_error.is_empty() {
+            pane = pane.child(muted(format!(
+                "{} {}",
+                if state.twse.is_some() {
+                    "Refresh failed. Previous exchange close shown."
+                } else {
+                    "Exchange close unavailable."
+                },
+                state.twse_error
+            )));
+        }
+        if state.twse_lane.task.is_some() {
+            pane = pane
+                .child(muted("Checking the published exchange close."))
+                .child(
+                    button("stop-twse-close", "Cancel close request", false).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.market_ui.twse_lane.stop();
+                            s.market_ui.twse_error = "Request cancelled.".into();
+                            cx.notify();
+                        },
+                    )),
+                );
+        } else {
+            pane = pane.child(
+                button(
+                    "request-twse-close",
+                    if state.twse.is_some() {
+                        "Refresh exchange close"
+                    } else {
+                        "Get published close"
+                    },
+                    false,
+                )
+                .track_focus(&state.twse_focus)
+                .on_click(cx.listener(|s, _, _, cx| s.request_twse(cx))),
+            );
+        }
+        pane.child(muted(candel_feed::TWSE_ATTRIBUTION)).child(
+            row()
+                .gap_2()
+                .flex_wrap()
+                .child(button("twse-source", "Official dataset ↗", false).on_click(
+                    cx.listener(|_, _, _, cx| cx.open_url(candel_feed::TWSE_DATASET_URL)),
+                ))
+                .child(button("twse-license", "Data license ↗", false).on_click(
+                    cx.listener(|_, _, _, cx| cx.open_url(candel_feed::TWSE_LICENSE_URL)),
+                )),
         )
     }
 }

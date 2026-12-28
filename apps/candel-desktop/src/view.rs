@@ -457,9 +457,9 @@ impl Terminal {
             .when(loading,|e|e.child(button("stop-load","Cancel",false).on_click(cx.listener(|this,_,_,cx|{this.cancel_history();cx.notify();}))))
             .when(!loading,|e|e.child(col().pt_4().border_t_1().border_color(rgb(LINE)).gap_2()
                 .child(bold("Data sources"))
-                .child(muted("Listing discovery and price history are separate. Equity snapshots require an authorized provider key and coverage for the selected venue. Crypto history uses the selected exchange."))
+                .child(muted("Search does not require price access. Twelve Data history and quotes require a key with venue coverage. Eligible Taiwan listings also offer an official published close without a key. Crypto history comes from the selected exchange."))
                 .child(button("welcome-market-access","Market data access",false).on_click(cx.listener(|s,_,w,cx|s.open_market_access(w,cx))))
-                .when(self.equity_listing().is_some(),|e|e.child(self.quote_panel(cx)))
+                .when(self.equity_listing().is_some(),|e|e.child(button("open-quote-details","View quote sources",false).on_click(cx.listener(|s,_,w,cx|s.presentation(Panel::Details,w,cx)))))
                 .child(muted("Offline CSV: Date, Open, High, Low, Close, Volume. Use one session per row and YYYY-MM-DD dates."))))
         ).child(div().flex_1())
     }
