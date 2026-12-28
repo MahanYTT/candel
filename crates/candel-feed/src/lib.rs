@@ -7,6 +7,7 @@ mod catalog_cache;
 pub mod coinbase;
 pub mod csv;
 pub mod event;
+mod public_access;
 mod quote;
 pub mod router;
 mod search;

@@ -185,9 +185,9 @@ fn retry_after(
     Some(Duration::from_secs(u64::try_from(remaining).unwrap_or(0)))
 }
 
-struct HttpFailure {
-    kind: FeedError,
-    retry_after: Option<Duration>,
+pub(crate) struct HttpFailure {
+    pub(crate) kind: FeedError,
+    pub(crate) retry_after: Option<Duration>,
 }
 impl From<FeedError> for HttpFailure {
     fn from(kind: FeedError) -> Self {
@@ -198,7 +198,7 @@ impl From<FeedError> for HttpFailure {
     }
 }
 /// Keep raw URLs, request headers and provider error bodies out of the UI/logs.
-async fn request_checked(
+pub(crate) async fn request_checked(
     builder: RequestBuilder,
     provider: &'static str,
     max: usize,

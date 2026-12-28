@@ -3,7 +3,7 @@
 
 use crate::{
     event::FeedError,
-    stocks::request,
+    public_access::PublicAccess,
     validated::{chronological, exact_candle, fixed, malformed, past_timestamp_ns, wire_fixed},
     SearchHit,
 };
@@ -17,6 +17,7 @@ const COINBASE_REST_BASE: &str = "https://api.exchange.coinbase.com";
 #[derive(Debug, Clone)]
 pub struct CoinbaseFeed {
     client: reqwest::Client,
+    access: PublicAccess,
 }
 
 impl Default for CoinbaseFeed {
@@ -37,7 +38,10 @@ impl CoinbaseFeed {
             ))
             .build()
             .expect("reqwest client builds");
-        Self { client }
+        Self {
+            client,
+            access: PublicAccess::new("Coinbase"),
+        }
     }
 
     pub fn granularity_secs(tf: Timeframe) -> Result<u32, FeedError> {
@@ -69,13 +73,14 @@ impl CoinbaseFeed {
 
     pub(crate) async fn lookup_product(&self, ticker: &str) -> Result<SearchHit, FeedError> {
         let id = Self::product_id(ticker)?;
-        let raw = request(
-            self.client
-                .get(format!("{COINBASE_REST_BASE}/products/{id}")),
-            "Coinbase",
-            64 * 1024,
-        )
-        .await?;
+        let raw = self
+            .access
+            .get(
+                self.client
+                    .get(format!("{COINBASE_REST_BASE}/products/{id}")),
+                64 * 1024,
+            )
+            .await?;
         Self::parse_product(&raw, &id)
     }
 
@@ -105,20 +110,52 @@ impl CoinbaseFeed {
         })
     }
 
-    /// Fetches historical candles from Coinbase Exchange (`[time, low, high, open, close, volume]`).
+    /// Up to 300 actual Coinbase observations, with no synthetic gap fillers.
     pub async fn fetch_historical_candles(
         &self,
-        product_id: &str,
-        timeframe: Timeframe,
+        id: &str,
+        tf: Timeframe,
     ) -> Result<Vec<Candle>, FeedError> {
-        let product_id = Self::product_id(product_id)?;
-        let granularity = Self::granularity_secs(timeframe)?;
-        let url =
-            format!("{COINBASE_REST_BASE}/products/{product_id}/candles?granularity={granularity}");
-        let body = request(self.client.get(url), "Coinbase", 512 * 1024).await?;
-        Self::parse_candles_json(
-            std::str::from_utf8(&body).map_err(|_| malformed("invalid Coinbase response"))?,
-        )
+        self.fetch_windowed_candles(id, tf, 300).await
+    }
+    /// Request the latest N *intervals*. Coinbase can omit buckets without
+    /// trades or pad before "start"; neither is an invitation to invent candles.
+    pub async fn fetch_windowed_candles(
+        &self,
+        id: &str,
+        tf: Timeframe,
+        limit: usize,
+    ) -> Result<Vec<Candle>, FeedError> {
+        let id = Self::product_id(id)?;
+        let step = i64::from(Self::granularity_secs(tf)?);
+        if !(1..=5000).contains(&limit) {
+            return Err(FeedError::InvalidQuery("choose 1 to 5000 intervals"));
+        }
+        let now = crate::quote::unix_now()?;
+        let url = format!("{COINBASE_REST_BASE}/products/{id}/candles");
+        let mut all = Vec::with_capacity(limit);
+        for (page, (start, end)) in coinbase_windows(now, step, limit)?.into_iter().enumerate() {
+            if page > 0 {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            let iso = |t| {
+                chrono::DateTime::<chrono::Utc>::from_timestamp(t, 0)
+                    .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                    .ok_or_else(|| malformed("Coinbase request time out of range"))
+            };
+            let req = self.client.get(&url).query(&[
+                ("granularity", step.to_string()),
+                ("start", iso(start)?),
+                ("end", iso(end)?),
+            ]);
+            let raw = self.access.get(req, 512 * 1024).await?;
+            let bars = Self::parse_candles_json(
+                std::str::from_utf8(&raw).map_err(|_| malformed("invalid Coinbase response"))?,
+            )?;
+            all.extend(coinbase_page(bars, start, end, step)?);
+        }
+        chronological(&mut all, "Coinbase")?;
+        Ok(all)
     }
 
     /// Parses Coinbase `/candles` response and returns candles sorted oldest-to-newest.
@@ -175,7 +212,8 @@ impl CoinbaseFeed {
             time: Option<String>,
         }
         let parsed: RawMatch = serde_json::from_str(raw)?;
-        if parsed.msg_type != "match" && parsed.msg_type != "last_match" {
+        // last_match is the initial subscription snapshot, not a new execution.
+        if parsed.msg_type != "match" {
             return Ok(None);
         }
         let product = parsed
@@ -223,10 +261,94 @@ impl CoinbaseFeed {
     }
 }
 
+fn coinbase_windows(end: i64, step: i64, count: usize) -> Result<Vec<(i64, i64)>, FeedError> {
+    if end <= 0 || step <= 0 || !(1..=5000).contains(&count) {
+        return Err(malformed("invalid Coinbase history window"));
+    }
+    let mut through = end;
+    let mut left = count;
+    let mut windows = Vec::with_capacity(count.div_ceil(300));
+    while left > 0 {
+        let width = left.min(300);
+        let aligned = through - through.rem_euclid(step);
+        let start = aligned
+            .checked_sub((width as i64 - 1) * step)
+            .filter(|x| *x >= 0)
+            .ok_or_else(|| malformed("Coinbase window before supported epoch"))?;
+        windows.push((start, through));
+        left -= width;
+        through = start - 1;
+    }
+    Ok(windows)
+}
+fn coinbase_page(
+    bars: Vec<Candle>,
+    start: i64,
+    end: i64,
+    step: i64,
+) -> Result<Vec<Candle>, FeedError> {
+    let mut result = Vec::with_capacity(bars.len().min(300));
+    for c in bars {
+        let sec = c.timestamp_ns / 1_000_000_000;
+        if c.timestamp_ns % 1_000_000_000 != 0 || sec % step != 0 || sec > end {
+            return Err(malformed(
+                "Coinbase bar outside the requested interval or end",
+            ));
+        }
+        if sec >= start {
+            result.push(c);
+        }
+    }
+    if result.len() > 300 {
+        return Err(malformed("too many Coinbase bars in requested window"));
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn explicitly_bounded_pages_preserve_gaps_and_remove_prestart_padding() {
+        let end = 1_704_102_999;
+        let windows = coinbase_windows(end, 300, 601).unwrap();
+        assert_eq!(windows.len(), 3);
+        assert!(windows.windows(2).all(|p| p[0].0 == p[1].1 + 1));
+        assert_eq!(windows[0].1, end);
+        let mut bucket_count = 0;
+        for &(start, stop) in &windows {
+            let width = (stop / 300 - start / 300) + 1;
+            assert!((1..=300).contains(&width));
+            bucket_count += width;
+        }
+        assert_eq!(bucket_count, 601);
+        let start = windows[0].0;
+        let candle = |s| Candle {
+            timestamp_ns: s * 1_000_000_000,
+            open: Price(1),
+            high: Price(1),
+            low: Price(1),
+            close: Price(1),
+            volume: Quantity(0),
+        };
+        let out = coinbase_page(
+            vec![candle(start - 300), candle(start), candle(start + 600)],
+            start,
+            start + 899,
+            300,
+        )
+        .unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1].timestamp_ns - out[0].timestamp_ns, 600_000_000_000);
+        assert!(coinbase_page(vec![candle(start + 601)], start, start + 899, 300).is_err());
+        assert!(coinbase_page(vec![candle(start + 900)], start, start + 899, 300).is_err());
+        assert!(coinbase_windows(end, 300, 5001).is_err());
+    }
+    #[test]
+    fn a_subscription_initial_match_is_not_counted_as_an_additional_execution() {
+        assert!(CoinbaseFeed::parse_match_json(r#"{"type":"last_match","product_id":"BTC-USD","time":"2024-01-01T01:00:00Z","side":"buy","size":"2","price":"4"}"#).unwrap().is_none());
+    }
     #[test]
     fn validates_venue_currency_and_actual_trade_time() {
         let row=br#"{"id":"BTC-USD","base_currency":"BTC","quote_currency":"USD","status":"online","trading_disabled":false}"#;

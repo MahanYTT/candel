@@ -7,7 +7,7 @@ use crate::{
     event::FeedError,
     search::{valid_exchange, valid_ticker, Query, SearchResults},
     stocks::StocksFeed,
-    validated::{as_of, chronological},
+    validated::as_of,
     SearchHit,
 };
 use candel_core::{Candle, Symbol, Timeframe};
@@ -254,10 +254,54 @@ impl MarketRouter {
         tf: Timeframe,
         limit: usize,
     ) -> Result<LoadedSeries, FeedError> {
-        if classify_symbol(&hit.symbol).is_equity() {
-            return self.stocks.history(&hit.symbol, Some(hit), tf, limit).await;
+        match classify_symbol(&hit.symbol) {
+            AssetClass::Stock | AssetClass::Etf => {
+                self.stocks.history(&hit.symbol, Some(hit), tf, limit).await
+            }
+            AssetClass::Crypto => self.crypto_history(&hit.symbol, Some(hit), tf, limit).await,
+            AssetClass::Local => Err(FeedError::InvalidQuery(
+                "reopen the selected CSV for local history",
+            )),
         }
-        self.fetch_candles(&hit.symbol, tf, limit).await
+    }
+
+    async fn crypto_history(
+        &self,
+        symbol: &Symbol,
+        hit: Option<&SearchHit>,
+        tf: Timeframe,
+        limit: usize,
+    ) -> Result<LoadedSeries, FeedError> {
+        if !(1..=5000).contains(&limit) {
+            return Err(FeedError::InvalidQuery("choose 1 to 5000 intervals"));
+        }
+        if !supports_timeframe(symbol, tf) {
+            return Err(FeedError::UnsupportedTimeframe(tf.label()));
+        }
+        let coinbase = symbol.exchange.eq_ignore_ascii_case("COINBASE");
+        let (source, verified) = if coinbase {
+            (
+                "Coinbase",
+                self.coinbase.lookup_product(&symbol.ticker).await?,
+            )
+        } else if symbol.exchange.eq_ignore_ascii_case("BINANCE") {
+            ("Binance", self.binance.lookup_pair(&symbol.ticker).await?)
+        } else {
+            return Err(FeedError::InvalidQuery("choose a supported spot venue"));
+        };
+        let unit = verified_crypto_unit(symbol, hit, &verified, source)?;
+        let bars = if coinbase {
+            self.coinbase
+                .fetch_windowed_candles(&symbol.ticker, tf, limit)
+                .await?
+        } else {
+            self.binance
+                .fetch_historical_klines(&symbol.ticker, tf, limit)
+                .await?
+        };
+        Ok(LoadedSeries{symbol:verified.symbol.clone(),asset_class:AssetClass::Crypto,
+           source_label:format!("{source} | {} | quote unit {} | {} | {} observed bars (up to {} requested), snapshot",
+               verified.symbol.ticker,unit,as_of(&bars,false)?,bars.len(),limit),candles:bars,is_live_source:false})
     }
 
     pub async fn fetch_candles(
@@ -279,47 +323,76 @@ impl MarketRouter {
             AssetClass::Local => Err(FeedError::InvalidQuery(
                 "reopen the selected CSV for local history",
             )),
-            AssetClass::Crypto => {
-                // Never replace an unavailable market or quote currency with
-                // another venue's product. Only use native exchange intervals.
-                let (mut bars, source) = if symbol.exchange.eq_ignore_ascii_case("COINBASE") {
-                    (
-                        self.coinbase
-                            .fetch_historical_candles(&symbol.ticker, tf)
-                            .await?,
-                        "Coinbase",
-                    )
-                } else {
-                    (
-                        self.binance
-                            .fetch_historical_klines(&symbol.ticker, tf, limit.min(1000))
-                            .await?,
-                        "Binance",
-                    )
-                };
-                chronological(&mut bars, source)?;
-                if bars.len() > limit {
-                    bars.drain(..bars.len() - limit);
-                }
-                Ok(LoadedSeries {
-                    symbol: symbol.clone(),
-                    asset_class: class,
-                    source_label: format!(
-                        "{source} · {} · {} · snapshot",
-                        symbol.ticker,
-                        as_of(&bars, false)?
-                    ),
-                    candles: bars,
-                    is_live_source: false,
-                })
-            }
+            AssetClass::Crypto => self.crypto_history(symbol, None, tf, limit).await,
         }
     }
+}
+/// Quotes use the denomination verified by the venue, not the selected row's
+/// cached/local display string. Every caller, including ticker-only APIs, must
+/// see the same verified exchange product and units.
+fn verified_crypto_unit<'a>(
+    symbol: &Symbol,
+    selection: Option<&SearchHit>,
+    verified: &'a SearchHit,
+    source: &'static str,
+) -> Result<&'a str, FeedError> {
+    let unit = verified
+        .currency
+        .as_deref()
+        .filter(|c| !c.is_empty())
+        .ok_or(FeedError::IdentityMismatch(source))?;
+    if verified.symbol != *symbol
+        || verified.kind != "Spot"
+        || !verified
+            .exchange_name
+            .eq_ignore_ascii_case(&symbol.exchange)
+        || selection.is_some_and(|s| {
+            s.symbol != *symbol
+                || s.kind != "Spot"
+                || !s
+                    .exchange_name
+                    .eq_ignore_ascii_case(&verified.exchange_name)
+                || s.currency.as_deref() != Some(unit)
+        })
+    {
+        return Err(FeedError::IdentityMismatch(source));
+    }
+    Ok(unit)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_history_never_borrows_a_currency_kind_or_venue_from_a_stored_pin() {
+        let q = SearchHit {
+            symbol: Symbol::new("COINBASE", "BTC-USD"),
+            name: "Bitcoin / USD".to_owned(),
+            exchange_name: "COINBASE".to_owned(),
+            currency: Some("USD".to_owned()),
+            kind: "Spot".to_owned(),
+            source: "Coinbase".to_owned(),
+        };
+        assert_eq!(
+            verified_crypto_unit(&q.symbol, Some(&q), &q, "Coinbase").unwrap(),
+            "USD"
+        );
+        for (u, v, k) in [
+            (Some("JPY"), "COINBASE", "Spot"),
+            (None, "COINBASE", "Spot"),
+            (Some("USD"), "BINANCE", "Spot"),
+            (Some("USD"), "COINBASE", "Future"),
+        ] {
+            let mut selected = q.clone();
+            selected.currency = u.map(str::to_owned);
+            selected.exchange_name = v.to_owned();
+            selected.kind = k.to_owned();
+            assert!(matches!(
+                verified_crypto_unit(&q.symbol, Some(&selected), &q, "Coinbase"),
+                Err(FeedError::IdentityMismatch("Coinbase"))
+            ));
+        }
+    }
     #[test]
     fn native_timeframe_picker_matches_provider_contracts() {
         let td = Symbol::new("XTSE", "EXM");

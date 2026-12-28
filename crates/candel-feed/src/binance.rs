@@ -3,7 +3,7 @@
 
 use crate::{
     event::{FeedError, FeedEvent},
-    stocks::request,
+    public_access::PublicAccess,
     validated::{chronological, exact_candle, fixed, malformed, past_timestamp_ns, wire_fixed},
     SearchHit,
 };
@@ -24,6 +24,7 @@ pub const BINANCE_WS_BASES: [&str; 1] = ["wss://data-stream.binance.vision"];
 #[derive(Debug, Clone)]
 pub struct BinanceFeed {
     client: reqwest::Client,
+    access: PublicAccess,
 }
 
 impl Default for BinanceFeed {
@@ -40,7 +41,10 @@ impl BinanceFeed {
             .user_agent("Candel/6.1.0 (https://candel.app)")
             .build()
             .expect("reqwest client builds");
-        Self { client }
+        Self {
+            client,
+            access: PublicAccess::new("Binance"),
+        }
     }
 
     pub fn interval_str(tf: Timeframe) -> Result<&'static str, FeedError> {
@@ -71,7 +75,7 @@ impl BinanceFeed {
             .client
             .get(format!("{SPOT_PUBLIC}/api/v3/exchangeInfo"))
             .query(&[("symbol", pair.as_str())]);
-        let raw = request(request_builder, "Binance", 1024 * 1024).await?;
+        let raw = self.access.get(request_builder, 1024 * 1024).await?;
         Self::parse_pair(&raw, &pair)
     }
 
@@ -133,23 +137,61 @@ impl BinanceFeed {
     ) -> Result<Vec<Candle>, FeedError> {
         let interval = Self::interval_str(timeframe)?;
         let sym = Self::pair(ticker)?;
-        let size = limit.clamp(1, 1000).to_string();
-        let builder = self
-            .client
-            .get(format!("{SPOT_PUBLIC}/api/v3/klines"))
-            .query(&[
-                ("symbol", sym.as_str()),
-                ("interval", interval),
-                ("limit", size.as_str()),
-            ]);
-        let raw = request(builder, "Binance", 2 * 1024 * 1024).await?;
-        Self::parse_klines_json(
-            std::str::from_utf8(&raw).map_err(|_| malformed("invalid Binance response"))?,
-        )
+        if !(1..=5000).contains(&limit) {
+            return Err(FeedError::InvalidQuery("choose 1 to 5000 intervals"));
+        }
+        let mut all = Vec::with_capacity(limit);
+        let mut end: Option<i64> = None;
+        while all.len() < limit {
+            let width = (limit - all.len()).min(1000);
+            let mut query = vec![
+                ("symbol", sym.clone()),
+                ("interval", interval.to_owned()),
+                ("limit", width.to_string()),
+            ];
+            if let Some(t) = end {
+                query.push(("endTime", t.to_string()));
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            let req = self
+                .client
+                .get(format!("{SPOT_PUBLIC}/api/v3/klines"))
+                .query(&query);
+            let raw = self.access.get(req, 2 * 1024 * 1024).await?;
+            let mut page = Self::parse_klines(
+                std::str::from_utf8(&raw).map_err(|_| malformed("invalid Binance response"))?,
+                Some(timeframe),
+            )?;
+            if page.is_empty() {
+                break;
+            }
+            if page.len() > width
+                || end.is_some_and(|last| page.iter().any(|b| b.timestamp_ns / 1_000_000 > last))
+            {
+                return Err(malformed(
+                    "Binance returned bars outside the requested page",
+                ));
+            }
+            end = Some(page[0].timestamp_ns / 1_000_000 - 1);
+            let complete = page.len() < width;
+            all.append(&mut page);
+            if complete {
+                break;
+            }
+        }
+        chronological(&mut all, "Binance")?;
+        Ok(all)
     }
 
     /// Parses Binance `/api/v3/klines` JSON array into canonical fixed-point Candles.
     pub fn parse_klines_json(raw: &str) -> Result<Vec<Candle>, FeedError> {
+        let candles = Self::parse_klines(raw, None)?;
+        if candles.is_empty() {
+            return Err(FeedError::NoData("Binance"));
+        }
+        Ok(candles)
+    }
+    fn parse_klines(raw: &str, tf: Option<Timeframe>) -> Result<Vec<Candle>, FeedError> {
         use serde_json::value::RawValue;
         let rows: Vec<[&RawValue; 12]> = serde_json::from_str(raw)?;
         if rows.len() > 1000 {
@@ -165,8 +207,10 @@ impl BinanceFeed {
                 .get()
                 .parse::<i64>()
                 .map_err(|_| malformed("invalid Binance kline close time"))?;
-            if close_ms < open_ms {
-                return Err(malformed("Binance kline closes before opening"));
+            if close_ms < open_ms || tf.is_some_and(|tf| !valid_bucket(open_ms, close_ms, tf)) {
+                return Err(malformed(
+                    "Binance kline boundaries do not match the requested interval",
+                ));
             }
             let ns = past_timestamp_ns(open_ms, 1_000_000)?;
             candles.push(exact_candle(
@@ -180,7 +224,9 @@ impl BinanceFeed {
                 ],
             )?);
         }
-        chronological(&mut candles, "Binance")?;
+        if !candles.is_empty() {
+            chronological(&mut candles, "Binance")?;
+        }
         Ok(candles)
     }
 
@@ -317,11 +363,94 @@ impl BinanceFeed {
         }
     }
 }
+/// Binance's spot REST API defaults to UTC. The closing millisecond is the
+/// final millisecond of the scheduled candle, even while the candle is open.
+fn valid_bucket(open: i64, close: i64, tf: Timeframe) -> bool {
+    use chrono::{DateTime, Datelike, Months, Timelike, Utc, Weekday};
+    let (Some(t), Some(next)) = (
+        DateTime::<Utc>::from_timestamp_millis(open),
+        close.checked_add(1),
+    ) else {
+        return false;
+    };
+    if t.nanosecond() != 0 {
+        return false;
+    }
+    match tf {
+        Timeframe::Months(1) => {
+            t.day() == 1
+                && t.num_seconds_from_midnight() == 0
+                && t.checked_add_months(Months::new(1))
+                    .is_some_and(|dt| dt.timestamp_millis() == next)
+        }
+        Timeframe::Weeks(1) => {
+            t.weekday() == Weekday::Mon
+                && t.num_seconds_from_midnight() == 0
+                && next.checked_sub(open) == Some(7 * 86_400_000)
+        }
+        Timeframe::Days(days) => {
+            t.num_seconds_from_midnight() == 0
+                && next.checked_sub(open) == Some(i64::from(days) * 86_400_000)
+        }
+        Timeframe::Hours(n) => {
+            let d = i64::from(n) * 3_600_000;
+            d > 0 && open.rem_euclid(d) == 0 && next.checked_sub(open) == Some(d)
+        }
+        Timeframe::Minutes(n) => {
+            let d = i64::from(n) * 60_000;
+            d > 0 && open.rem_euclid(d) == 0 && next.checked_sub(open) == Some(d)
+        }
+        Timeframe::Seconds(n) => {
+            let d = i64::from(n) * 1000;
+            d > 0 && open.rem_euclid(d) == 0 && next.checked_sub(open) == Some(d)
+        }
+        _ => false,
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn venue_buckets_follow_utc_grid_week_starts_and_calendar_months() {
+        let t = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let monday = t("2024-01-01T00:00:00Z");
+        let friday = t("2024-01-05T00:00:00Z");
+        assert!(valid_bucket(
+            monday,
+            monday + 7 * 86_400_000 - 1,
+            Timeframe::Weeks(1)
+        ));
+        assert!(!valid_bucket(
+            friday,
+            friday + 7 * 86_400_000 - 1,
+            Timeframe::Weeks(1)
+        ));
+        let feb = t("2024-02-01T00:00:00Z");
+        let march = t("2024-03-01T00:00:00Z");
+        assert!(valid_bucket(feb, march - 1, Timeframe::Months(1)));
+        assert!(!valid_bucket(
+            feb,
+            march - 86_400_000 - 1,
+            Timeframe::Months(1)
+        ));
+        assert!(valid_bucket(monday, monday + 299999, Timeframe::Minutes(5)));
+        assert!(!valid_bucket(
+            monday + 1000,
+            monday + 300999,
+            Timeframe::Minutes(5)
+        ));
+        assert!(!valid_bucket(
+            monday,
+            monday + 300000,
+            Timeframe::Minutes(5)
+        ));
+    }
     #[test]
     fn rejects_wrong_instrument_invalid_price_and_timestamp() {
         let row=br#"{"symbols":[{"symbol":"BTCUSDT","baseAsset":"BTC","quoteAsset":"USDT","isSpotTradingAllowed":true,"status":"TRADING"}]}"#;
