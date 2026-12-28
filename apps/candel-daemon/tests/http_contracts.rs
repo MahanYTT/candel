@@ -685,7 +685,7 @@ async fn public_demo_aapl_history_and_offline_restart_are_the_same_provider_bars
     .await;
     assert!(mic.len() == 4 && mic.bytes().all(|b| b.is_ascii_alphanumeric()));
     let history =
-        format!("/api/v1/market/history?exchange={mic}&ticker=AAPL&tf=1D&limit=5&currency=USD");
+        format!("/api/v1/market/history?exchange={mic}&ticker=AAPL&tf=1D&limit=5&currency=USD&type=Common%20Stock");
     let provider = public_history(n.get(&history), "provider").await;
     assert_eq!(provider["schema_version"], 1);
     assert_eq!(provider["source"], "provider");
@@ -702,7 +702,7 @@ async fn public_demo_aapl_history_and_offline_restart_are_the_same_provider_bars
         .windows(2)
         .all(|p| p[0]["timestamp_ms"].as_i64() < p[1]["timestamp_ms"].as_i64()));
     for bar in bars {
-        for field in ["open", "high", "low", "close", "volume"] {
+        for field in ["open", "high", "low", "close"] {
             assert!(
                 bar[field]
                     .as_str()

@@ -10,8 +10,8 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use candel_core::{Candle, Symbol, Timeframe};
-use candel_feed::StockHistoryIdentity;
+use candel_core::{Symbol, Timeframe};
+use candel_feed::{ObservedStockBar, StockHistoryIdentity};
 use candel_store::atomic_file;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -26,6 +26,8 @@ pub(crate) struct HistoryQuery {
     exchange: String,
     ticker: String,
     currency: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
     source: Option<String>,
     #[serde(default = "super::default_tf")]
     tf: String,
@@ -39,7 +41,7 @@ struct WireBar {
     high: String,
     low: String,
     close: String,
-    volume: String,
+    volume: Option<String>,
 }
 fn decimal(raw: i64) -> String {
     let n = raw.unsigned_abs();
@@ -50,15 +52,15 @@ fn decimal(raw: i64) -> String {
         n % 100_000_000
     )
 }
-impl From<&Candle> for WireBar {
-    fn from(c: &Candle) -> Self {
+impl From<&ObservedStockBar> for WireBar {
+    fn from(c: &ObservedStockBar) -> Self {
         Self {
             timestamp_ms: c.timestamp_ns.div_euclid(1_000_000),
             open: decimal(c.open.raw()),
             high: decimal(c.high.raw()),
             low: decimal(c.low.raw()),
             close: decimal(c.close.raw()),
-            volume: decimal(c.volume.0),
+            volume: c.volume.map(|v| decimal(v.0)),
         }
     }
 }
@@ -89,7 +91,7 @@ fn encode(
     symbol: &Symbol,
     expected_currency: Option<&str>,
     tf: Timeframe,
-    bars: &[Candle],
+    bars: &[ObservedStockBar],
     identity: StockHistoryIdentity,
 ) -> Result<HistoryResponse, (StatusCode, String)> {
     if !symbol.ticker.eq_ignore_ascii_case(&identity.symbol)
@@ -144,7 +146,7 @@ struct CacheRecord {
     saved_at_ms: i64,
     meta: StockHistoryIdentity,
     tf: Timeframe,
-    bars: Vec<Candle>,
+    bars: Vec<ObservedStockBar>,
 }
 fn cache_file(
     dir: &Path,
@@ -203,12 +205,16 @@ fn read_record(
         || r.bars.is_empty()
         || r.bars.len() > MAX_CACHED_BARS
         || r.saved_at_ms <= 0
+        || r.meta.instrument_type.is_empty()
+        || r.meta.interval.is_empty()
+        || r.meta.exchange.is_empty()
+        || r.meta.mic_code.len() != 4
         || r.bars
             .windows(2)
             .any(|p| p[0].timestamp_ns >= p[1].timestamp_ns)
         || r.bars.iter().any(|b| {
             b.low.raw() <= 0
-                || b.volume.0 < 0
+                || b.volume.is_some_and(|v| v.0 < 0)
                 || b.low > b.open
                 || b.low > b.close
                 || b.high < b.open
@@ -224,7 +230,7 @@ fn save_record(
     symbol: &Symbol,
     tf: Timeframe,
     meta: StockHistoryIdentity,
-    bars: Vec<Candle>,
+    bars: Vec<ObservedStockBar>,
 ) -> io::Result<i64> {
     let file = cache_file(dir, symbol, &meta.currency, tf)?;
     let _guard = atomic_file::lock(&file)?;
@@ -272,6 +278,18 @@ fn save_record(
     atomic_file::replace(&file, &raw)?;
     Ok(saved_at_ms)
 }
+fn require_kind(
+    kind: Option<&str>,
+    meta: &StockHistoryIdentity,
+) -> Result<(), (StatusCode, String)> {
+    if kind.is_some_and(|k| k != meta.instrument_type) {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "stock type mismatch; history withheld".to_owned(),
+        ));
+    }
+    Ok(())
+}
 pub(crate) async fn history(
     State(state): State<AppState>,
     Query(q): Query<HistoryQuery>,
@@ -303,24 +321,35 @@ pub(crate) async fn history(
             "expected a three-letter currency".into(),
         ));
     }
+    if q.kind
+        .as_deref()
+        .is_some_and(|k| k.is_empty() || k.len() > 96 || k.chars().any(char::is_control))
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "invalid expected instrument type".into(),
+        ));
+    }
     let response = match q.source.as_deref().unwrap_or("provider") {
         "provider" => {
-            let (loaded, meta) = state
+            let loaded = state
                 .router
                 .stocks
-                .verified_history(&symbol, None, tf, q.limit)
+                .observed_history(&symbol, None, tf, q.limit)
                 .await
                 .map_err(provider_error)?;
+            let meta = loaded.identity;
+            require_kind(q.kind.as_deref(), &meta)?;
             let mut response = encode(
                 &symbol,
                 q.currency.as_deref(),
                 tf,
-                &loaded.candles,
+                &loaded.bars,
                 meta.clone(),
             )?;
             let dir = state.data_dir.clone();
             response.saved_at_ms = tokio::task::spawn_blocking(move || {
-                save_record(&dir, &symbol, tf, meta, loaded.candles)
+                save_record(&dir, &symbol, tf, meta, loaded.bars)
             })
             .await
             .ok()
@@ -356,6 +385,7 @@ pub(crate) async fn history(
                 StatusCode::NOT_FOUND,
                 "no saved provider history for this listing, currency and interval".to_owned(),
             ))?;
+            require_kind(q.kind.as_deref(), &saved.meta)?;
             let start = saved.bars.len().saturating_sub(q.limit);
             let mut response = encode(&symbol, Some(&unit), tf, &saved.bars[start..], saved.meta)?;
             response.source = "local_cache";
@@ -459,14 +489,14 @@ mod tests {
             exchange_timezone: None,
         }
     }
-    fn bar() -> Candle {
-        Candle {
+    fn bar() -> ObservedStockBar {
+        ObservedStockBar {
             timestamp_ns: 1700000000000000000,
             open: Price(120000001),
             high: Price(120000002),
             low: Price(120000000),
             close: Price(120000001),
-            volume: Quantity(9007199254740993),
+            volume: Some(Quantity(9007199254740993)),
         }
     }
     #[test]
@@ -505,6 +535,43 @@ mod tests {
             meta()
         )
         .is_err());
+    }
+    #[test]
+    fn price_only_bars_round_trip_null_without_inventing_zero_or_breaking_older_numeric_records() {
+        let dir = std::env::temp_dir().join(format!(
+            "candel-price-only-cache-test-{}",
+            std::process::id()
+        ));
+        let mut sparse = bar();
+        sparse.volume = None;
+        let mut zero = sparse;
+        zero.timestamp_ns += 86_400_000_000_000;
+        zero.volume = Some(Quantity(0));
+        let sym = Symbol::new("XTST", "XYZ");
+        let tf = Timeframe::Days(1);
+        save_record(&dir, &sym, tf, meta(), vec![sparse, zero]).unwrap();
+        let file = cache_file(&dir, &sym, "EUR", tf).unwrap();
+        let rec = read_record(&file, &sym, "EUR", tf).unwrap().unwrap();
+        assert_eq!(rec.bars[0].volume, None);
+        assert_eq!(rec.bars[1].volume, Some(Quantity(0)));
+        let wire =
+            serde_json::to_value(encode(&sym, Some("EUR"), tf, &rec.bars, rec.meta).unwrap())
+                .unwrap();
+        assert!(wire["bars"][0].get("volume").unwrap().is_null());
+        assert_eq!(wire["bars"][1]["volume"], "0.00000000");
+        assert!(require_kind(Some("ETF"), &meta()).is_err());
+        let old = candel_core::Candle {
+            timestamp_ns: zero.timestamp_ns,
+            open: zero.open,
+            high: zero.high,
+            low: zero.low,
+            close: zero.close,
+            volume: Quantity(0),
+        };
+        let round: ObservedStockBar =
+            serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
+        assert_eq!(round, zero);
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn saved_history_merges_windows_and_keeps_minor_unit_distinct() {
