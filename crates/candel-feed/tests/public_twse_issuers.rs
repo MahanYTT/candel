@@ -52,6 +52,28 @@ async fn actual_missing_exchange_codes_resolve_to_official_issuers_without_price
         stocks: StocksFeed::with_reference_cache(Some(dir.path().into())),
         ..Default::default()
     };
+    // Build an independent union of genuinely selectable commercial listings and
+    // official venue/company codes. Verify the entire merged page sequence, not
+    // merely the extra counted total or first page.
+    let mut union = std::collections::BTreeMap::new();
+    let base = router
+        .browse_directory(BrowseKind::All, 0, 100)
+        .await
+        .unwrap();
+    for page in 0..base.total.div_ceil(100) {
+        let data = router
+            .browse_directory(BrowseKind::All, page, 100)
+            .await
+            .unwrap();
+        for hit in data.hits {
+            assert!(union
+                .insert(
+                    (hit.symbol.ticker.to_ascii_lowercase(), hit.symbol.exchange),
+                    ReferenceProvider::TwelveData
+                )
+                .is_none());
+        }
+    }
     let first = router
         .twse_issuer_directory("", BrowseKind::All, 0, 100)
         .await
@@ -87,6 +109,37 @@ async fn actual_missing_exchange_codes_resolve_to_official_issuers_without_price
         assert!(descriptor.currency.is_none() && !descriptor.name.is_empty());
         verified += 1;
     }
+    for page in 0..first.total.div_ceil(100) {
+        let data = router
+            .twse_issuer_directory("", BrowseKind::All, page, 100)
+            .await
+            .unwrap();
+        for hit in data.hits {
+            union
+                .entry((hit.symbol.ticker.to_ascii_lowercase(), hit.symbol.exchange))
+                .or_insert(ReferenceProvider::Twse);
+        }
+    }
+    let mut expected_pages = union.iter();
+    let mut seen = 0;
+    for page in 0..union.len().div_ceil(100) {
+        let data = router
+            .browse_directory(BrowseKind::All, page, 100)
+            .await
+            .unwrap();
+        assert_eq!(data.total, union.len());
+        for hit in data.hits {
+            let (id, source) = expected_pages.next().unwrap();
+            assert_eq!(
+                id,
+                &(hit.symbol.ticker.to_ascii_lowercase(), hit.symbol.exchange)
+            );
+            assert_eq!(hit.reference_provider, Some(*source));
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, union.len());
+    assert!(expected_pages.next().is_none());
     let combined = router
         .browse_directory(BrowseKind::All, 0, 100)
         .await

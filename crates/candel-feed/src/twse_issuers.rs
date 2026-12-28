@@ -22,6 +22,7 @@ use std::{
 use tokio::sync::watch;
 
 pub const TWSE_ISSUER_DATA_URL: &str = "https://data.gov.tw/en/datasets/18419";
+pub const TWSE_ISSUER_CSV_URL: &str = "https://mopsfin.twse.com.tw/opendata/t187ap03_L.csv";
 pub const TWSE_ISSUER_JSON_URL: &str = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L";
 pub const TWSE_ISSUER_ATTRIBUTION:&str="Taiwan Stock Exchange Corporation, Basic Information of Listed Companies (Taiwan Government Open Data Platform dataset 18419), Open Government Data License v1.0.";
 pub const TWSE_ISSUER_KIND: &str = "Listed issuer";
@@ -104,8 +105,45 @@ impl Registry {
         }
         let today =
             taipei_today(received).ok_or_else(|| malformed("invalid registry retrieval time"))?;
-        let source: Vec<WireIssuer> = serde_json::from_slice(raw)
-            .map_err(|_| malformed("invalid official TWSE issuer registry"))?;
+        let source: Vec<WireIssuer> =
+            if raw.iter().copied().find(|c| !c.is_ascii_whitespace()) == Some(b'[') {
+                serde_json::from_slice(raw)
+                    .map_err(|_| malformed("invalid official TWSE issuer JSON"))?
+            } else {
+                // The government's listed download is UTF-8 CSV and currently
+                // publishes earlier than the OpenAPI mirror. Parse only the six
+                // fields we actually need. Do not retain contacts or officers.
+                let mut reader = csv::ReaderBuilder::new().from_reader(raw);
+                let headers = reader
+                    .headers()
+                    .map_err(|_| malformed("invalid official TWSE issuer CSV"))?;
+                let wanted = [
+                    "公司代號",
+                    "公司名稱",
+                    "公司簡稱",
+                    "英文簡稱",
+                    "出表日期",
+                    "上市日期",
+                ];
+                if wanted
+                    .iter()
+                    .any(|k| headers.iter().filter(|v| v == k).count() != 1)
+                {
+                    return Err(malformed(
+                        "unrecognized official TWSE listed-company CSV schema",
+                    ));
+                }
+                let mut out = Vec::new();
+                for record in reader.deserialize::<WireIssuer>() {
+                    if out.len() >= 20000 {
+                        return Err(malformed("unexpected TWSE issuer registry size"));
+                    }
+                    out.push(record.map_err(|_| {
+                        malformed("malformed official TWSE listed-company CSV row")
+                    })?);
+                }
+                out
+            };
         let n = source.len();
         if !(1..=20000).contains(&n) {
             return Err(malformed("unexpected TWSE issuer registry size"));
@@ -409,7 +447,7 @@ impl TwseIssuerFeed {
                             .map_err(|_| FeedError::Unavailable(SOURCE))?;
                         let bytes = feed
                             .access
-                            .get(client.get(TWSE_ISSUER_JSON_URL), CAP)
+                            .get(client.get(TWSE_ISSUER_CSV_URL), CAP)
                             .await?;
                         let received = crate::quote::unix_now()?;
                         tokio::task::spawn_blocking(move || {
@@ -633,6 +671,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(alternate.total, 0);
+    }
+    #[test]
+    fn published_csv_schema_accepts_bom_quoted_fields_and_dates_without_importing_unneeded_columns()
+    {
+        let text=format!("\u{feff}出表日期,公司代號,公司名稱,公司簡稱,英文簡稱,上市日期,電子郵件信箱\r\n{},1623,\"測試,公司\",\"測試\",\"Short \"\"name\"\"\",20100102,not-retained\r\n",today());
+        let now = crate::quote::unix_now().unwrap();
+        let r = Registry::parse(text.as_bytes(), now).unwrap();
+        let p = r.page(None, BrowseKind::All, 0, 10, now, None);
+        assert_eq!(p.hits[0].name, "測試,公司");
+        assert!(p.hits[0].source.contains("Short \"name\""));
+        assert!(!serde_json::to_string(&p).unwrap().contains("not-retained"));
+        let bad = text.replace("公司名稱,公司簡稱", "公司名稱,公司名稱");
+        assert!(Registry::parse(bad.as_bytes(), now).is_err());
     }
     #[test]
     fn ambiguous_company_codes_future_reports_and_invalid_listing_dates_are_not_accepted() {
