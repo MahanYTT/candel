@@ -1,47 +1,64 @@
-# Candel desktop: native GPUI candidate
+# Candel desktop
 
-The production entry point is Rust + GPUI, not a local web server. The legacy ui directory is reference material. The old server, paper and updater modules are gated behind tests and a separate legacy-api-tests feature. This candidate is an analysis workspace, not a brokerage terminal.
+The native terminal is Rust + GPUI. It does not launch a website, a WebView, a broker, or the legacy HTTP server. On a normal cold start it reads local preferences and saved pins; it does not search for a symbol, request market prices, or contact a model until you choose an action. This is a market-data and chart-analysis workspace, not a way to place trades.
 
-## Open a chart
+## Find the right listing
 
-1. Launch candel-desktop.exe. Startup does not search for symbols, call a model or load a market feed.
-2. Choose **Load Coinbase BTC-USD** for an explicit Coinbase pair check and daily price request, **Open daily CSV** for offline data or **Ctrl K** for a directory search. Select the exact instrument, exchange and currency. Search stays above the current chart. Arrow keys select a result; Enter opens it; Esc closes. A bad CSV leaves the current chart intact. Market shortcuts initiate lookups; they are not current quote claims.
-3. Global listings and stock history use TWELVE_DATA_API_KEY from the app environment, subject to your provider permissions. Without that key, US discovery can use the SEC directory or an explicit local company_tickers_exchange.json import from **Data**. That is metadata only. For Binance or Coinbase use the exact exchange:pair. See the [provider notes](../../crates/candel-feed/README.md).
-4. The chart is a historical snapshot, not a live stream. Source or validation failures do not synthesize candles or guess an exchange. Nothing here guarantees universal market coverage.
+- Press **Ctrl+K** and type a company, ticker, or `VENUE:TICKER`. A short debounce avoids querying every keystroke. Press Enter to submit a one-character ticker. Inspect the ticker, venue/MIC, security type, and exact currency before opening a result. **GBp** and **GBP** are not the same unit. Arrow keys move between results, Page Up/Down moves farther, Enter opens the selected row, and Escape dismisses the search.
+- **Markets > All / Stocks / ETFs** browses source records, not a handpicked list. Use Previous, Next, or jump to a page. Browsing and sorting do not fetch an individual price for every row. The displayed scope, count and warnings matter: a partial, unavailable, stale or filtered directory is not proof that an instrument does not exist.
+- **Import listing file** reads a user-selected SEC `company_tickers_exchange.json` or NasdaqTrader symbol directory TXT for this session. These are references, not quotes. An unknown issuer name, currency, classification or venue detail stays unknown. **Find priced listing** searches for an independently identifiable market-data record; Candel does not treat the first similarly named result as the same security.
+- Pinned instruments keep their source identity, venue, ticker and case-sensitive currency. A pin is not evidence that a security is still listed or entitled. Older pins without reliable provider identity must be resolved again before a paid stock-data request. Pins persist locally under the platform's Candel application-data folder (Windows: `%LOCALAPPDATA%\Candel`), or under `CANDEL_DATA_DIR` when explicitly set. An unreadable or corrupt pin store is not silently replaced.
 
-## Working in the chart
+## Prices: what the app actually knows
 
-- Ctrl J shows or hides the left Copilot dock. Resize it using the divider. Narrow windows prioritize the chart and switch between side panels. Motion can be disabled at the composer.
-- Commands such as "mark high and low", "ema 20", "sma 50", "summary", and "undo" operate on the loaded chart with no model. An animated pointer shows placement in the chart only. Esc cancels an active placement.
-- For free-form replies, choose Model and explicitly connect to a locally managed Ollama service on 127.0.0.1:11434. Messages and chart context are sent to that endpoint; choose a genuinely local model for local-only inference. The client does not install models. Suggestions require an explicit Draw action and cannot place orders.
-- Drag to pan, scroll to zoom, use left/right to shift one bar. Alt T and Alt H select trend and horizontal lines. A parallel channel takes three anchors. Objects supports selecting, recoloring and removing drawings. Drag chart drawing handles to move one anchor. Releasing commits one undo step; Esc discards a preview. Undo/redo is Ctrl Z / Ctrl Y with chart focus and does not reopen Copilot.
-- Indicators: EMA 20/50, volume, RSI 14, intraday UTC-day VWAP and visible-range volume profile estimated from bars. Replay walks historical bars. It is not a backtest; existing drawings can reference later data.
-- Pins, chart objects, model choice and conversation are session state. Changing instrument or interval replaces the active chart. Advanced scripting, splits, WebGL-only tools, live DOM, multi-provider AI, account/cloud sync, execution and order entry have not been ported.
+| Source | Available action | What it does not mean |
+| --- | --- | --- |
+| Twelve Data | Search public stock/ETF directories without an API key. On a verified listing, opening it explicitly requests history for that venue and interval. **Details > Request quote** makes a separate request. | Directory coverage does not grant price access. History and quotes need a key with the appropriate plan and venue entitlements, may be delayed, and are not streams. |
+| Taiwan Stock Exchange | On independently identified eligible TWD securities, choose **Details > Get published close**. The official dataset, license, local trading-session date and snapshot retrieval time are shown. | This is one published close for its stated session. It need not be today's price, supplies no prior close or minute price, and never stands in for missing chart history. |
+| Coinbase / Binance | Select the exact exchange and product. For example, **Load Coinbase BTC-USD** checks that product and requests its history. | A navigation shortcut is not a market-wide directory. One exchange's symbol, prices or quote currency are never borrowed for another. |
+| Local OHLCV CSV | **Ctrl+O** reads reported prices and volume from the file without a market account. | The file's name is not verified listing metadata. It does not establish a trading currency or exchange. |
 
-## Windows x64 verification
+Open **Market data access** (Ctrl+Shift+M) to set a Twelve Data key **for this process only**, forget it for this session, or revert to the launch setting. Input is masked. The native terminal never writes the session key into a layout or the watchlist. On restart it checks the launch environment's `TWELVE_DATA_API_KEY`; forgetting a session setting does not revoke a provider key. No credentials or paid permissions are bundled.
 
-Use a current stable Rust MSVC toolchain, Visual Studio C++ build tools and the Windows SDK. The lockfile pins GPUI 0.3.0. From the workspace root, with the locked dependencies already cached and the Windows SDK fxc.exe path adjusted as needed:
+Complete reported OHLCV produces the full workspace. If a stock provider reports valid prices but omits volume for any bar, Candel instead shows a separate OHLC chart with exact inspectable prices and the reported quantities that actually exist. **Not reported** differs from an observed **0**. Volume-dependent studies, full OHLCV drawings and replay are not run on this incomplete dataset. A failed refresh never substitutes another instrument's history. A retained same-instrument snapshot is explicitly marked.
 
-~~~powershell
-$env:GPUI_FXC_PATH='C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe'
-$env:CARGO_PROFILE_RELEASE_LTO='false'
-$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS='16'
-$env:CARGO_BUILD_JOBS='4'
-$env:CARGO_TARGET_DIR=(Join-Path $PWD 'target/desktop-v3')
-cargo +stable-msvc test --locked --offline --release -p candel-feed -p candel-desktop
-cargo +stable-msvc build --locked --offline --release -p candel-desktop
-Start-Process -FilePath "$env:CARGO_TARGET_DIR\release\candel-desktop.exe" -ArgumentList '--verify-native' -Wait -WindowStyle Hidden
-~~~
+## Bring a CSV
 
-For synthetic offscreen raster tests only, use a separate QA output directory. Never distribute a native-qa build.
+Use `Date,Open,High,Low,Close,Volume` for session dates, or `timestamp_ms,open,high,low,close,volume` for Unix milliseconds. The shared reader also supports explicit Unix seconds/microseconds/nanoseconds and RFC 3339 instants with timezone offsets. Numeric times without a unit are not guessed. See the [feed documentation](../../crates/candel-feed/README.md) for accepted forms.
 
-~~~powershell
-$env:CARGO_TARGET_DIR=(Join-Path $PWD 'target/qa-build')
-cargo +stable-msvc build --locked --offline --release -p candel-desktop --features native-qa
-foreach ($mode in @('--regular','--compact')) {
-    $job=Start-Process -FilePath "$env:CARGO_TARGET_DIR\release\candel-desktop.exe" -ArgumentList @('--verify-native','--flow',$mode) -WindowStyle Hidden -Wait -PassThru
-    if ($job.ExitCode -ne 0) { throw "QA failed: $mode" }
-}
-~~~
+Session dates have no inferred opening time. UTC observations keep their exact timestamps, including subseconds, even if irregular. When at least three observations have equal spacing, that spacing describes only the imported rows; it does not establish an official interval. No time, price, volume or currency is filled in. The import is bounded to 8 MiB / 50,000 rows. Failed imports keep the prior chart.
 
-The synthetic workflow saves app-only frames under target/native-v3-qa. It dispatches native keyboard and pointer events through both window layouts. The file picker selection is injected in tests; the same production CSV and SEC readers run. It verifies load and recovery, chart drawing/cancel, draggable anchors, undo/redo, pan and zoom, modal search, no match and no stock history without a key. No network is needed; unset TWELVE_DATA_API_KEY for the test process. Omit --flow for separate prearranged chart/app-only raster snapshots. The production flag only draws a hidden cold-start scene and exits. No real account, production data subscription, live model or broker was tested. The desktop entry point is not intended to match every legacy screen yet.
+## Work in a chart
+
+- Drag to pan; use the wheel to zoom. Left/Right moves one bar. **Alt+T** selects a trend line, **Alt+H** a horizontal line. A channel takes three anchors. Dragging a handle and releasing commits a single undo step. **Ctrl+Z / Ctrl+Y** undo/redo with chart focus; Escape cancels an uncommitted placement.
+- **Indicators** shows EMA 20/50, RSI 14, reported volume, session VWAP and visible-range volume profile where meaningful. The warm-up and missing-data states are explicit. Session VWAP weights typical bar prices by reported volume and resets at 00:00 UTC; it is not exchange trade-by-trade VWAP. Volume profile is estimated from visible bars, not an order book.
+- **Replay (Alt+R)** starts or restarts at the first available observation. In the replay drawer use Left/Right for one bar and Home/End for first/latest. Later-drawn annotations and separate current quotes are withheld while reviewing earlier bars. Existing chat messages are not rewound. This is visual historical replay, not an execution simulation or backtest.
+- **Objects > Save layout (Ctrl+S)** saves only source identity, display settings, viewport and drawing definitions. **Open layout (Ctrl+Shift+O)** previews the layout first. Apply explicitly (button or **Ctrl+Enter**) or keep the current layout (Escape). Stock layouts require the same ticker/MIC/case-sensitive unit/interval. A local layout is bound to the same CSV location and time basis without exporting its pathname. Computed levels are recalculated from matching bar times, never stale price caches. An unavailable anchor, mismatched source, unsupported version, or malformed file leaves the current chart intact.
+- A layout is a `.candel-layout.json` file with at most six drawings and a 32 KiB limit. It does not contain raw history, account data, API keys or chat. Save a layout explicitly for use across restarts. During one process, up to 16 recently visited source-specific workspaces retain drawings, settings and view. Price or timeframe changes never silently transfer drawings to a different listing.
+
+## Chart assistant
+
+**Ctrl+J** opens the left dock. Built-in commands such as `mark high and low`, `ema 20`, `sma 50`, `summary` and `undo` operate locally. An animated graph pointer previews a drawing, not system-wide input. Narrow windows prioritize the chart; motion can be reduced.
+
+Free-form replies are optional. **Connect local chat** contacts Ollama only on loopback (`127.0.0.1:11434`). Candel checks local model metadata before sending a prompt or chart context and rejects advertised remote models or unverified model metadata. It does not install models, follow redirects, select a remote fallback, or confer trust on an arbitrary local service. Use an Ollama installation you control. The model choice and conversation are session state. Suggestions require an explicit drawing action and cannot place orders.
+
+## Verification
+
+Use a clean checkout, the workspace lockfile and the platform build dependencies. Windows x64 needs an MSVC Rust toolchain, Visual Studio C++ build tools and the Windows SDK shader compiler (`GPUI_FXC_PATH` when it is not discovered automatically). On Linux see the [project build notes](../../README.md). Never distribute an executable built with `native-qa`.
+
+From the repository root in PowerShell, with build/evidence directories **outside** the checkout:
+
+```powershell
+$root = (Get-Location).Path
+$out = Join-Path $env:TEMP ('candel-verification-' + [guid]::NewGuid().ToString('N'))
+$commit = (git rev-parse HEAD).Trim()
+cargo +stable-msvc test --locked -p candel-feed -p candel-desktop
+.\scripts\build-and-check-native.ps1 -Workspace $root -ExpectedCommit $commit -Toolchain stable-msvc -TargetDir "$out\target" -EvidenceDir "$out\evidence" -Flows
+.\scripts\build-and-check-native.ps1 -Workspace $root -ExpectedCommit $commit -Toolchain stable-msvc -TargetDir "$out\target" -EvidenceDir "$out\evidence"
+```
+
+The scripts bind the executable to a successful build of the requested clean source revision. Ordinary hidden GPUI flows use isolated local fixtures, inject only file-picker choices, and do not require market accounts or a live model. App-only rendered frames, actual key/pointer steps and separate native processes test different things than a live market entitlement.
+
+Optional online probes use a **QA** executable, an isolated `CANDEL_DATA_DIR` and an **unset** `TWELVE_DATA_API_KEY`. `--verify-native --live-public-market` exercises the documented single-listing AAPL demo, while `--verify-native --live-public-twse` exercises the separate official Taiwan close on a selected listing. Run these separately. One passing sample is not a claim about every exchange, Yahoo parity, future availability, real-account permissions, a signed installer or a published release.
+
+The old HTTP and legacy desktop UI code are not the current native app. Brokerage execution, account/cloud sync, split-screen charts and the old web-only tools are not implied by this entry point.
