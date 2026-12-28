@@ -11,7 +11,7 @@ pub fn document(text: &'static str) -> Response {
     let source = text.replace(
         "data-candel-target=\"static\"",
         "data-candel-target=\"node\"",
-    );
+    ).replace("data-candel-spot=\"restricted\"", "data-candel-spot=\"local\"");
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -52,6 +52,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
             "/app/",
             get(|| async { document(include_str!("../../candel-site/app/index.html")) }),
         )
+        .route("/open-data/twse-observations.json",file!("open-data/twse-observations.json", "application/json; charset=utf-8"))
         .route("/favicon.svg", file!("favicon.svg", "image/svg+xml"))
         .route("/og-card.svg", file!("og-card.svg", "image/svg+xml"))
         .route(
@@ -105,6 +106,10 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route(
             "/js/us-file-client.mjs",
             file!("js/us-file-client.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/js/open-observations.mjs",
+            file!("js/open-observations.mjs", "text/javascript; charset=utf-8"),
         )
         .route(
             "/js/quote.mjs",

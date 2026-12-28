@@ -1,7 +1,8 @@
-/* Candel – Copyright (C) 2026 MahanYTT. AGPL-3.0-or-later. */
-import {observed} from './decimal.mjs';
-import {defaultCrypto,history,stamp} from './market.mjs';
+/* Candel. Attributed, contemporaneously published open data only. No private third-party requests. */
+import {fetchOpenReport,chartFromOpen} from './open-observations.mjs';
 let theme='dark';try{theme=localStorage.getItem('candel-theme')==='light'?'light':'dark';}catch{}document.documentElement.dataset.theme=theme;
-const note=document.getElementById('sample-state'),price=document.getElementById('sample-price');
-try{const s=await history(defaultCrypto,'1h'),last=s.bars.at(-1);price.textContent=observed(last,'c')+' USD';note.textContent='Last hourly candle opens '+stamp(s,last.t)+'. This is a historical bar, not a live quote.';}
-catch(e){price.textContent='Price unavailable';note.textContent=e.message+' No substitute price was used.';}
+const note=document.getElementById('sample-state'),price=document.getElementById('sample-price'),title=document.getElementById('sample-title'),credits=document.getElementById('home-credit');
+try{const r=await fetchOpenReport(location.origin),x=chartFromOpen(r,'2330');title.textContent=x.item.symbol+' · '+x.item.name;price.textContent=x.last.close+' '+x.item.currency;
+note.textContent='Official close for '+x.last.date+' (Asia/Taipei), not a live quote. Data retrieved '+new Date(x.last.received).toISOString().slice(0,16)+' UTC.';
+if(credits){credits.textContent=r.attribution+' ';for(const [text,href] of [['Dataset',r.dataset],['License',r.license],['Listing identity: OpenFIGI',r.reference]]){const a=document.createElement('a');a.textContent=text;a.href=href;a.rel='noreferrer';credits.append(a,document.createTextNode(' '));}}
+}catch(e){price.textContent='Observation unavailable';note.textContent=e.message+' No substitute price was used.';}
