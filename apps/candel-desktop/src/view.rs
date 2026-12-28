@@ -299,7 +299,7 @@ impl Terminal {
             .when(!loading,|e|e.child(row().gap_2().flex_wrap()
                 .when(problem && self.listing.is_some() && self.timeframe!=Timeframe::Days(1),|e|e.child(button("daily","Daily",true).on_click(cx.listener(|this,_,_,cx|this.load(Timeframe::Days(1),cx)))))
                 .when(problem&&(self.listing.is_some()||self.local_path.is_some()),|e|e.child(primary("retry","Retry").on_click(cx.listener(|this,_,_,cx|this.load(this.timeframe,cx)))))
-                .when(!problem||self.listing.is_none(),|e|e.child(primary("focus-search","Find listing").on_click(cx.listener(|this,_,w,cx|this.show_search(w,cx)))))
+                .child(primary("focus-search","Find listing").on_click(cx.listener(|this,_,w,cx|this.show_search(w,cx))))
                 .when(!problem,|e|e.child(button("coinbase","Load Coinbase BTC-USD",false).on_click(cx.listener(|this,_,w,cx|{
                     use gpui::EntityInputHandler;
                     let pair="COINBASE:BTC-USD";
@@ -308,7 +308,7 @@ impl Terminal {
                 }))))
                 .child(button("csv","Open daily CSV",false).on_click(cx.listener(|this,_,_,cx|this.import(cx))))
                 .when(self.listing.is_some(),|e|e.child(button("pin-unloaded",if pinned{"Watching"}else{"+ Watch"},pinned).on_click(cx.listener(|this,_,_,cx|{this.watch_toggle();cx.notify();}))))))
-            .when(loading,|e|e.child(button("stop-load","Cancel",false).on_click(cx.listener(|this,_,_,cx|{this.fetch.stop();this.data_error="Request cancelled.".into();cx.notify();}))))
+            .when(loading,|e|e.child(button("stop-load","Cancel",false).on_click(cx.listener(|this,_,_,cx|{this.cancel_history();cx.notify();}))))
             .when(!loading,|e|e.child(col().pt_4().border_t_1().border_color(rgb(LINE)).gap_2()
                 .child(bold("Data sources"))
                 .child(muted("US directory: SEC. For global listings and stock history set TWELVE_DATA_API_KEY before launch. Crypto pairs use the selected exchange."))
@@ -529,12 +529,7 @@ impl Terminal {
             } else if self.busy() {
                 self.cancel();
             } else if self.fetch.task.is_some() {
-                self.fetch.stop();
-                if self.chart.is_some() {
-                    self.desk.notice("Request cancelled.");
-                } else {
-                    self.data_error = "Request cancelled.".into();
-                }
+                self.cancel_history();
             } else if self.desk.tool.is_some() || self.desk.drag.is_some() {
                 self.tool(None);
                 self.desk.message = None;
@@ -588,7 +583,7 @@ impl Terminal {
             } else if self.composer.read(cx).focus_handle(cx).is_focused(w) {
                 self.submit(w, cx);
             }
-        } else if !typing {
+        } else if !typing && !self.results_open {
             match key {
                 "/" => self.presentation(Panel::Indicators, w, cx),
                 "left" => self.scroll(-1, 1.),
@@ -1277,12 +1272,7 @@ impl Terminal {
     fn stats_tile(&self, c: &Chart) -> Div {
         let last = c.latest();
         let close = last.close.to_f64();
-        let base = if c.end > 1 {
-            c.series.candles[c.end - 2].close.to_f64()
-        } else {
-            last.open.to_f64()
-        };
-        let change = (close / base - 1.) * 100.;
+        let change = c.prior_close_change(c.end - 1);
         let [a, b, vwap, rsi] = plot::readouts(c, c.end - 1);
         let low = last.low.to_f64();
         let high = last.high.to_f64();
@@ -1291,7 +1281,9 @@ impl Terminal {
         } else {
             0.5
         };
-        let ink = if change >= 0. { UP } else { DOWN };
+        let ink = change
+            .map(|(delta, _)| if delta >= 0. { UP } else { DOWN })
+            .unwrap_or(DIM);
         let pair = |label: &'static str, number: Option<f64>| {
             row()
                 .flex_1()
@@ -1334,10 +1326,11 @@ impl Terminal {
                             .font_family("JetBrains Mono")
                             .child(bold(price(close)).text_size(px(16.)).line_height(px(19.)))
                             .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(ink))
-                                    .child(format!("{change:+.2}%")),
+                                div().text_size(px(11.)).text_color(rgb(ink)).child(
+                                    change
+                                        .map(|(_, pct)| format!("{pct:+.2}% vs prior bar"))
+                                        .unwrap_or_else(|| "No prior close".into()),
+                                ),
                             ),
                     ),
             )
@@ -1773,12 +1766,7 @@ impl Terminal {
         };
         let settings = &c.settings;
         let [a, b50, vwap, rsi] = plot::readouts(c, idx);
-        let prev = if idx > 0 {
-            c.series.candles[idx - 1].close.to_f64()
-        } else {
-            b.open.to_f64()
-        };
-        let change = b.close.to_f64() - prev;
+        let change = c.prior_close_change(idx);
         let volume = b.volume.to_f64();
         let v = if volume >= 1e9 {
             format!("{:.1}B", volume / 1e9)
@@ -1789,11 +1777,17 @@ impl Terminal {
         } else {
             price(volume)
         };
+        let denom = self
+            .listing
+            .as_ref()
+            .and_then(|hit| hit.currency.as_deref())
+            .map(|code| format!(" · {code}"))
+            .unwrap_or_default();
         let title = format!(
             "{} · {} · {}",
             c.series.symbol.ticker,
             c.series.symbol.exchange,
-            c.tf.label()
+            format!("{}{denom}", c.tf.label())
         );
         let shown = [
             ("Vol", settings.volume, UP, Some(v)),
@@ -1875,10 +1869,13 @@ impl Terminal {
                                         }),
                                     )
                                     .when(width > 620. && !tiny, |e| {
-                                        e.child(format!(
-                                            "{change:+.2} ({:+.2}%)",
-                                            change / prev * 100.
-                                        ))
+                                        e.child(
+                                            change
+                                                .map(|(delta, pct)| {
+                                                    format!("{delta:+.2} ({pct:+.2}% vs prior bar)")
+                                                })
+                                                .unwrap_or_else(|| "No prior close".into()),
+                                        )
                                     }),
                             ),
                     )
@@ -2186,6 +2183,60 @@ impl Render for Terminal {
                 e.child(self.chart_surface(c, cx, center, height - lower - 66.))
             })
             .when(self.chart.is_none(), |e| e.child(self.welcome(cx)))
+            .when(
+                self.chart.is_some() && (self.fetch.task.is_some() || !self.data_error.is_empty()),
+                |e| {
+                    let pending = self.fetch.task.is_some();
+                    let text = if pending {
+                        if self.history_request == HistoryRequest::Import {
+                            "Opening CSV. Showing the previous chart.".into()
+                        } else {
+                            "Refreshing. Showing previously loaded history.".into()
+                        }
+                    } else {
+                        format!(
+                            "Not refreshed. Showing previously loaded history. {}",
+                            self.data_error
+                        )
+                    };
+                    e.child(
+                        row()
+                            .absolute()
+                            .left(px(10.))
+                            .bottom(px(34.))
+                            .max_w(px((center - 24.).max(60.)))
+                            .px_2()
+                            .py_1()
+                            .gap_2()
+                            .rounded(px(7.))
+                            .bg(rgb(ACTIVE))
+                            .child(div().min_w_0().flex_1().text_size(px(11.)).child(text))
+                            .when(pending, |r| {
+                                r.child(button("cancel-refresh", "Cancel", false).on_click(
+                                    cx.listener(|s, _, _, cx| {
+                                        s.cancel_history();
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
+                            .when(!pending, |r| {
+                                r.child(
+                                    button("retry-refresh", "Retry", false).on_click(
+                                        cx.listener(|s, _, _, cx| s.load(s.timeframe, cx)),
+                                    ),
+                                )
+                                .child(
+                                    button("dismiss-refresh", "Dismiss", false).on_click(
+                                        cx.listener(|s, _, _, cx| {
+                                            s.data_error.clear();
+                                            cx.notify();
+                                        }),
+                                    ),
+                                )
+                            }),
+                    )
+                },
+            )
             .when_some(self.desk.message.as_ref(), |e, (note, _)| {
                 e.child(
                     row()

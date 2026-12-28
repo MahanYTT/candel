@@ -21,7 +21,7 @@ mod server;
 mod updater;
 
 use crate::{
-    chart::{Action, Chart},
+    chart::{Action, Chart, WorkspaceKey, Workspaces},
     editor::TextInput,
     inference::Turn,
 };
@@ -70,6 +70,12 @@ impl Drop for Lane {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HistoryRequest {
+    Replace,
+    Refresh,
+    Import,
+}
 struct Terminal {
     runtime: Handle,
     router: Arc<MarketRouter>,
@@ -90,6 +96,9 @@ struct Terminal {
     timeframe: Timeframe,
     chart: Option<Chart>,
     data_error: String,
+    history_request: HistoryRequest,
+    active_workspace: Option<WorkspaceKey>,
+    workspaces: Workspaces,
     bar_style: bool,
     desk: desk::Desk,
     root_focus: gpui::FocusHandle,
@@ -135,6 +144,9 @@ impl Terminal {
             timeframe: Timeframe::Days(1),
             chart: None,
             data_error: String::new(),
+            history_request: HistoryRequest::Replace,
+            active_workspace: None,
+            workspaces: Workspaces::default(),
             bar_style: true,
             desk: desk::Desk::default(),
             root_focus: cx.focus_handle(),
@@ -281,6 +293,7 @@ impl Terminal {
             return;
         }
         let source = path.clone();
+        self.history_request = HistoryRequest::Import;
         let job = self.runtime.spawn(async move {
             tokio::task::spawn_blocking(move || candel_feed::read_daily_csv(&source))
                 .await
@@ -310,16 +323,17 @@ impl Terminal {
                         this.desk.recalc = true;
                         this.desk.drawer = None;
                         this.listing = None;
+                        let key = WorkspaceKey::File(path.clone(), Timeframe::Days(1));
                         this.local_path = Some(path);
                         this.timeframe = Timeframe::Days(1);
-                        this.chart = Some(chart);
+                        this.accept_chart(key, chart);
                         this.data_error.clear();
                     }
                     Err(err) => {
                         if this.chart.is_some() {
                             this.desk.notice(format!("CSV not opened: {err}"));
                         } else {
-                            this.data_error = err;
+                            this.data_error = format!("CSV not opened: {err}");
                         }
                     }
                 }
@@ -379,20 +393,73 @@ impl Terminal {
         })
         .detach();
     }
+    fn forget_displayed_chart(&mut self) {
+        if let (Some(key), Some(chart)) = (self.active_workspace.take(), self.chart.take()) {
+            self.workspaces.remember(key, &chart);
+        }
+    }
+    fn accept_chart(&mut self, key: WorkspaceKey, mut chart: Chart) {
+        let missing = if self.active_workspace.as_ref() == Some(&key) && self.chart.is_some() {
+            self.desk.recalc = false;
+            self.chart.as_mut().unwrap().refresh(chart)
+        } else {
+            self.forget_displayed_chart();
+            let missing = self
+                .workspaces
+                .take(&key)
+                .map(|view| {
+                    self.desk.recalc = false;
+                    chart.restore_view(view)
+                })
+                .unwrap_or(0);
+            self.chart = Some(chart);
+            self.active_workspace = Some(key);
+            missing
+        };
+        if missing > 0 {
+            self.desk.notice(format!("{missing} drawing(s) could not be restored: their bars or indicator history are no longer available."));
+        }
+    }
+    fn cancel_history(&mut self) {
+        if self.fetch.task.is_none() {
+            return;
+        }
+        self.fetch.stop();
+        if self.chart.is_none() {
+            self.data_error = "Request cancelled.".into();
+        } else if self.history_request == HistoryRequest::Refresh {
+            self.data_error = "Refresh cancelled.".into();
+        } else {
+            self.desk
+                .notice("Request cancelled. Your chart is unchanged.");
+        }
+    }
     fn load(&mut self, tf: Timeframe, cx: &mut Context<Self>) {
         let requested = self.listing.clone();
         let path = self.local_path.clone();
-        if requested.is_none() && path.is_none() {
+        let key = if let Some(path) = &path {
+            WorkspaceKey::File(path.clone(), tf)
+        } else if let Some(hit) = &requested {
+            WorkspaceKey::Listing(hit.symbol.clone(), hit.currency.clone(), tf)
+        } else {
             return;
-        }
+        };
+        let retaining = self.active_workspace.as_ref() == Some(&key) && self.chart.is_some();
+        self.history_request = if retaining {
+            HistoryRequest::Refresh
+        } else {
+            HistoryRequest::Replace
+        };
         self.directory.stop();
         self.results_open = false;
         self.invalidate();
         self.desk.reset_tool();
         self.desk.playing = false;
-        self.desk.recalc = true;
-        self.desk.drawer = None;
-        self.chart = None;
+        if !retaining {
+            self.desk.recalc = true;
+            self.desk.drawer = None;
+            self.forget_displayed_chart();
+        }
         self.timeframe = tf;
         self.data_error.clear();
         let router = self.router.clone();
@@ -431,7 +498,7 @@ impl Terminal {
                 }
                 match result.and_then(|series| Chart::new(series, tf)) {
                     Ok(chart) => {
-                        this.chart = Some(chart);
+                        this.accept_chart(key, chart);
                     }
                     Err(err) => {
                         this.data_error = err;

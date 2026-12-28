@@ -168,6 +168,41 @@ impl Flight {
     }
 }
 
+/// Only coordinates, controls and drawing definitions are cached. Never retain a
+/// quote or price series and never restore across an exchange, currency, interval
+/// or local-file boundary.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WorkspaceKey {
+    Listing(candel_core::Symbol, Option<String>, Timeframe),
+    File(std::path::PathBuf, Timeframe),
+}
+struct SavedDrawing {
+    action: Action,
+    color: u32,
+    anchors: Vec<(i64, f64)>,
+}
+pub struct ChartView {
+    end_stamp: Option<i64>,
+    bars: usize,
+    indicators: [bool; 10],
+    drawings: Vec<SavedDrawing>,
+}
+/// Bounded, session-only UI state; no persisted market history or account data.
+#[derive(Default)]
+pub struct Workspaces(std::collections::VecDeque<(WorkspaceKey, ChartView)>);
+impl Workspaces {
+    pub fn remember(&mut self, key: WorkspaceKey, chart: &Chart) {
+        self.0.retain(|(old, _)| old != &key);
+        while self.0.len() >= 16 {
+            self.0.pop_front();
+        }
+        self.0.push_back((key, chart.capture_view()));
+    }
+    pub fn take(&mut self, key: &WorkspaceKey) -> Option<ChartView> {
+        let n = self.0.iter().position(|(existing, _)| existing == key)?;
+        self.0.remove(n).map(|(_, view)| view)
+    }
+}
 pub struct Chart {
     pub series: LoadedSeries,
     pub tf: Timeframe,
@@ -212,6 +247,114 @@ impl Chart {
             undo: vec![],
             redo: vec![],
         })
+    }
+    pub fn capture_view(&self) -> ChartView {
+        let t = &self.settings;
+        ChartView {
+            end_stamp: (self.end != self.series.candles.len()).then(|| self.latest().timestamp_ns),
+            bars: self.count(),
+            indicators: [
+                t.ema20, t.ema50, t.vwap, t.volume, t.rsi, t.vpvr, t.hidden, t.percent, t.log,
+                t.light,
+            ],
+            drawings: self
+                .overlays
+                .iter()
+                .map(|study| SavedDrawing {
+                    action: study.action,
+                    color: study.color,
+                    anchors: study
+                        .levels
+                        .iter()
+                        .map(|p| (self.series.candles[p.at].timestamp_ns, p.value))
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+    /// Return the number of drawings whose data/anchors are no longer available.
+    pub fn restore_view(&mut self, view: ChartView) -> usize {
+        let n = self.series.candles.len();
+        self.end = view
+            .end_stamp
+            .map(|t| {
+                self.series
+                    .candles
+                    .partition_point(|b| b.timestamp_ns <= t)
+                    .max(1)
+            })
+            .unwrap_or(n);
+        self.start = self.end.saturating_sub(view.bars.max(1));
+        let t = &mut self.settings;
+        [
+            t.ema20, t.ema50, t.vwap, t.volume, t.rsi, t.vpvr, t.hidden, t.percent, t.log, t.light,
+        ] = view.indicators;
+        let mut missing = 0;
+        for drawing in view.drawings {
+            let restored = if let Action::Guide(g) = drawing.action {
+                let anchors: Option<Vec<_>> = drawing
+                    .anchors
+                    .iter()
+                    .map(|&(stamp, value)| {
+                        self.series
+                            .candles
+                            .binary_search_by_key(&stamp, |b| b.timestamp_ns)
+                            .ok()
+                            .map(|at| Anchor { at, value })
+                    })
+                    .collect();
+                match anchors.as_deref() {
+                    Some([a, b, c]) if g == Guide::Channel => {
+                        self.channel(*a, *b, *c, true).is_ok()
+                    }
+                    Some([a, b])
+                        if !matches!(g, Guide::Channel | Guide::Horizontal | Guide::Hray) =>
+                    {
+                        self.guide(g, *a, *b, true).is_ok()
+                    }
+                    Some([a]) if matches!(g, Guide::Horizontal | Guide::Hray) => {
+                        self.guide(g, *a, *a, true).is_ok()
+                    }
+                    _ => false,
+                }
+            } else {
+                // Prices/curves from the old feed response are never reused for
+                // computed annotations. Recalculate from the newly verified bars.
+                let times: Vec<_> = drawing.anchors.iter().map(|(stamp, _)| *stamp).collect();
+                self.restore(drawing.action, &times)
+            };
+            if restored {
+                if let Some(item) = self.overlays.last_mut() {
+                    item.color = drawing.color;
+                }
+            } else {
+                missing += 1;
+            }
+        }
+        // Navigating is not a drawing edit. Restored snapshots have no stale
+        // undo chain into the previous set of prices.
+        self.undo.clear();
+        self.redo.clear();
+        missing
+    }
+    pub fn refresh(&mut self, mut fresh: Self) -> usize {
+        debug_assert_eq!(self.series.symbol, fresh.series.symbol);
+        debug_assert_eq!(self.tf, fresh.tf);
+        if self.series.candles == fresh.series.candles {
+            // Keep the backed allocations, indicator caches, drawings and undo
+            // history, but renew all source metadata.
+            std::mem::swap(&mut self.series.candles, &mut fresh.series.candles);
+            self.series = fresh.series;
+            return 0;
+        }
+        let missing = fresh.restore_view(self.capture_view());
+        *self = fresh;
+        missing
+    }
+    pub fn prior_close_change(&self, at: usize) -> Option<(f64, f64)> {
+        let previous = self.series.candles.get(at.checked_sub(1)?)?.close.to_f64();
+        let close = self.series.candles.get(at)?.close.to_f64();
+        (previous > 0.).then(|| (close - previous, (close - previous) / previous * 100.))
     }
     pub fn visible(&self) -> &[Candle] {
         &self.series.candles[self.start..self.end]
@@ -431,8 +574,7 @@ impl Chart {
         }
     }
 
-    #[cfg(test)]
-    pub fn restore(&mut self, action: Action, times: &[i64]) -> bool {
+    fn restore(&mut self, action: Action, times: &[i64]) -> bool {
         if self.overlays.len() >= PALETTE.len() {
             return false;
         }
@@ -719,6 +861,89 @@ mod tests {
         assert!(Chart::new(series, Timeframe::Days(1)).is_err());
     }
 
+    #[test]
+    fn refresh_preserves_manual_geometry_and_recomputes_actual_anchor_prices() {
+        let mut c = chart();
+        let time = c.series.candles[50].timestamp_ns;
+        let original_end = c.series.candles[98].timestamp_ns;
+        c.guide(
+            Guide::Trend,
+            Anchor { at: 50, value: 42. },
+            Anchor { at: 80, value: 51. },
+            true,
+        )
+        .unwrap();
+        assert!(c.restore(Action::High, &[time]));
+        c.recolor(0, 0x123456);
+        c.reposition(-41, 40);
+        let mut revised = c.series.clone();
+        revised.candles.remove(0);
+        revised.candles[49].high = Price::from_f64(10000.);
+        let fresh = Chart::new(revised, c.tf).unwrap();
+        assert_eq!(c.refresh(fresh), 0);
+        assert_eq!(c.latest().timestamp_ns, original_end);
+        assert_eq!(c.count(), 40);
+        assert_eq!(c.overlays[0].levels[0].at, 49);
+        assert_eq!(c.overlays[0].levels[0].value, 42.);
+        assert_eq!(c.overlays[0].color, 0x123456);
+        assert_eq!(c.overlays[1].levels[0].value, 10000.);
+        assert!(c.apply(Action::Undo, false, Instant::now()).is_err());
+    }
+    #[test]
+    fn identical_refresh_preserves_undo_but_missing_anchors_do_not_shift() {
+        let mut c = chart();
+        c.guide(
+            Guide::Horizontal,
+            Anchor { at: 0, value: 42. },
+            Anchor { at: 0, value: 42. },
+            true,
+        )
+        .unwrap();
+        let same = Chart::new(c.series.clone(), c.tf).unwrap();
+        assert_eq!(c.refresh(same), 0);
+        c.apply(Action::Undo, false, Instant::now()).unwrap();
+        c.apply(Action::Redo, false, Instant::now()).unwrap();
+        let mut revised = c.series.clone();
+        revised.candles.remove(0);
+        assert_eq!(c.refresh(Chart::new(revised, c.tf).unwrap()), 1);
+        assert!(c.overlays.is_empty());
+    }
+    #[test]
+    fn saved_views_are_venue_currency_interval_and_exact_file_specific() {
+        let c = chart();
+        let mut saved = Workspaces::default();
+        let key = |venue: &str, currency: &str, tf| {
+            WorkspaceKey::Listing(Symbol::new(venue, "TEST"), Some(currency.into()), tf)
+        };
+        saved.remember(key("XNAS", "USD", c.tf), &c);
+        assert!(saved.take(&key("XTSE", "CAD", c.tf)).is_none());
+        assert!(saved.take(&key("XNAS", "CAD", c.tf)).is_none());
+        assert!(saved
+            .take(&key("XNAS", "USD", Timeframe::Hours(1)))
+            .is_none());
+        assert!(saved.take(&key("XNAS", "USD", c.tf)).is_some());
+        saved.remember(WorkspaceKey::File("one/bars.csv".into(), c.tf), &c);
+        assert!(saved
+            .take(&WorkspaceKey::File("two/bars.csv".into(), c.tf))
+            .is_none());
+        for i in 0..18 {
+            saved.remember(key(&i.to_string(), "USD", c.tf), &c);
+        }
+        assert_eq!(saved.0.len(), 16);
+        assert!(saved.take(&key("0", "USD", c.tf)).is_none());
+    }
+    #[test]
+    fn initial_bar_is_not_presented_as_a_period_change() {
+        let c = chart();
+        assert_eq!(c.prior_close_change(0), None);
+        assert_eq!(c.prior_close_change(c.series.candles.len()), None);
+        let p = c.series.candles[0].close.to_f64();
+        let expected = c.series.candles[1].close.to_f64() - p;
+        assert_eq!(
+            c.prior_close_change(1),
+            Some((expected, expected / p * 100.))
+        );
+    }
     #[test]
     fn edit_redo_and_branch_are_atomic() {
         let mut c = chart();
