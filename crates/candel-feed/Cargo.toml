@@ -6,7 +6,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Pure-Rust TLS exchange REST and WebSocket market data adapters (SEC, Twelve Data, Binance, Coinbase) for Candel."
+description = "Source-qualified stock and spot market data, official listings, and local OHLCV imports for Candel."
 
 [dependencies]
 candel-core = { path = "../candel-core" }
