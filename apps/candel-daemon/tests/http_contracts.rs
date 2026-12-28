@@ -656,7 +656,10 @@ async fn public_demo_aapl_history_and_offline_restart_are_the_same_provider_bars
     let n = Node::start(&dir.0, true).await;
     // Select the exchange segment reported by the provider's current catalog.
     // The operator MIC and the listing's segment MIC are not interchangeable.
-    let directory = ok(n.get("/api/v1/search?q=AAPL&limit=120")).await;
+    let directory = ok(n
+        .get("/api/v1/search?q=AAPL&limit=120")
+        .timeout(Duration::from_secs(90)))
+    .await;
     let selected = directory["matches"]
         .as_array()
         .unwrap()
