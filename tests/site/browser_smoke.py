@@ -57,7 +57,10 @@ def fixtures(route,tracked):
     elif u.path=='/products':return route.fulfill(headers=headers,content_type='application/json',body=json.dumps([{'id':'ETH-USD','base_currency':'ETH','quote_currency':'USD','display_name':'Ethereum / USD','status':'online','trading_disabled':False}]))
     elif u.path in ('/stocks','/etf'):
         hd='symbol;name;currency;exchange;mic_code;country;type\n'
-        csv_text=hd+'\n'.join(f'S{i};Fixture Co {i};USD;TEST;XEXA;Example;Common Stock' for i in range(125))
+        stock=u.path=='/stocks'
+        rows=([f'S{i};Fixture Co {i};USD;TEST;XEXA;Example;Common Stock' for i in range(125)] if stock
+              else [f'F{i};Index Fund {i};USD;TEST;XEXA;Example;ETF' for i in range(43)])
+        csv_text=hd+'\n'.join(rows)
         return route.fulfill(headers=headers,content_type='text/csv',body=csv_text)
     else:raise AssertionError('Unrecognized public route: '+u.path)
     return route.fulfill(headers=headers,content_type='application/json',body=json.dumps({'data':data}))
@@ -88,6 +91,18 @@ def fixture_flow(browser,base,width):
     page.locator('#mode-pairs').click();page.locator('#query').fill('ETH');page.locator('#query').press('Enter');wait_text(page,'#search-status','1 match');page.locator('#results .listing').click();wait_text(page,'#identity','Coinbase Exchange')
     page.locator('#mode-list').click();page.locator('summary',has_text='Full stock and ETF directory').click();page.locator('#load-dir').click()
     wait_text(page,'#dir-status','etf:');page.locator('#query').fill('Fixture Co');page.locator('#query').press('Enter');wait_text(page,'#search-status','125 matches');page.locator('#next-page').click();wait_text(page,'#page-count','Page 2')
+    page.locator('#query').fill('');page.locator('#query').press('Enter')
+    wait_text(page,'#search-status','168 matches')
+    assert page.locator('#results .listing').count()==30
+    page.locator('#dir-filter [data-kind="etfs"]').click();wait_text(page,'#search-status','43 matches')
+    assert 'Index Fund' in page.locator('#results').inner_text() and 'Fixture Co' not in page.locator('#results').inner_text()
+    page.locator('#next-page').click();wait_text(page,'#page-count','Page 2 of 2')
+    assert page.locator('#results .listing').count()==13
+    page.locator('#dir-filter [data-kind="stocks"]').click();wait_text(page,'#search-status','125 matches')
+    assert 'Fixture Co' in page.locator('#results').inner_text() and 'Index Fund' not in page.locator('#results').inner_text()
+    assert page.locator('#dir-filter [data-kind="stocks"]').get_attribute('aria-pressed')=='true'
+    page.locator('#next-page').click();wait_text(page,'#page-count','Page 2 of 5')
+    page.locator('#dir-filter [data-kind="all"]').click();wait_text(page,'#search-status','168 matches')
     if width<600:page.locator('#node summary').click();page.locator('#check-node').click();wait_text(page,'#node-state','No compatible')
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1');assert not errs,errs
     c.close();return len(req)
@@ -97,7 +112,11 @@ def public_flow(browser,base):
     p.locator('#query').fill('ASML');p.locator('#query').press('Enter');p.wait_for_function("!['Searching…','Waiting for your query…'].includes(document.querySelector('#search-status').textContent)",timeout=15000)
     print('Public search:',p.locator('#search-status').inner_text());print('First venues:',p.locator('#results .market').all_text_contents()[:10]);c.close()
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--public',action='store_true');ap.add_argument('--browser',default=os.getenv('CANDEL_CHROMIUM'));a=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument('--public',action='store_true');ap.add_argument('--browser',default=os.getenv('CANDEL_CHROMIUM'));ap.add_argument('--site-root',type=Path);a=ap.parse_args()
+    global SITE
+    if a.site_root:
+        SITE=a.site_root.resolve(strict=True)
+        if not (SITE/'app/index.html').is_file():ap.error('The supplied site root has no app/index.html')
     with serve() as base,sync_playwright() as pw:
         browser=pw.chromium.launch(headless=True,executable_path=a.browser or None)
         try:
