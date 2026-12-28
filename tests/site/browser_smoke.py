@@ -34,7 +34,7 @@ def fixtures(route,tracked):
         if not req.headers.get('authorization'):return route.fulfill(status=401,headers=headers,content_type='application/json',body='{}')
         mic=params['mic_code'][0];cur='EUR' if mic=='XAMS' else 'USD';x='Euronext' if mic=='XAMS' else 'NASDAQ';tf=params['interval'][0]
         intraday=tf not in ('1day','1week');rows=[{'datetime':'2026-03-16'+(' 09:00:00' if intraday else ''),'open':'25.9','high':'27','low':'25.5','close':'26.75','volume':None}]
-        return route.fulfill(headers=headers,content_type='application/json',body=json.dumps({'meta':{'symbol':'ASML','mic_code':mic,'currency':cur,'interval':tf,'exchange':x,'exchange_timezone':'Europe/Amsterdam'},'values':rows}))
+        return route.fulfill(headers=headers,content_type='application/json',body=json.dumps({'meta':{'symbol':'ASML','type':'Common Stock','mic_code':mic,'currency':cur,'interval':tf,'exchange':x,'exchange_timezone':'Europe/Amsterdam'},'values':rows}))
     elif u.path.endswith('/candles'):return route.fulfill(headers=headers,content_type='application/json',body=json.dumps([[1773392400,90,120,105,110.50,3],[1773396000,100,130,110,125.25,4]]))
     elif u.path=='/products':return route.fulfill(headers=headers,content_type='application/json',body=json.dumps([{'id':'ETH-USD','base_currency':'ETH','quote_currency':'USD','display_name':'Ethereum / USD','status':'online'}]))
     elif u.path in ('/stocks','/etf'):

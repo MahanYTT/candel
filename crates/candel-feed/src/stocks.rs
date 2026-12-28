@@ -272,6 +272,7 @@ fn auth_header(secret: &str) -> Result<HeaderValue, FeedError> {
     Ok(header)
 }
 
+#[cfg(test)]
 fn response(raw: &[u8]) -> Result<serde_json::Value, FeedError> {
     decode_payload(raw, false)
 }

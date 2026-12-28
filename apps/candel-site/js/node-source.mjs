@@ -1,17 +1,18 @@
 /* Candel – Copyright (C) 2026 MahanYTT. AGPL-3.0-or-later. */
-import {MarketError,validateBar,sortBars} from './market.mjs';
-const requestFrames={'1min':'1m','5min':'5m','15min':'15m','1h':'1h','4h':'4h','1day':'1D','1week':'1W'};
+import {MarketError,validateBar,sortBars,sameEquity,priceable,notFuture} from './market.mjs';
+const requestFrames={'1min':'1m','5min':'5m','15min':'15m','30min':'30m','45min':'45m','1h':'1h','2h':'2h','8h':'8h','4h':'4h','1day':'1D','1week':'1W','1month':'1M'};
 const eq=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.toUpperCase()===b.toUpperCase();
 export function parseNodeHistory(data,i,tf){
   const l=data?.listing;
-  if(data?.schema_version!==1 || data.provider!=='Twelve Data'||data.source!=='provider'||!l||!eq(l.symbol,i.symbol)||!eq(data.interval,tf)||(i.mic&&!eq(l.mic_code,i.mic))||(!i.mic&&!eq(l.exchange,i.exchange))||(i.currency&&l.currency!==i.currency)||typeof l.currency!=='string'||!l.currency||!Array.isArray(data.bars))throw new MarketError('identity','The node did not verify this listing, currency and interval. No data was shown.');
-  const dateOnly=tf==='1day'||tf==='1week';
+  if(data?.schema_version!==1 || data.provider!=='Twelve Data'||data.source!=='provider'||!l||!sameEquity({...l,type:l.instrument_type},i)||!eq(data.interval,tf)||!Array.isArray(data.bars))throw new MarketError('identity','The node did not verify this listing, currency and interval. No data was shown.');
+  const dateOnly=['1day','1week','1month'].includes(tf);
   if(data.timestamp_kind!==(dateOnly?'session_date':'bar_open'))throw new MarketError('format','Unknown timestamp convention from the node.');
-  const bars=sortBars(data.bars.map(b=>validateBar(b?.timestamp_ms,b?.open,b?.high,b?.low,b?.close,b?.volume)));
+  const bars=sortBars(data.bars.map(b=>validateBar(notFuture(b?.timestamp_ms,dateOnly),b?.open,b?.high,b?.low,b?.close,b?.volume)));
   if(data.as_of_ms!==bars.at(-1).t)throw new MarketError('format','The source time does not match the final bar.');
   return {bars,dateOnly,currency:l.currency,source:'Twelve Data via this Candel node',timezone:dateOnly?(data.exchange_timezone||'exchange calendar'):'UTC',fetchedAt:Date.now()};
 }
 export async function nodeHistory(i,tf,origin,signal,fetcher=globalThis.fetch){
+  if(!priceable(i))throw new MarketError('identity','Missing verified stock or ETF identity, MIC or currency.');
   if(!requestFrames[tf])throw new MarketError('interval','This interval is unavailable from the node.');
   const url=new URL('/api/v1/market/history',origin);
   url.search=new URLSearchParams({exchange:i.mic||i.exchange,ticker:i.symbol,tf:requestFrames[tf],limit:'240',...(i.currency?{currency:i.currency}:{})});

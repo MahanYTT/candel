@@ -2,6 +2,7 @@ mod account_api;
 mod market_api;
 mod mcp;
 mod persistence;
+mod site;
 
 // Candel (https://candel.app) — Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
@@ -238,6 +239,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let app = Router::new()
+        .merge(site::routes())
         .route("/health", get(health))
         .route("/api/v1/schema/commands", get(command_schema))
         .route("/api/v1/candles", get(get_candles))
@@ -1081,11 +1083,7 @@ async fn cors_layer(req: Request, next: Next) -> Response {
 }
 
 async fn serve_mobile_html() -> Response {
-    (
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        MOBILE_HTML,
-    )
-        .into_response()
+    site::document(MOBILE_HTML)
 }
 
 async fn serve_mobile_manifest() -> Response {
@@ -1356,6 +1354,6 @@ async fn daemon_stream_webgl2_pack(
     ))
 }
 
-async fn serve_docs_html() -> axum::response::Html<&'static str> {
-    axum::response::Html(DOCS_HTML)
+async fn serve_docs_html() -> Response {
+    site::document(DOCS_HTML)
 }

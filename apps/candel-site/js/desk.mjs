@@ -3,6 +3,7 @@
 import {defaultCrypto,MarketError,readInstrument,instrument,history,TF,canFrame,stamp,atPrice} from './market.mjs';
 import {suggestions,getPairs,filterPairs} from './catalog.mjs';
 import {CandleChart} from './chart.mjs';
+import {observed} from './decimal.mjs';
 import {nodeHistory} from './node-source.mjs';
 const hostedOnNode=document.documentElement.dataset.candelTarget==='node';
 import {parseLocal,saveCsv} from './import.mjs';
@@ -27,11 +28,11 @@ $('pin').addEventListener('click',()=>{if(!selected||selected.provider==='csv')r
 function frames(){const box=$('frames');box.replaceChildren();if(!selected||selected.provider==='csv'){box.textContent='File interval';return;}
   for(const [k,v] of Object.entries(TF)){if(!canFrame(selected,k))continue;const b=btn(v.label,()=>{if(frame!==k){frame=k;frames();load(false);}});b.dataset.interval=k;b.setAttribute('aria-pressed',String(frame===k));box.append(b);}
 }
-function ohlc(b){return b&&series?[stamp(series,b.t),'O '+atPrice(b.o),'H '+atPrice(b.h),'L '+atPrice(b.l),'C '+atPrice(b.c),'V '+atPrice(b.v)].join('  ·  '):'';}
+function ohlc(b){return b&&series?[stamp(series,b.t),'O '+observed(b,'o'),'H '+observed(b,'h'),'L '+observed(b,'l'),'C '+observed(b,'c'),'V '+(observed(b,'v')??'Not supplied')].join('  ·  '):'';}
 let chart;
 function report(bar,msg){say('readout',ohlc(bar||series?.bars.at(-1)));if(msg!=null){say('tools-message',msg);$('trend').setAttribute('aria-pressed',String(!!chart?.drawing));}}
 chart=new CandleChart($('chart'),report);
-function table(){const node=$('bar-table');node.replaceChildren();for(const b of (series?.bars||[]).slice(-30).reverse()){const row=el('tr');for(const v of [stamp(series,b.t),b.o,b.h,b.l,b.c,b.v])row.append(el('td',null,typeof v==='string'?v:atPrice(v)));node.append(row);}}
+function table(){const node=$('bar-table');node.replaceChildren();for(const b of (series?.bars||[]).slice(-30).reverse()){const row=el('tr');for(const v of [stamp(series,b.t),...['o','h','l','c','v'].map(k=>observed(b,k))])row.append(el('td',null,typeof v==='string'?v:atPrice(v)));node.append(row);}}
 const controlIds=['ema','volume','trend','clear-lines','zoom-in','zoom-out','fit','export'];
 function clearChart(message){
   series=null;seriesId='';chart.load(null);for(const id of controlIds)$(id).disabled=true;
@@ -41,9 +42,9 @@ function clearChart(message){
 function show(data,id){
   series=data;seriesId=id;chart.load(data);$('chart-notice').hidden=true;say('chart-notice','');for(const k of controlIds)$(k).disabled=false;
   const last=data.bars.at(-1),prev=data.bars.at(-2);
-  say('price',atPrice(last.c)+(data.currency?' '+data.currency:''));
+  say('price',observed(last,'c')+(data.currency?' '+data.currency:''));
   say('change',prev?new Intl.NumberFormat(undefined,{style:'percent',maximumFractionDigits:2,signDisplay:'exceptZero'}).format((last.c-prev.c)/prev.c)+' vs prior bar':'No prior bar for a comparison');
-  say('observation',(data.dateOnly?'Last bar date: ':'Last bar begins: ')+stamp(data,last.t)+' · '+(data.dateOnly?'Exchange trading date':'UTC'));
+  say('observation',(data.dateOnly?'Last bar date: ':'Last bar begins: ')+stamp(data,last.t)+(data.dateOnly?' · Exchange trading date':''));
   say('source-status',data.source+' · '+data.bars.length+' source bars · Loaded '+new Date(data.fetchedAt).toISOString().replace('T',' ').slice(0,19)+' UTC. Historical bars, not a streaming quote. The latest bar may be incomplete.');
   say('readout',ohlc(last));$('trend').setAttribute('aria-pressed','false');table();
 }
