@@ -102,7 +102,9 @@ struct Credential {
 #[derive(Debug)]
 struct PriceGate {
     credentials: std::sync::Mutex<Credential>,
-    cooldown: std::sync::Mutex<Option<(Instant, Duration)>>,
+    // [provider-wide quota, quote endpoint outage, time-series endpoint outage].
+    // Price credentials can change; active provider limits must not disappear.
+    cooldown: std::sync::Mutex<[Option<(Instant, Duration)>; 3]>,
     permits: tokio::sync::Semaphore,
 }
 impl Default for PriceGate {
@@ -143,32 +145,59 @@ impl PriceGate {
             Err(FeedError::CredentialsChanged)
         }
     }
-    fn state(&self) -> std::sync::MutexGuard<'_, Option<(Instant, Duration)>> {
+    fn until(&self) -> std::sync::MutexGuard<'_, [Option<(Instant, Duration)>; 3]> {
         self.cooldown
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-    fn check(&self) -> Result<(), FeedError> {
-        let mut current = self.state();
-        if let Some((start, delay)) = *current {
-            let left = delay.saturating_sub(start.elapsed());
-            if !left.is_zero() {
-                let seconds = left
-                    .as_secs()
-                    .saturating_add(u64::from(left.subsec_nanos() != 0));
-                return Err(FeedError::Cooldown {
-                    provider: TD,
-                    seconds,
-                });
+    fn check(&self, quote: bool) -> Result<(), FeedError> {
+        let mut holds = self.until();
+        let mut longest = Duration::ZERO;
+        for i in [0, if quote { 1 } else { 2 }] {
+            if let Some((start, delay)) = holds[i] {
+                let left = delay.saturating_sub(start.elapsed());
+                if left.is_zero() {
+                    holds[i] = None;
+                } else {
+                    longest = longest.max(left);
+                }
             }
-            *current = None;
         }
-        Ok(())
+        if longest.is_zero() {
+            Ok(())
+        } else {
+            Err(FeedError::Cooldown {
+                provider: TD,
+                seconds: longest
+                    .as_secs()
+                    .saturating_add(u64::from(longest.subsec_nanos() != 0)),
+            })
+        }
     }
-    fn pause(&self, delay: Duration) {
-        let mut current = self.state();
-        if current.is_none_or(|(start, old)| old.saturating_sub(start.elapsed()) < delay) {
-            *current = Some((Instant::now(), delay));
+    fn pause(&self, scope: Option<bool>, delay: Duration) {
+        let mut current = self.until();
+        let index = match scope {
+            None => 0,
+            Some(true) => 1,
+            Some(false) => 2,
+        };
+        if current[index].is_none_or(|(start, old)| old.saturating_sub(start.elapsed()) < delay) {
+            current[index] = Some((Instant::now(), delay));
+        }
+    }
+    fn record_failure(&self, quote: bool, failure: &HttpFailure) {
+        if matches!(failure.kind, FeedError::RateLimited(_)) {
+            self.pause(
+                None,
+                failure
+                    .retry_after
+                    .unwrap_or(Duration::from_secs(60))
+                    .max(Duration::from_secs(1)),
+            );
+        } else if let Some(wait) = failure.retry_after {
+            // HTTP/JSON 503 is the only non-quota error permitted to carry
+            // this hint. Keep unrelated user-requested endpoints usable.
+            self.pause(Some(quote), wait.max(Duration::from_secs(1)));
         }
     }
 }
@@ -276,10 +305,14 @@ fn auth_header(secret: &str) -> Result<HeaderValue, FeedError> {
 
 #[cfg(test)]
 fn response(raw: &[u8]) -> Result<serde_json::Value, FeedError> {
-    decode_payload(raw, false)
+    decode_payload(raw, false, None).map_err(|error| error.kind)
 }
 
-fn decode_payload(raw: &[u8], quote: bool) -> Result<serde_json::Value, FeedError> {
+fn decode_payload(
+    raw: &[u8],
+    quote: bool,
+    hint: Option<Duration>,
+) -> Result<serde_json::Value, HttpFailure> {
     let body: serde_json::Value =
         serde_json::from_slice(raw).map_err(|_| malformed("invalid Twelve Data JSON"))?;
     match body["status"].as_str() {
@@ -294,14 +327,21 @@ fn decode_payload(raw: &[u8], quote: bool) -> Result<serde_json::Value, FeedErro
             Ok(body)
         }
         Some("ok") if body.get("code").is_none() && body.get("error").is_none() => Ok(body),
-        Some("error") => Err(provider_error(
-            TD,
-            body["code"]
+        Some("error") => {
+            let code = body["code"]
                 .as_u64()
                 .and_then(|n| u16::try_from(n).ok())
-                .unwrap_or(0),
-        )),
-        _ => Err(malformed("missing or inconsistent provider status")),
+                .unwrap_or(0);
+            Err(HttpFailure {
+                kind: provider_error(TD, code),
+                retry_after: if matches!(code, 418 | 429 | 503) {
+                    hint
+                } else {
+                    None
+                },
+            })
+        }
+        _ => Err(malformed("missing or inconsistent provider status").into()),
     }
 }
 
@@ -490,29 +530,21 @@ impl StocksFeed {
         revision: u64,
     ) -> Result<serde_json::Value, FeedError> {
         self.prices.current(revision)?;
-        self.prices.check()?;
+        self.prices.check(quote)?;
         let _permit = self
             .prices
             .permits
             .try_acquire()
             .map_err(|_| FeedError::Busy(TD))?;
-        let result = match request_checked(req, TD, max).await {
-            Ok(raw) => decode_payload(&raw, quote),
-            Err(failure) => {
-                if let Some(delay) = failure.retry_after {
-                    self.prices.pause(delay.max(Duration::from_secs(1)));
-                } else if matches!(failure.kind, FeedError::RateLimited(_)) {
-                    self.prices.pause(Duration::from_secs(60));
-                }
-                self.prices.current(revision)?;
-                return Err(failure.kind);
-            }
+        let result = match request_with_hint(req, TD, max).await {
+            Ok((raw, hint)) => decode_payload(&raw, quote, hint),
+            Err(failure) => Err(failure),
         };
-        if matches!(result, Err(FeedError::RateLimited(_))) {
-            self.prices.pause(Duration::from_secs(60));
+        if let Err(failure) = &result {
+            self.prices.record_failure(quote, failure);
         }
         self.prices.current(revision)?;
-        result
+        result.map_err(|error| error.kind)
     }
 
     /// Fetch only when the user explicitly requests a quote. Do not incur an
@@ -970,7 +1002,8 @@ mod tests {
         ));
     }
 
-    async fn local_response(message: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+    async fn local_response(message: impl Into<String>) -> (String, tokio::task::JoinHandle<()>) {
+        let message = message.into();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/quote", listener.local_addr().unwrap());
@@ -1012,6 +1045,79 @@ mod tests {
             Err(FeedError::Cooldown { .. })
         ));
     }
+    #[tokio::test]
+    async fn successful_http_error_envelopes_honor_retry_after_on_the_correct_paid_operations() {
+        let client = Client::builder().no_proxy().build().unwrap();
+        for code in [418, 429, 503, 500, 403] {
+            let body =
+                format!(r#"{{"status":"error","code":{code},"message":"provider-side fixture"}}"#);
+            let http=format!("HTTP/1.1 200 OK\r\nRetry-After: 86400\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+            let (url, job) = local_response(http).await;
+            let feed = StocksFeed::new();
+            feed.set_session_key(Some("fixture")).unwrap();
+            let (_, rev) = feed.prices.header().unwrap();
+            let r = feed.price_payload(client.get(url), 512, true, rev).await;
+            job.await.unwrap();
+            assert!(r.is_err());
+            match code {
+                418 | 429 => {
+                    assert!(matches!(r, Err(FeedError::RateLimited(_))));
+                    assert!(matches!(
+                        feed.prices.check(true),
+                        Err(FeedError::Cooldown {
+                            seconds: 86399..=86400,
+                            ..
+                        })
+                    ));
+                    assert!(matches!(
+                        feed.clone().prices.check(false),
+                        Err(FeedError::Cooldown {
+                            seconds: 86399..=86400,
+                            ..
+                        })
+                    ));
+                }
+                503 => {
+                    assert!(matches!(
+                        feed.prices.check(true),
+                        Err(FeedError::Cooldown {
+                            seconds: 86399..=86400,
+                            ..
+                        })
+                    ));
+                    assert!(feed.prices.check(false).is_ok());
+                    // Prove the unblocked route really issues an HTTP request.
+                    let (other,ok)=local_response("HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"status\":\"ok\"}").await;
+                    assert!(feed
+                        .price_payload(client.get(other), 512, false, rev)
+                        .await
+                        .is_ok());
+                    ok.await.unwrap();
+                }
+                _ => {
+                    assert!(feed.prices.check(true).is_ok());
+                    assert!(feed.prices.check(false).is_ok());
+                }
+            }
+        }
+        let (url, job)=local_response("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 172800\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        let feed = StocksFeed::new();
+        feed.set_session_key(Some("fixture")).unwrap();
+        let (_, v) = feed.prices.header().unwrap();
+        assert!(matches!(
+            feed.price_payload(client.get(url), 512, false, v).await,
+            Err(FeedError::Unavailable(_))
+        ));
+        job.await.unwrap();
+        assert!(matches!(
+            feed.prices.check(false),
+            Err(FeedError::Cooldown {
+                seconds: 172799..=172800,
+                ..
+            })
+        ));
+        assert!(feed.prices.check(true).is_ok());
+    }
     #[test]
     fn retry_after_handles_http_dates_and_never_shortens_an_existing_wait() {
         let epoch = std::time::UNIX_EPOCH;
@@ -1028,20 +1134,20 @@ mod tests {
         );
         assert_eq!(retry_after(&HeaderValue::from_static("nope"), epoch), None);
         let gate = PriceGate::default();
-        gate.pause(Duration::from_secs(60));
-        gate.pause(Duration::from_secs(1));
+        gate.pause(None, Duration::from_secs(60));
+        gate.pause(None, Duration::from_secs(1));
         assert!(matches!(
-            gate.check(),
+            gate.check(true),
             Err(FeedError::Cooldown {
                 seconds: 59..=60,
                 ..
             })
         ));
-        *gate.state() = Some((
+        gate.until()[0] = Some((
             Instant::now() - Duration::from_secs(10),
             Duration::from_secs(5),
         ));
-        assert!(gate.check().is_ok());
+        assert!(gate.check(true).is_ok());
     }
     #[tokio::test]
     async fn overload_and_provider_error_envelopes_do_not_send_or_expose_fake_quotes() {
@@ -1060,11 +1166,11 @@ mod tests {
             br#"{"error":"unavailable"}"#,
             br#"{"message":"private reason"}"#,
         ] {
-            assert!(decode_payload(body, true).is_err());
+            assert!(decode_payload(body, true, None).is_err());
         }
         let blob = br#"{"symbol":"EXM","exchange":"NASDAQ","currency":"USD"}"#;
-        assert!(decode_payload(blob, true).is_ok());
-        assert!(decode_payload(blob, false).is_err());
+        assert!(decode_payload(blob, true, None).is_ok());
+        assert!(decode_payload(blob, false, None).is_err());
     }
     #[test]
     fn no_credentials_leak_and_errors_are_distinct() {
