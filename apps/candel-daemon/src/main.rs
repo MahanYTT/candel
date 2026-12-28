@@ -225,7 +225,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         feed_tx,
         command_schema: Arc::new(CommandBus::export_ai_tool_schema()),
         store,
-        router: MarketRouter::new(),
+        router: MarketRouter {
+            // A self-hosted node owns its own reference cache. Independent nodes
+            // and disposable integration tests never share a desktop user's cache.
+            binance: Default::default(),
+            coinbase: Default::default(),
+            stocks: candel_feed::StocksFeed::with_reference_cache(Some(
+                data_dir.join("market-directory-v1"),
+            )),
+        },
         copilot: ChartCopilot::new(),
         council: MarketCouncil::new(),
         accounts,

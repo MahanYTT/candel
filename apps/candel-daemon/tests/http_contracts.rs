@@ -478,6 +478,21 @@ async fn self_hosted_pages_and_every_browser_module_are_served_with_their_actual
         .is_some());
 }
 
+// Only use for the public-price route whose error text is sanitized, not
+// for account/token endpoints. This distinguishes entitlement and cache failures.
+async fn public_history(req: reqwest::RequestBuilder, stage: &str) -> Value {
+    let resp = req.send().await.expect("public stock smoke transport");
+    let status = resp.status();
+    if status != StatusCode::OK {
+        let diagnostic = resp.text().await.unwrap_or_default();
+        panic!(
+            "public stock {stage}: {status}: {}",
+            diagnostic.chars().take(240).collect::<String>()
+        );
+    }
+    resp.json().await.expect("valid public price history")
+}
+
 #[tokio::test]
 #[ignore = "uses the official Twelve Data public demo, explicitly opt in"]
 async fn public_demo_aapl_history_and_offline_restart_are_the_same_provider_bars() {
@@ -501,7 +516,7 @@ async fn public_demo_aapl_history_and_offline_restart_are_the_same_provider_bars
     assert!(mic.len() == 4 && mic.bytes().all(|b| b.is_ascii_alphanumeric()));
     let history =
         format!("/api/v1/market/history?exchange={mic}&ticker=AAPL&tf=1D&limit=5&currency=USD");
-    let provider = ok(n.get(&history)).await;
+    let provider = public_history(n.get(&history), "provider").await;
     assert_eq!(provider["schema_version"], 1);
     assert_eq!(provider["source"], "provider");
     assert_eq!(provider["provider"], "Twelve Data");
@@ -529,7 +544,7 @@ async fn public_demo_aapl_history_and_offline_restart_are_the_same_provider_bars
     drop(n);
     let n = Node::start(&dir.0, false).await;
     expect(n.get(&history), StatusCode::SERVICE_UNAVAILABLE).await;
-    let cached = ok(n.get(&format!("{history}&source=cache"))).await;
+    let cached = public_history(n.get(&format!("{history}&source=cache")), "offline cache").await;
     assert_eq!(cached["source"], "local_cache");
     for key in [
         "schema_version",
