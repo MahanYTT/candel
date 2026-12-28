@@ -1031,7 +1031,97 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
         "same file reload replaces only observed data",
     )
     .await;
+    verify_us_pair(handle, cx, &dir).await;
     std::fs::write(dir.join(if std::env::args_os().any(|a|a=="--compact"){"flow-compact-pass.txt"}else{"flow-regular-pass.txt"}),"first-start, CSV, keys, drawing/cancel, pan/zoom, overlay, offline directory, no-data recovery, compact, typeahead, stale rows, paging, session credential mask").unwrap();
+}
+
+// The file chooser is the only substituted OS interaction; all import, paging, keyboard
+// selection, source gating and recovery go through the public-facing native controls.
+async fn verify_us_pair(handle: WindowHandle<Terminal>, cx: &mut AsyncApp, dir: &std::path::Path) {
+    let nas = dir.join("qa-nasdaqlisted.txt");
+    let other = dir.join("qa-otherlisted.txt");
+    std::fs::write(&nas,"Symbol|Security Name|Market Category|Test Issue|Financial Status|Round Lot Size|ETF|NextShares\nQAA|QA Common Stock|Q|N|N|100|N|N\nQAF|QA Index Trust|S|N|N|100|Y|N\nFile Creation Time: 1202202614:30|||||||\n").unwrap();
+    std::fs::write(&other,"ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol\nQA$B|QA Holdings Preferred Stock|F|QApB|N|100|N|QA-B\nQQ|QA Ordinary Shares|N|QQ|N|100|N|QQ\nFiledTest|QA Test Issue|N|QQ|N|100|Y|QQ\nFile Creation Time: 1201202610:00||||||\n").unwrap();
+    handle
+        .update(cx, |a, _, cx| {
+            a.import_listing_paths(vec![other.clone(), nas.clone()], cx)
+        })
+        .unwrap();
+    until(
+        handle,
+        cx,
+        |a, _, _| {
+            a.search_note
+                .contains("Imported 4 listing records from 2 files")
+        },
+        "two-file native picker callback",
+    )
+    .await;
+    handle
+        .update(cx, |a, _, cx| a.set_market_filter(0, cx))
+        .unwrap();
+    until(
+        handle,
+        cx,
+        |a, _, _| {
+            a.browse
+                .qa_page()
+                .is_some_and(|p| p.total == 4 && p.sources.len() == 2)
+        },
+        "actual four-row combined source drawer",
+    )
+    .await;
+    handle
+        .update(cx, |a, _, _| {
+            let p = a.browse.qa_page().unwrap();
+            assert!(p
+                .sources
+                .iter()
+                .all(|s| s.retrieved_unix_ms.is_none() && s.as_of_date.is_some()));
+            assert!(p
+                .hits
+                .iter()
+                .all(|h| h.currency.is_none() && h.market_provider_id() == Some("reference")));
+        })
+        .unwrap();
+    capture(handle, cx, "flow-16-us-paired-directory");
+    handle
+        .update(cx, |a, _, cx| {
+            a.import_listing_paths(vec![nas.clone(), nas.clone()], cx)
+        })
+        .unwrap();
+    until(
+        handle,
+        cx,
+        |a, _, _| a.search_note.contains("previous directory is unchanged"),
+        "failed conflicting native pair preserves prior index",
+    )
+    .await;
+    // Search by the displayed canonical ACT symbol, not just its vendor-safe alias.
+    key(handle, cx, "ctrl-k");
+    fill(handle, cx, false, "TXSE:QA$B");
+    key(handle, cx, "enter");
+    until(
+        handle,
+        cx,
+        |a, _, _| a.matches.len() == 1 && a.matches[0].symbol.ticker == "QA$B",
+        "actual qualified US official ticker with dollar",
+    )
+    .await;
+    key(handle, cx, "down");
+    key(handle, cx, "enter");
+    until(
+        handle,
+        cx,
+        |a, _, _| a.data_error.contains("directory record"),
+        "reference-only US record never requests a substituted price",
+    )
+    .await;
+    handle
+        .update(cx, |a, _, _| {
+            assert!(a.fetch.task.is_none() && a.chart.is_none());
+        })
+        .unwrap();
 }
 
 // This QA-only driver keeps the same isolated data directory across four *different native

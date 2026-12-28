@@ -45,10 +45,25 @@ foreach ($mode in $modes) {
     try {
         $stderr = $proc.StandardError.ReadToEndAsync()
         $stdout = $proc.StandardOutput.ReadToEndAsync()
-        if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
-            $proc.Kill()
-            throw "Hidden native $mode verification timed out."
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        [int64]$sampledWorking=0; [int64]$reportedPeakWorking=0; [int64]$sampledPrivate=0; $samples=0
+        while (-not $proc.WaitForExit(75)) {
+            if ($clock.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                try { $proc.Kill() } catch [System.InvalidOperationException] {}
+                throw "Hidden native $mode verification timed out."
+            }
+            try {
+                $proc.Refresh(); $sampledWorking=[Math]::Max($sampledWorking,[int64]$proc.WorkingSet64)
+                $reportedPeakWorking=[Math]::Max($reportedPeakWorking,[int64]$proc.PeakWorkingSet64)
+                $sampledPrivate=[Math]::Max($sampledPrivate,[int64]$proc.PrivateMemorySize64); $samples++
+            } catch [System.InvalidOperationException] { # Process may have exited between samples.
+            }
         }
+        $clock.Stop()
+        [ordered]@{mode=$mode; executable_sha256=$hash; elapsed_ms=$clock.ElapsedMilliseconds; interval_ms=75
+          samples=$samples; max_sampled_working_set_bytes=$sampledWorking; os_reported_peak_working_set_bytes=$reportedPeakWorking
+          max_sampled_private_bytes=$sampledPrivate; note='This isolated process and scenario only; includes framework overhead, not system/GPU usage or a memory guarantee.'
+        } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'process-measurements.json') -Encoding utf8
         [IO.File]::WriteAllText((Join-Path $out 'stderr.txt'), $stderr.GetAwaiter().GetResult())
         [IO.File]::WriteAllText((Join-Path $out 'stdout.txt'), $stdout.GetAwaiter().GetResult())
         if ($proc.ExitCode -ne 0) { throw "Hidden native $mode verification exited $($proc.ExitCode). See $out." }
@@ -61,7 +76,7 @@ foreach ($mode in $modes) {
         $marker = Join-Path $out "target/native-v3-qa/inputs/flow-$mode-pass.txt"
         if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "Flow assertions did not complete for $mode." }
         $frames = @(Get-ChildItem -LiteralPath (Join-Path $out "target/native-v3-qa/$mode") -Filter 'flow-*.png' -File)
-        if ($frames.Count -lt 14) { throw "Missing offscreen frames for $mode." }
+        if ($frames.Count -lt 16) { throw "Missing offscreen frames for $mode." }
         foreach ($frame in $frames) {
             $stream = [IO.File]::OpenRead($frame.FullName)
             try {

@@ -33,7 +33,21 @@ jobs:
             clang cmake ninja-build pkg-config libfontconfig1-dev libfreetype6-dev \
             libx11-xcb-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev \
-            libxcb-xkb-dev libwayland-dev libvulkan-dev libssl-dev libzstd-dev
+            libxcb-xkb-dev libwayland-dev libvulkan-dev libssl-dev libzstd-dev \
+            xvfb xauth x11-xkb-utils mesa-vulkan-drivers dbus-x11
+      - name: First-paint the real native Linux app (debug assertions, no login / no broker)
+        run: |
+          set -euo pipefail
+          cargo build --locked -p candel-desktop
+          run="$(mktemp -d)"
+          mkdir -m700 "$run/runtime" "$run/data"
+          unset WAYLAND_DISPLAY TWELVE_DATA_API_KEY CANDEL_UPSTREAM_SYMBOL
+          export XDG_RUNTIME_DIR="$run/runtime" CANDEL_DATA_DIR="$run/data" XDG_SESSION_TYPE=x11
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export NO_PROXY=127.0.0.1,localhost HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1
+          # Runner-provisioned Xvfb has an ephemeral authorization cookie and no outside listener.
+          timeout 75s xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' \
+            dbus-run-session -- target/debug/candel-desktop --verify-native
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
