@@ -250,16 +250,6 @@ pub(crate) async fn request_with_hint(
     }
     Ok((raw, hint))
 }
-pub(crate) async fn request(
-    builder: RequestBuilder,
-    provider: &'static str,
-    max: usize,
-) -> Result<Vec<u8>, FeedError> {
-    request_checked(builder, provider, max)
-        .await
-        .map_err(|f| f.kind)
-}
-
 fn key() -> Result<Option<HeaderValue>, FeedError> {
     match std::env::var(KEY) {
         Ok(value) if !value.trim().is_empty() => Ok(Some(auth_header(&value)?)),

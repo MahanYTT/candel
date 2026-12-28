@@ -233,9 +233,9 @@ impl MarketRouter {
                     && q.text.len() <= 6
                     && q.text.bytes().all(|c| c.is_ascii_digit()))
                     || q.text.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}'))
-                    || (q.text.chars().count() >= 2 && self.twse_issuers.is_loaded())
+                    || (q.text.chars().count() >= 2 && self.twse_issuers.participated())
             }
-            None => self.twse_issuers.is_loaded(),
+            None => self.twse_issuers.participated(),
         }
     }
 
@@ -314,15 +314,12 @@ impl MarketRouter {
                     .await
             }
             (Ok(mut p), Err(err)) => {
-                let message =
-                    format!("The supplemental Taiwan issuer registry was unavailable: {err}");
-                p.sources.push(unavailable(
-                    "twse",
-                    "Taiwan Stock Exchange listed-company registry",
-                    message.clone(),
-                ));
+                let source = self.twse_issuers.unavailable_source(&err);
+                if let Some(message) = &source.warning {
+                    p.warning = note(p.warning, message);
+                }
+                p.sources.push(source);
                 p.partial = true;
-                p.warning = note(p.warning, &message);
                 Ok(p)
             }
             (Err(err), Ok(_)) => {

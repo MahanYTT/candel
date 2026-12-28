@@ -406,15 +406,6 @@ impl Default for TwseIssuerFeed {
     }
 }
 impl TwseIssuerFeed {
-    fn cached(&self, now: i64) -> Option<Arc<Registry>> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .last
-            .as_ref()
-            .filter(|v| v.usable(now))
-            .cloned()
-    }
     async fn get(&self, now: i64) -> Result<(Arc<Registry>, Option<Failure>), FeedError> {
         let mut rx = {
             let mut slot = self
@@ -495,11 +486,43 @@ impl TwseIssuerFeed {
         }
     }
 
-    pub(crate) fn is_loaded(&self) -> bool {
-        crate::quote::unix_now()
-            .ok()
-            .and_then(|at| self.cached(at))
+    /// Remember a previously selected/loaded registry even when it expires.
+    /// Forgetting participation at expiry would silently shrink All/search
+    /// into a seemingly complete commercial-only result during an outage.
+    pub(crate) fn participated(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last
             .is_some()
+    }
+    pub(crate) fn unavailable_source(&self, err: &FeedError) -> DirectorySource {
+        let slot = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = crate::quote::unix_now().ok();
+        let past = slot.last.as_ref().filter(|r| {
+            now.is_some_and(|n| {
+                r.received <= n && taipei_today(n).is_some_and(|day| r.latest <= day)
+            })
+        });
+        let warning = if let Some(r) = past {
+            format!("The Taiwan issuer registry is unavailable: {err} Its prior snapshot, retrieved {}, was not used; no previously reported issuer is claimed current.",r.received_label())
+        } else {
+            format!("The Taiwan issuer registry is unavailable: {err} No issuer records from it were used.")
+        };
+        DirectorySource {
+            id: "twse",
+            label: SOURCE,
+            state: DirectorySourceState::Unavailable,
+            retrieved_unix_ms: past.and_then(|r| u64::try_from(r.received).ok()?.checked_mul(1000)),
+            as_of_date: past.and_then(|r| (r.earliest == r.latest).then(|| r.latest.to_string())),
+            retry_at_unix_ms: None,
+            raw_rows: None,
+            identifiable_rows: None,
+            warning: Some(warning),
+        }
     }
     pub(crate) async fn page(
         &self,
@@ -672,6 +695,62 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(alternate.total, 0);
+    }
+    #[tokio::test]
+    async fn expired_previously_loaded_source_remains_visible_but_never_selectable() {
+        let dir = tempfile::tempdir().unwrap();
+        cached(dir.path(),"stocks-v1.cache","symbol;name;currency;exchange;mic_code;country;type\nPRIMARY;Primary fixture;USD;NYSE;XNYS;US;Common Stock\n");
+        cached(dir.path(),"etfs-v1.cache","symbol;name;currency;exchange;mic_code;country\nF;Test fund;EUR;Euronext;XAMS;Netherlands\n");
+        let router = MarketRouter {
+            stocks: StocksFeed::with_reference_cache(Some(dir.path().into())),
+            ..Default::default()
+        };
+        let baseline = router
+            .browse_directory(BrowseKind::All, 0, 20)
+            .await
+            .unwrap();
+        assert_eq!(baseline.sources.len(), 2);
+        let now = crate::quote::unix_now().unwrap();
+        let mut registry = Registry::parse(
+            &serde_json::to_vec(&[rec("1623", "An issuer fixture", "AbsentCompany")]).unwrap(),
+            now,
+        )
+        .unwrap();
+        let previous = now - MAX_FETCH_AGE - 60;
+        registry.received = previous;
+        {
+            let mut slot = router.twse_issuers.state.lock().unwrap();
+            slot.last = Some(Arc::new(registry));
+            slot.failed = Some((Instant::now(), Failure::Network));
+        }
+        let all = router
+            .browse_directory(BrowseKind::All, 0, 20)
+            .await
+            .unwrap();
+        assert_eq!(all.total, 2);
+        assert!(all.partial);
+        let official = all.sources.iter().find(|s| s.id == "twse").unwrap();
+        assert_eq!(official.state, DirectorySourceState::Unavailable);
+        assert_eq!(official.retrieved_unix_ms, Some(previous as u64 * 1000));
+        assert!(official.as_of_date.is_some());
+        assert!(official.identifiable_rows.is_none());
+        assert!(all.warning.as_deref().unwrap().contains("was not used"));
+        let english = router.discover("AbsentCompany").await.unwrap();
+        assert!(english.hits.is_empty() && english.warning.unwrap().contains("unavailable"));
+        let exact = router
+            .query_directory("XTAI:1623", BrowseKind::All, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(exact.total, 0);
+        assert!(exact.partial);
+        assert!(router
+            .twse_issuer_directory("", BrowseKind::All, 0, 10)
+            .await
+            .is_err());
+        assert!(!all
+            .hits
+            .iter()
+            .any(|h| h.reference_provider == Some(ReferenceProvider::Twse)));
     }
     #[test]
     fn published_csv_schema_accepts_bom_quoted_fields_and_dates_without_importing_unneeded_columns()
