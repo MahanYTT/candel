@@ -70,10 +70,10 @@ def free_port():
 @contextlib.contextmanager
 def serve(daemon, state, port, smtp):
     env = {k: os.environ[k] for k in ("PATH","SystemRoot","WINDIR","TEMP","TMP","TMPDIR") if k in os.environ}
-    env.update(CANDEL_DATA_DIR=str(state), CANDEL_BIND=f"127.0.0.1:{port}",
-               CANDEL_MAILCOW_HOST="127.0.0.1", CANDEL_MAILCOW_PORT=str(smtp),
-               CANDEL_MAILCOW_TLS_MODE="plain", CANDEL_MAILCOW_FROM="test-sender@example.test",
-               TOKIO_WORKER_THREADS="2")
+    env.update(CANDEL_DATA_DIR=str(state), CANDEL_BIND=f"127.0.0.1:{port}", TOKIO_WORKER_THREADS="2")
+    if smtp is not None:
+        env.update(CANDEL_MAILCOW_HOST="127.0.0.1", CANDEL_MAILCOW_PORT=str(smtp),
+                   CANDEL_MAILCOW_TLS_MODE="plain", CANDEL_MAILCOW_FROM="test-sender@example.test")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with subprocess.Popen([str(daemon)], cwd=state, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags) as child:
