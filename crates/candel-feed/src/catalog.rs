@@ -15,7 +15,11 @@ use crate::{
     FeedError,
 };
 use candel_core::Symbol;
-use std::{cmp::Ordering, collections::HashMap, time::SystemTime};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+    time::SystemTime,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Book {
@@ -302,10 +306,15 @@ struct Match<'a> {
     catalog: &'a Catalog,
 }
 
-pub(crate) fn search_catalogs(
+// Indexed before any search so matching only one of two conflicting issuer
+// names cannot silently restore a quarantined instrument.
+type Conflicts = HashMap<String, HashSet<String>>;
+
+fn search_catalogs(
     books: &[&Catalog],
     query: &Query,
     notices: Vec<String>,
+    conflicts: &Conflicts,
 ) -> SearchResults {
     let scope = if books.len() == 2 {
         "Twelve Data stock and ETF directories"
@@ -315,13 +324,39 @@ pub(crate) fn search_catalogs(
     let mut warnings = notices;
     let collect = |q: &Query| {
         let mut found = Vec::new();
-        let hidden = books
+        let mut hidden = books
             .iter()
             .map(|b| b.add_matches(q, &mut found))
             .sum::<usize>();
+        // An explicitly requested literal always wins over a punctuation
+        // alias, even when that literal itself is unsafe to select.
+        if q.exchange.is_some() && found.iter().any(|m| m.rank == 0) {
+            found.retain(|m| m.rank == 0);
+        }
+        if !conflicts.is_empty() {
+            let before = found.len();
+            found.retain(|m| {
+                !conflicts
+                    .get(&m.market.mic)
+                    .is_some_and(|s| s.contains(m.ticker))
+            });
+            hidden += before - found.len();
+        }
         (found, hidden)
     };
     let (mut hits, mut unknown) = collect(query);
+    if query.exchange.is_some() && !hits.is_empty() && hits.iter().all(|m| m.rank == 1) {
+        let spelling = hits[0].ticker;
+        if unknown != 0 || hits.iter().any(|m| m.ticker != spelling) {
+            hits.clear();
+            warnings.push("The requested ticker punctuation is ambiguous. Search the exact spelling from the source.".into());
+        } else {
+            warnings.push(format!(
+                "The source writes {} as {spelling}. The listing keeps its source spelling.",
+                query.text
+            ));
+        }
+    }
     if hits.is_empty() && unknown == 0 {
         let mut groups = Vec::new();
         let mut unresolved = 0;
@@ -436,6 +471,7 @@ pub(crate) struct BrowseIndex {
     etfs: Vec<RowId>,
     incomplete_stock: usize,
     incomplete_etf: usize,
+    conflicts: Conflicts,
 }
 fn ci_cmp(a: &str, b: &str) -> Ordering {
     if a == b {
@@ -484,6 +520,7 @@ impl BrowseIndex {
         let mut all = Vec::with_capacity(order.len());
         let mut stocks = Vec::new();
         let mut etfs = Vec::new();
+        let mut conflicts = Conflicts::new();
         for group in order.chunk_by(|a, b| cmp(*a, *b) == Ordering::Equal) {
             let first = entry(&books, group[0]);
             let is_etf = first.market.kind == "ETF";
@@ -491,17 +528,17 @@ impl BrowseIndex {
                 let v = entry(&books, *id);
                 v.name != first.name || v.market != first.market || v.ticker != first.ticker
             }) {
-                if group
-                    .iter()
-                    .any(|id| entry(&books, *id).market.kind == "ETF")
-                {
-                    incomplete_etf += 1;
-                }
-                if group
-                    .iter()
-                    .any(|id| entry(&books, *id).market.kind != "ETF")
-                {
-                    incomplete_stock += 1;
+                for id in group {
+                    let row = entry(&books, *id);
+                    conflicts
+                        .entry(row.market.mic.clone())
+                        .or_default()
+                        .insert(row.ticker.to_owned());
+                    if row.market.kind == "ETF" {
+                        incomplete_etf += 1;
+                    } else {
+                        incomplete_stock += 1;
+                    }
                 }
                 continue;
             }
@@ -519,7 +556,18 @@ impl BrowseIndex {
             etfs,
             incomplete_stock,
             incomplete_etf,
+            conflicts,
         }
+    }
+    pub fn search(&self, query: &Query, notices: Vec<String>) -> SearchResults {
+        let books = self
+            .books
+            .iter()
+            .map(std::sync::Arc::as_ref)
+            .collect::<Vec<_>>();
+        let mut results = search_catalogs(&books, query, notices, &self.conflicts);
+        results.indexed = self.all.len();
+        results
     }
     pub fn page(
         &self,
@@ -602,7 +650,7 @@ mod tests {
         .unwrap()
     }
     fn find(c: &[&Catalog], q: &str) -> SearchResults {
-        search_catalogs(c, &Query::parse(q).unwrap(), Vec::new())
+        search_catalogs(c, &Query::parse(q).unwrap(), Vec::new(), &Conflicts::new())
     }
     #[test]
     fn exact_cross_listings_preserve_venue_share_class_currency_and_input_aliases() {
@@ -621,7 +669,11 @@ mod tests {
             assert_eq!(r.hits[0].symbol, Symbol::new(mic, ticker));
             assert_eq!(r.hits[0].currency.as_deref(), Some(currency));
             assert!(r.hits[0].source.contains("retrieved"));
-            assert!(r.warning.is_none());
+            if q == "NYSE:BRK-B" {
+                assert!(r.warning.unwrap().contains("as BRK.B"));
+            } else {
+                assert!(r.warning.is_none());
+            }
         }
     }
 

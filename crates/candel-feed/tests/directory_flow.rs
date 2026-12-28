@@ -114,3 +114,29 @@ async fn choosing_and_leaving_an_import_affects_all_cloned_views_without_inventi
         Some("GBp")
     );
 }
+
+#[tokio::test]
+async fn name_queries_cannot_reinstate_a_quarantined_security_and_literal_beats_punctuation() {
+    let (dir, router) = router();
+    cached(dir.path(),"stocks-v1.cache","symbol;name;currency;exchange;mic_code;country;type\nCL.A;Dot ticker;USD;NYSE;XNYS;US;Common Stock\nCL-A;Hyphen ticker;USD;NYSE;XNYS;US;Common Stock\nR;First incompatible issuer;CAD;TSX;XTSE;CA;Trust\n");
+    cached(dir.path(),"etfs-v1.cache","symbol;name;currency;exchange;mic_code;country\nR;Second unique issuer name;CAD;TSX;XTSE;CA\n");
+    for q in [
+        "First incompatible issuer",
+        "Second unique issuer name",
+        "TSX:R",
+        "RRRR",
+    ] {
+        let r = router.discover(q).await.unwrap();
+        assert_eq!(r.indexed, 2);
+        assert!(r.hits.is_empty());
+        if q != "RRRR" {
+            assert!(r.warning.unwrap().contains("conflicting"));
+        }
+    }
+    let h = router.discover("NYSE:CL-A").await.unwrap();
+    assert_eq!(h.hits.len(), 1);
+    assert_eq!(h.hits[0].name, "Hyphen ticker");
+    let d = router.discover("NYSE:CL.A").await.unwrap();
+    assert_eq!(d.hits.len(), 1);
+    assert_eq!(d.hits[0].name, "Dot ticker");
+}

@@ -6,7 +6,7 @@
 //! has a single refresh task, even if a typeahead request is canceled.
 
 use crate::{
-    catalog::{search_catalogs, Book, BrowseIndex, Catalog},
+    catalog::{Book, BrowseIndex, Catalog},
     search::{BrowseKind, DirectoryPage, Query, SearchResults},
     stocks::request,
     validated::malformed,
@@ -294,14 +294,21 @@ impl Receivers {
         }
         Ok((available, notices, self.2))
     }
+    fn prepared(available: Vec<Arc<Catalog>>, shared: &SharedBrowse) -> Arc<BrowseIndex> {
+        let mut slot = shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(view) = slot.as_ref().filter(|v| v.for_books(&available)) {
+            return view.clone();
+        }
+        let view = Arc::new(BrowseIndex::build(available));
+        *slot = Some(view.clone());
+        view
+    }
     pub async fn search(self, query: Query) -> Result<SearchResults, FeedError> {
-        let (available, notices, _) = self.resolve().await?;
+        let (available, notices, shared) = self.resolve().await?;
         tokio::task::spawn_blocking(move || {
-            search_catalogs(
-                &available.iter().map(Arc::as_ref).collect::<Vec<_>>(),
-                &query,
-                notices,
-            )
+            Self::prepared(available, &shared).search(&query, notices)
         })
         .await
         .map_err(|_| FeedError::Unavailable("Market directories"))
@@ -314,18 +321,7 @@ impl Receivers {
     ) -> Result<DirectoryPage, FeedError> {
         let (available, notices, shared) = self.resolve().await?;
         tokio::task::spawn_blocking(move || {
-            let view = {
-                let mut slot = shared
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(view) = slot.as_ref().filter(|v| v.for_books(&available)) {
-                    view.clone()
-                } else {
-                    let view = Arc::new(BrowseIndex::build(available));
-                    *slot = Some(view.clone());
-                    view
-                }
-            };
+            let view = Self::prepared(available, &shared);
             view.page(kind, page, size, notices)
         })
         .await
