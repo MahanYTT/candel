@@ -16,6 +16,18 @@ pub(super) struct BrowseState {
     scroll: ScrollHandle,
 }
 impl BrowseState {
+    #[cfg(feature = "native-qa")]
+    pub(super) fn qa_page(&self) -> Option<&DirectoryPage> {
+        self.page.as_ref()
+    }
+    #[cfg(feature = "native-qa")]
+    pub(super) fn qa_error(&self) -> &str {
+        &self.error
+    }
+    #[cfg(feature = "native-qa")]
+    pub(super) fn qa_pending(&self) -> bool {
+        self.lane.task.is_some()
+    }
     pub fn new(cx: &mut Context<Terminal>) -> Self {
         Self {
             jump: cx.new(|cx| TextInput::new("Page #", cx)),

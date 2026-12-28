@@ -12,6 +12,8 @@ mod market_ui;
 mod plot;
 #[cfg(feature = "native-qa")]
 mod qa;
+#[cfg(feature = "native-qa")]
+mod qa_market;
 mod view;
 mod watchlist;
 
@@ -903,6 +905,23 @@ fn matches_symbol(series: &LoadedSeries, requested: &Symbol) -> bool {
 
 fn main() {
     let verify = std::env::args_os().any(|arg| arg == "--verify-native");
+    #[cfg(feature = "native-qa")]
+    let live_market = std::env::args_os().any(|arg| arg == "--live-public-market");
+    #[cfg(feature = "native-qa")]
+    if live_market
+        && (!verify
+            || std::env::var_os("TWELVE_DATA_API_KEY").is_some()
+            || std::env::var_os("CANDEL_DATA_DIR")
+                .filter(|p| !p.is_empty())
+                .is_none())
+    {
+        eprintln!("Public smoke requires --verify-native, an isolated CANDEL_DATA_DIR, and TWELVE_DATA_API_KEY unset.");
+        std::process::exit(2);
+    }
+    #[cfg(feature = "native-qa")]
+    let status = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    #[cfg(feature = "native-qa")]
+    let app_status = status.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -975,7 +994,10 @@ fn main() {
                     .expect("Native draw");
                 #[cfg(feature = "native-qa")]
                 {
-                    if std::env::args_os().any(|a| a == "--flow") {
+                    if live_market {
+                        let passed = qa_market::run(handle, cx).await;
+                        app_status.store(passed, std::sync::atomic::Ordering::Release);
+                    } else if std::env::args_os().any(|a| a == "--flow") {
                         qa::flows(handle, cx).await;
                     } else {
                         qa::exercise(handle, cx);
@@ -989,6 +1011,10 @@ fn main() {
         .detach();
     });
     runtime.shutdown_background();
+    #[cfg(feature = "native-qa")]
+    if !status.load(std::sync::atomic::Ordering::Acquire) {
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]

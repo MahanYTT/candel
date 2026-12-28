@@ -5,6 +5,7 @@ use candel_feed::{StockKeySource, StockQuote};
 use gpui::{Div, Stateful};
 pub(super) struct MarketUi {
     pub key_input: Entity<TextInput>,
+    pub(super) quote_focus: gpui::FocusHandle,
     pub access_open: bool,
     access_note: String,
     quote_lane: Lane,
@@ -14,6 +15,7 @@ pub(super) struct MarketUi {
 impl MarketUi {
     pub fn new(cx: &mut Context<Terminal>) -> Self {
         Self {
+            quote_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             key_input: cx.new(|cx| TextInput::secret("Paste a Twelve Data API key", cx)),
             access_open: false,
             access_note: String::new(),
@@ -21,6 +23,14 @@ impl MarketUi {
             quote: None,
             quote_error: String::new(),
         }
+    }
+    #[cfg(feature = "native-qa")]
+    pub(super) fn qa_quote(&self) -> Option<&StockQuote> {
+        self.quote.as_ref()
+    }
+    #[cfg(feature = "native-qa")]
+    pub(super) fn qa_quote_status(&self) -> (bool, &str) {
+        (self.quote_lane.task.is_some(), &self.quote_error)
     }
     pub(super) fn cancel_quote(&mut self) -> bool {
         if self.quote_lane.task.is_none() {
@@ -255,6 +265,7 @@ impl Terminal {
                             },
                             false,
                         )
+                        .track_focus(&self.market_ui.quote_focus)
                         .on_click(cx.listener(|s, _, _, cx| s.fetch_quote(cx))),
                     )
                 })

@@ -744,6 +744,7 @@ impl Terminal {
         } else if m.control || m.platform {
             match key {
                 "k" => self.show_search(w, cx),
+                "m" if m.shift => self.open_market_access(w, cx),
                 "j" => self.toggle_chat(w, cx),
                 "o" => self.import(cx),
                 "z" if !typing => {
@@ -793,6 +794,7 @@ impl Terminal {
                 "/" => self.presentation(Panel::Indicators, w, cx),
                 "left" => self.scroll(-1, 1.),
                 "right" => self.scroll(1, 1.),
+                "d" if m.alt => self.presentation(Panel::Details, w, cx),
                 "t" if m.alt => self.tool(Some(Guide::Trend)),
                 "h" if m.alt => self.tool(Some(Guide::Horizontal)),
                 "delete" if self.desk.objects.is_some() => {
@@ -1809,7 +1811,7 @@ impl Terminal {
                 .child(self.interval_picker(cx))
                 .child(button("drawer-market-access","Market data access",false).on_click(cx.listener(|s,_,w,cx|s.open_market_access(w,cx))))
                 .child(muted("Daily CSV: Date, Open, High, Low, Close, Volume. SEC files provide listings, not prices. Provider coverage and market-data entitlements vary by venue."))
-                .child(muted("Ctrl K   Find market      Ctrl O   Open CSV      Ctrl J   Copilot      Ctrl Z / Y   Undo / redo      Esc   Cancel"));
+                .child(muted("Ctrl K: find · Ctrl O: CSV · Ctrl J: Copilot · Alt D: details · Ctrl Shift M: market access · Ctrl Z / Y: undo / redo · Esc: cancel"));
         } else if let Some(c) = &self.chart {
             let end = c.end;
             let n = c.series.candles.len();
