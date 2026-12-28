@@ -6,16 +6,17 @@ import os
 from pathlib import Path
 import tempfile
 from playwright.sync_api import sync_playwright
-from browser_smoke import fixtures, serve, wait_text
+from browser_smoke import fixtures, serve, wait_text, wait_public_default
 
 
 def run(browser, url, surface, width):
     ctx = browser.new_context(viewport={"width": width, "height": 850}, accept_downloads=True)
-    ctx.route("**/*", lambda r: fixtures(r, []))
+    requests=[]
+    ctx.route("**/*", lambda r: fixtures(r, requests))
     page = ctx.new_page()
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.goto(f"{url}/{surface}/")
+    page.goto(f"{url}/{surface}/");wait_public_default(page, requests)
     start = date(2020, 1, 1)
     data = ["Date,Open,High,Low,Close,Volume"]
     for i in range(25):

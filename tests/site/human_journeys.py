@@ -30,7 +30,7 @@ def run(browser, url, w,h, out=None):
     try:
         # Compact landscape still uses the companion; desktop/tablet use the chart desk.
         route='/mobile/' if min(w,h)<600 else '/app/'
-        pg.goto(url+route);base.wait_text(pg,'#price','125.25')
+        pg.goto(url+route);base.wait_public_default(pg,backend)
         pg.locator('summary',has_text='Open a local price file').click()
         pg.locator('#csv-file').set_input_files({'name':'QA-generated-interaction-check.csv','mimeType':'text/csv','buffer':file_bytes()})
         base.wait_text(pg,'#csv-state','Opened 120 rows')

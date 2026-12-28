@@ -4,21 +4,23 @@ Account responses here are controlled fixtures; test never sends email or uses r
 import argparse, json, os, time
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
-from browser_smoke import SITE,serve,fixtures,wait_text
+from browser_smoke import SITE,serve,fixtures,wait_text,wait_public_default
 def run(browser,base):
  ctx=browser.new_context(viewport={'width':390,'height':845});page=ctx.new_page()
- ctx.route('https://api.twelvedata.com/**',lambda r:fixtures(r,[]));ctx.route('https://api.exchange.coinbase.com/**',lambda r:fixtures(r,[]))
- page.goto(base+'/mobile/');wait_text(page,'#price','125.25')
+ req=[];ctx.route('https://api.twelvedata.com/**',lambda r:fixtures(r,req));ctx.route('https://api.exchange.coinbase.com/**',lambda r:fixtures(r,req))
+ page.goto(base+'/mobile/');wait_public_default(page,req)
  assert page.locator('#account-panel').is_hidden()
  page.locator('#pin').click()
  page.locator('#offline-copy summary').click();page.locator('#offline-save').click()
  wait_text(page,'#offline-state','local interface copy is installed')
  page.wait_for_function('!!navigator.serviceWorker.controller')
  cached=page.evaluate("""async()=>{const out=[];for(const k of await caches.keys())for(const req of await(await caches.open(k)).keys())out.push(req.url);return out;}""")
- assert all(urlsplit(a).netloc==urlsplit(base).netloc and not urlsplit(a).path.startswith('/api') for a in cached),cached
+ assert all(urlsplit(a).netloc==urlsplit(base).netloc and not urlsplit(a).path.startswith(('/api','/open-data/')) for a in cached),cached
  assert base+'/mobile/' in cached and base+'/js/desk.mjs' in cached
- ctx.unroute('https://api.exchange.coinbase.com/**');ctx.route('https://api.exchange.coinbase.com/**',lambda r:r.abort('internetdisconnected'))
- ctx.set_offline(True);page.reload(wait_until='domcontentloaded');wait_text(page,'#chart-notice','Cannot reach')
+ # The remembered shell must still work, but must never claim a lost
+ # network observation (even a last-known bundled price) remains up to date.
+ ctx.set_offline(True);page.reload(wait_until='domcontentloaded')
+ page.wait_for_function("""()=>{const p=document.querySelector('#price')?.textContent||'',n=document.querySelector('#chart-notice')?.textContent||'',s=document.querySelector('#source-status')?.textContent||'';return !/\d/.test(p)&&(/unavailable|not available|could not|cannot|offline|open a local|couldn.t|no data|not loaded/i.test(n+' '+s));}""",timeout=12000)
  assert page.locator('#pins .listing').count()==1
  page.locator('summary',has_text='Open a local price file').click();page.locator('#csv-file').set_input_files({'name':'historical.csv','mimeType':'text/csv','buffer':b'Date,Open,High,Low,Close,Volume\n1965-08-03,3,7,2,6,9'})
  wait_text(page,'#price','6');assert page.locator('#bar-table tr').count()==1

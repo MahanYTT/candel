@@ -66,6 +66,52 @@ jobs:
       - name: Check deliberately separate research labs (never package them by default)
         run: cargo test --locked -p candel-cli --features simulation-lab --bin candel-simulation-lab
 
+  public-web:
+    name: Built public desk, responsive and offline browser journeys
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned browser driver and its matched Chromium
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.64.1
+          python -m playwright install --with-deps chromium
+      - name: Build restricted-by-default public assets from the tracked tree
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/candel-built-site"
+          python scripts/build_static.py --out "$out"
+          echo "CANDEL_TEST_SITE_ROOT=$out" >> "$GITHUB_ENV"
+          test -s "$out/open-data/twse-observations.json"
+          grep -q 'data-candel-spot="restricted"' "$out/app/index.html"
+          if grep -q 'data-candel-spot="licensed"' "$out/mobile/index.html"; then exit 1;fi
+      - name: Verify static links, actual data modules and all published layouts
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          set -euo pipefail
+          python tests/site/check_static.py
+          node --test tests/site/*.test.mjs
+          python tests/site/browser_smoke.py
+          python tests/site/human_journeys.py --evidence-dir "$RUNNER_TEMP/candel-responsive"
+          python tests/site/us_files_smoke.py
+          python tests/site/replay_smoke.py
+          python tests/site/shell_smoke.py
+      - name: Keep only generated test-frame evidence on a failed check
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-web-journeys
+          path: ${{ runner.temp }}/candel-responsive
+          if-no-files-found: ignore
+          retention-days: 7
+
   native-windows:
     name: Windows native desktop, real keyboard/pointer journeys
     runs-on: windows-latest

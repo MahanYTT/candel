@@ -4,16 +4,29 @@ No accounts, order endpoints, real API keys or existing browser profiles are use
 from contextlib import contextmanager
 from http.server import SimpleHTTPRequestHandler,ThreadingHTTPServer
 import argparse, csv, io, json, os, re, threading
+from decimal import Decimal
+from urllib.parse import urlsplit
 from pathlib import Path
 from playwright.sync_api import sync_playwright
-ROOT=Path(__file__).resolve().parents[2]; SITE=ROOT/'apps/candel-site'
+ROOT=Path(__file__).resolve().parents[2]; SITE=Path(os.environ.get('CANDEL_TEST_SITE_ROOT',str(ROOT/'apps/candel-site'))).resolve()
 class HTTP(SimpleHTTPRequestHandler):
     extensions_map={**SimpleHTTPRequestHandler.extensions_map,'.mjs':'text/javascript','.webmanifest':'application/manifest+json'}
     def log_message(self,*a):pass
     def __init__(self,*a,**kw):super().__init__(*a,directory=str(SITE),**kw)
+    def do_GET(self):
+        # Only used by the explicit mock-provider acceptance below. No persisted
+        # source change, genuine network request, public deployment or rights claim.
+        path=urlsplit(self.path).path
+        if getattr(self.server,'qa_spot_fixtures',False) and path in ('/app/','/mobile/'):
+            body=(SITE/path.strip('/')/'index.html').read_bytes()
+            if body.count(b'data-candel-spot="restricted"')!=1:
+                return self.send_error(500,'Refuse accidental licensed/public build')
+            body=body.replace(b'data-candel-spot="restricted"',b'data-candel-spot="licensed"',1)
+            self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
+        return super().do_GET()
 @contextmanager
-def serve():
-    s=ThreadingHTTPServer(('127.0.0.1',0),HTTP)
+def serve(*,spot_fixtures=False):
+    s=ThreadingHTTPServer(('127.0.0.1',0),HTTP);s.qa_spot_fixtures=spot_fixtures
     th=threading.Thread(target=s.serve_forever,daemon=True);th.start()
     try:yield f'http://127.0.0.1:{s.server_port}'
     finally:s.shutdown();s.server_close();th.join()
@@ -65,13 +78,43 @@ def fixtures(route,tracked):
     else:raise AssertionError('Unrecognized public route: '+u.path)
     return route.fulfill(headers=headers,content_type='application/json',body=json.dumps({'data':data}))
 def wait_text(pg,sel,text):pg.wait_for_function('([s,t])=>document.querySelector(s)?.textContent.includes(t)',arg=[sel,text],timeout=15000)
+def wait_public_default(page, requests=None, *, spot='restricted'):
+    """Independent check of actual stamped opening chart. Never assumes today's price/date."""
+    assert page.locator('[data-candel-spot]').get_attribute('data-candel-spot')==spot
+    wait_text(page,'#source-status','Taiwan Stock Exchange');wait_text(page,'#symbol','2330')
+    source=page.request.get(page.url.split('/app/')[0].split('/mobile/')[0]+'/open-data/twse-observations.json')
+    assert source.ok and source.headers.get('content-type','').startswith('application/json')
+    data=source.json();official=next(r for r in data['listings'] if r['symbol']=='2330' and r['mic_code']=='XTAI')
+    assert data['source']=='twse_open_data' and data['dataset_url']=='https://data.gov.tw/en/datasets/11549'
+    assert data['license_url']=='https://data.gov.tw/en/license' and official['currency']=='TWD'
+    observation=max(official['sessions'],key=lambda x:x['date'])
+    wait_text(page,'#observation',observation['date']);wait_text(page,'#price','TWD')
+    value=page.locator('#price').inner_text();assert Decimal(re.sub(r'[^0-9.\-]','',value))==Decimal(observation['close']),value
+    if requests is not None:assert not requests,'Market or external data was fetched before user action: '+repr(requests)
+    return observation
+
+def spot_fixture_flow(browser,base):
+    # A *separate private loopback test build* with all provider calls intercepted.
+    # This never lights up the restricted public default or uses genuine market data.
+    c=browser.new_context(viewport={'width':1024,'height':768},service_workers='block')
+    requests=[];errors=[];c.route('**/*',lambda route:fixtures(route,requests));p=c.new_page();p.on('pageerror',lambda e: errors.append(str(e)))
+    try:
+        p.goto(base+'/app/');wait_public_default(p,requests,spot='licensed')
+        p.locator('#mode-pairs').click();p.locator('#query').fill('ETH');p.locator('#query').press('Enter');wait_text(p,'#search-status','1 match')
+        p.locator('#results .listing').click();wait_text(p,'#identity','Coinbase Exchange');wait_text(p,'#price','125.25')
+        assert 'USD' in p.locator('#price').inner_text()
+        assert {path for method,path,query,auth in requests if method=='GET'} >= {'/products','/products/ETH-USD','/products/ETH-USD/candles'}
+        assert not any(auth for _,_,_,auth in requests) and not errors
+        return len(requests)
+    finally:c.close()
+
 def fixture_flow(browser,base,width):
     c=browser.new_context(viewport={'width':width,'height':845},accept_downloads=True);req=[];c.route('**/*',lambda route:fixtures(route,req));page=c.new_page();errs=[];page.on('pageerror',lambda e:errs.append(str(e)))
     path='/mobile/' if width<600 else '/app/'
-    page.goto(base+path);wait_text(page,'#price','125.25');assert 'USD' in page.locator('#price').inner_text()
+    page.goto(base+path);wait_public_default(page,req)
     assert not page.locator('[data-interval="4h"]').count()
     page.locator('#pin').click();assert page.locator('#pins .listing').count()==1
-    page.reload();wait_text(page,'#price','125.25');assert page.locator('#pins .listing').count()==1
+    page.reload();wait_public_default(page,req);assert page.locator('#pins .listing').count()==1
     page.locator('#query').fill('ASML');page.locator('#query').press('Enter');wait_text(page,'#search-status','2 matches')
     page.locator('#results [data-venue="XAMS"]').click();wait_text(page,'#chart-notice','Connect your Twelve Data key');assert 'Not available' in page.locator('#price').inner_text()
     page.locator('#key').fill('fixture-only-123');page.locator('#key').press('Enter');wait_text(page,'#price','26.75 EUR')
@@ -88,7 +131,8 @@ def fixture_flow(browser,base,width):
     content=Path(dl.value.path()).read_text(encoding='utf-8');assert '124.25,' in content
     page.locator('#csv-file').set_input_files({'name':'invalid.csv','mimeType':'text/csv','buffer':b'date,open,high,low,close\n2026-03-15,120,10,119,124\n'})
     wait_text(page,'#csv-state','No chart was changed');wait_text(page,'#price','124.25')
-    page.locator('#mode-pairs').click();page.locator('#query').fill('ETH');page.locator('#query').press('Enter');wait_text(page,'#search-status','1 match');page.locator('#results .listing').click();wait_text(page,'#identity','Coinbase Exchange')
+    # The unentitled public site must not call a spot market while navigating charts.
+    assert not any(path.startswith('/products') for _,path,_,_ in req)
     page.locator('#mode-list').click();page.locator('summary',has_text='Full stock and ETF directory').click();page.locator('#load-dir').click()
     wait_text(page,'#dir-status','etf:');page.locator('#query').fill('Fixture Co');page.locator('#query').press('Enter');wait_text(page,'#search-status','125 matches');page.locator('#next-page').click();wait_text(page,'#page-count','Page 2')
     page.locator('#query').fill('');page.locator('#query').press('Enter')
@@ -107,8 +151,10 @@ def fixture_flow(browser,base,width):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1');assert not errs,errs
     c.close();return len(req)
 def public_flow(browser,base):
-    c=browser.new_context();p=c.new_page();p.goto(base+'/app/');p.wait_for_function("document.querySelector('#reload') && !document.querySelector('#reload').disabled && !document.querySelector('#chart-notice').textContent.includes('Loading')",timeout=20000)
-    print('Coinbase history:',p.locator('#price').inner_text(),p.locator('#observation').inner_text(),p.locator('#source-status').inner_text())
+    c=browser.new_context();p=c.new_page();req=[]
+    p.on('request',lambda r:req.append(r.url) if urlsplit(r.url).netloc!=urlsplit(base).netloc else None)
+    p.goto(base+'/app/');observed=wait_public_default(p,req)
+    print('Bundled public Taiwan Stock Exchange observation:',p.locator('#price').inner_text(),observed['date'])
     p.locator('#query').fill('ASML');p.locator('#query').press('Enter');p.wait_for_function("!['Searching…','Waiting for your query…'].includes(document.querySelector('#search-status').textContent)",timeout=15000)
     print('Public search:',p.locator('#search-status').inner_text());print('First venues:',p.locator('#results .market').all_text_contents()[:10]);c.close()
 def main():
@@ -122,6 +168,7 @@ def main():
         try:
             if a.public:public_flow(browser,base)
             else:
-                for w in [390,1440]:print('Website journeys OK:',w,'px,',fixture_flow(browser,base,w),'provider requests against fixtures')
+                for w in [390,1440]:print('Restricted public website journeys OK:',w,'px,',fixture_flow(browser,base,w),'reference/data requests against fixtures')
+                with serve(spot_fixtures=True) as private: print('Separately configured private mocked spot journey OK:',spot_fixture_flow(browser,private),'fixture requests')
         finally:browser.close()
 if __name__=='__main__':main()

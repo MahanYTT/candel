@@ -6,8 +6,9 @@ from urllib.parse import urlsplit, unquote
 import json
 import re
 import sys
+import os
 ROOT=Path(__file__).resolve().parents[2]
-SITE=ROOT/'apps'/'candel-site'
+SITE=Path(os.environ.get('CANDEL_TEST_SITE_ROOT',str(ROOT/'apps'/'candel-site'))).resolve()
 class Page(HTMLParser):
     def __init__(self): super().__init__();self.urls=[];self.ids=[];self.doclang=False;self.label=[]
     def handle_starttag(self,tag,attrs):

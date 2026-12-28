@@ -4,7 +4,7 @@ import argparse
 import os
 from pathlib import Path
 from playwright.sync_api import sync_playwright
-from browser_smoke import fixtures, serve, wait_text
+from browser_smoke import fixtures, serve, wait_text, wait_public_default
 
 N_HEAD = "Symbol|Security Name|Market Category|Test Issue|Financial Status|Round Lot Size|ETF|NextShares"
 O_HEAD = "ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol"
@@ -22,7 +22,7 @@ def run(browser, url, page_name="mobile", files=None):
     page.on("pageerror", lambda e: errors.append(str(e)))
     ctx.route("**/*", lambda route: fixtures(route, tracked))
     page.goto(f"{url}/{page_name}/")
-    wait_text(page, "#source-status", "Coinbase")
+    wait_public_default(page, tracked)
     input_ = page.locator("#us-files")
     input_.locator("xpath=ancestor::details").first.locator(":scope > summary").evaluate("e => { if (!e.parentNode.open) e.click() }")
     page.locator("summary").filter(has_text="US exchange directory file").evaluate("e => { if (!e.parentNode.open) e.click() }")
