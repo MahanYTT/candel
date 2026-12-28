@@ -16,6 +16,22 @@ use gpui::{
 use gpui::{rgba, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent, WindowControlArea};
 use std::time::Duration;
 
+fn indicator_state(c: &Chart, index: usize, on: bool, values: &[Option<f64>; 4]) -> &'static str {
+    if index == 2 && !c.allows_session_vwap() {
+        return "Intraday only";
+    }
+    if !on {
+        return "Off";
+    }
+    match index {
+        0 if values[0].is_none() => "Needs 20 closes",
+        1 if values[1].is_none() => "Needs 50 closes",
+        2 if values[2].is_none() => "No session volume",
+        4 if values[3].is_none() => "Needs 15 closes",
+        5 if c.visible().iter().all(|bar| bar.volume.0 == 0) => "No visible volume",
+        _ => "On",
+    }
+}
 const ACCENT: u32 = 0xb4c5ff;
 const BG: u32 = 0x0b0c10;
 const PANEL: u32 = 0x0a0a0a;
@@ -1261,6 +1277,11 @@ impl Terminal {
             self.desk.notice("Open a chart to configure indicators.");
             return;
         };
+        if n == 2 && !c.allows_session_vwap() {
+            self.desk
+                .notice("Session VWAP needs multiple intraday observations with reported volume.");
+            return;
+        }
         let state = match n {
             0 => &mut c.settings.ema20,
             1 => &mut c.settings.ema50,
@@ -1505,12 +1526,15 @@ impl Terminal {
             }
             Panel::Indicators => {
                 let t = &c.settings;
-                panel=panel.children([("EMA 20",t.ema20,0xf59e0b),("EMA 50",t.ema50,0x38bdf8),("Daily VWAP · intraday only",t.vwap,ACCENT),("Volume",t.volume,UP),("RSI 14",t.rsi,0xa78bfa),("Volume profile",t.vpvr,0x459ad1)].into_iter().enumerate().map(|(i,(label,on,color))|
-                    row().id(("study",i)).cursor_pointer().rounded(px(8.)).p_2().gap_2().flex_shrink_0().hover(|e|e.bg(rgb(TILE)))
+                let values = plot::readouts(c, c.end - 1);
+                panel=panel.children([("EMA 20",t.ema20,0xf59e0b),("EMA 50",t.ema50,0x38bdf8),("Session VWAP",t.vwap,ACCENT),("Volume",t.volume,UP),("RSI 14",t.rsi,0xa78bfa),("Volume profile",t.vpvr,0x459ad1)].into_iter().enumerate().map(|(i,(label,on,color))|{
+                    let status=indicator_state(c,i,on,&values);
+                    keyboard_control(row().id(("study",i)),format!("{label}: {status}")).cursor_pointer().rounded(px(8.)).p_2().gap_2().flex_shrink_0().hover(|e|e.bg(rgb(TILE)))
                     .child(div().size(px(8.)).rounded_full().bg(rgb(color))).child(bold(label).flex_1())
-                    .child(muted(if on{"On"}else{"Off"}).text_color(rgb(if on{ACCENT}else{DIM})))
-                    .on_click(cx.listener(move|s,_,_,cx|{s.flip_indicator(i);cx.notify();}))))
-                    .child(muted("VWAP resets at 00:00 UTC. Volume profile estimates the price distribution from visible bars, not order book data."))
+                    .child(muted(status).text_color(rgb(if status=="On"{ACCENT}else{DIM})))
+                    .on_click(cx.listener(move|s,_,_,cx|{s.flip_indicator(i);cx.notify();}))
+                }))
+                    .child(muted("Session VWAP weights each bar's typical price by its reported volume, resetting at 00:00 UTC. Volume profile estimates the price distribution from visible bars, not order book data."))
                     .child(muted("Custom moving averages are managed under Objects."));
             }
             Panel::Objects => {
@@ -1549,7 +1573,7 @@ impl Terminal {
         let ink = change
             .map(|(delta, _)| if delta >= 0 { UP } else { DOWN })
             .unwrap_or(DIM);
-        let pair = |label: &'static str, number: Option<f64>| {
+        let pair = |label: &'static str, number: Option<f64>, unavailable: &'static str| {
             row()
                 .flex_1()
                 .justify_between()
@@ -1557,7 +1581,7 @@ impl Terminal {
                 .child(muted(label).text_size(px(10.5)))
                 .child(
                     div()
-                        .child(number.map(price).unwrap_or_else(|| "—".into()))
+                        .child(number.map(price).unwrap_or_else(|| unavailable.into()))
                         .truncate(),
                 )
         };
@@ -1609,36 +1633,38 @@ impl Terminal {
                     .text_size(px(10.))
                     .text_color(rgb(0x929292))
                     .justify_between()
-                    .child(format!("L {}", price(low)))
-                    .child("Bar range")
-                    .child(format!("H {}", price(high))),
+                    .child(format!("L {}", chart::exact(last.low.raw(), 2)))
+                    .child(if high > low { "Bar range" } else { "Flat bar" })
+                    .child(format!("H {}", chart::exact(last.high.raw(), 2))),
             )
             .child(
                 div()
                     .relative()
                     .flex_shrink_0()
                     .h(px(4.))
-                    .bg(rgb(UP))
+                    .bg(rgb(if high > low { UP } else { TILE }))
                     .rounded_full()
-                    .child(
-                        div()
-                            .h_full()
-                            .bg(rgb(0xd75868))
-                            .rounded_full()
-                            .w(gpui::relative(value)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .rounded_full()
-                            .size(px(8.))
-                            .left(gpui::relative(value))
-                            .ml(px(-4.))
-                            .top(px(-2.))
-                            .bg(rgb(TEXT))
-                            .border_1()
-                            .border_color(rgb(PANEL)),
-                    ),
+                    .when(high > low, |e| {
+                        e.child(
+                            div()
+                                .h_full()
+                                .bg(rgb(0xd75868))
+                                .rounded_full()
+                                .w(gpui::relative(value)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .rounded_full()
+                                .size(px(8.))
+                                .left(gpui::relative(value))
+                                .ml(px(-4.))
+                                .top(px(-2.))
+                                .bg(rgb(TEXT))
+                                .border_1()
+                                .border_color(rgb(PANEL)),
+                        )
+                    }),
             )
             .child(
                 col()
@@ -1648,14 +1674,22 @@ impl Terminal {
                     .child(
                         row()
                             .gap_3()
-                            .child(pair("VWAP (D)", vwap))
-                            .child(pair("RSI (14)", rsi)),
+                            .child(pair(
+                                "VWAP (UTC)",
+                                vwap,
+                                if c.allows_session_vwap() {
+                                    "No volume"
+                                } else {
+                                    "Intraday only"
+                                },
+                            ))
+                            .child(pair("RSI (14)", rsi, "Needs 15 closes")),
                     )
                     .child(
                         row()
                             .gap_3()
-                            .child(pair("EMA (20)", a))
-                            .child(pair("EMA (50)", b)),
+                            .child(pair("EMA (20)", a, "Needs 20 closes"))
+                            .child(pair("EMA (50)", b, "Needs 50 closes")),
                     ),
             )
     }
@@ -2719,5 +2753,27 @@ impl Render for Terminal {
                         ),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod native_indicator_status_tests {
+    use super::*;
+    #[test]
+    fn warmup_and_inapplicable_volume_never_report_on() {
+        let one = Chart::from_import(
+            candel_feed::parse_ohlcv_csv(
+                "fixture",
+                "Date,Open,High,Low,Close,Volume\n2024-12-10,23,23,23,23,0",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let data = plot::readouts(&one, 0);
+        assert_eq!(indicator_state(&one, 0, true, &data), "Needs 20 closes");
+        assert_eq!(indicator_state(&one, 2, true, &data), "Intraday only");
+        assert_eq!(indicator_state(&one, 4, true, &data), "Needs 15 closes");
+        assert_eq!(indicator_state(&one, 5, true, &data), "No visible volume");
+        assert_eq!(indicator_state(&one, 0, false, &data), "Off");
     }
 }
