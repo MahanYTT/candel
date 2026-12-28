@@ -1118,14 +1118,8 @@ impl Terminal {
                             .map(|(i, tf)| {
                                 let selected = tf == self.timeframe;
                                 let supported = self.listing.as_ref().is_some_and(Self::history_allowed) && source.as_ref().is_some_and(|sym|candel_feed::supports_timeframe(sym,tf));
-                                tab(("interval", i), tf.label().replace('h', "H"), selected)
-                                    .h(px(24.))
-                                    .px(px(5.5))
-                                    .when(selected, |e| {
-                                        e.bg(rgb(ACCENT)).text_color(rgb(0x0b101b)).hover(|e| {
-                                            e.bg(rgb(0xc5d2ff)).text_color(rgb(0x0b101b))
-                                        })
-                                    })
+                                tab_palette(("interval",i),tf.label().replace('h',"H"),selected,true)
+                                    .h(px(24.)).px(px(5.5))
                                     .when(!supported, |e| e.opacity(0.35))
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         if s.listing.is_none() && !local {
@@ -1209,11 +1203,7 @@ impl Terminal {
                     .window_control_area(WindowControlArea::Drag),
             )
             .child(
-                icon("inlineAiToggleBtn", "Ask AI", false)
-                    .bg(rgb(ACCENT))
-                    .text_color(rgb(0x0b101b))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .hover(|e| e.bg(rgb(0xc6d3ff)).text_color(rgb(0x0b101b)))
+                icon_palette("inlineAiToggleBtn","Ask AI",false,IconTint::Accent).font_weight(FontWeight::SEMIBOLD)
                     .on_click(cx.listener(|s, _, w, cx| s.toggle_chat(w, cx))),
             )
             .child(sep())
@@ -1273,9 +1263,7 @@ impl Terminal {
                                 .on_click(|_, w, _| w.zoom_window()),
                         )
                         .child(
-                            icon("winCloseBtn", "", false)
-                                .size(px(26.))
-                                .hover(|e| e.bg(rgb(0xe81123)))
+                            icon_palette("winCloseBtn","",false,IconTint::Danger).size(px(26.))
                                 .on_click(|_, w, _| w.remove_window()),
                         ),
                 )
@@ -2643,7 +2631,21 @@ fn hint(id: &str) -> &'static str {
         _ => "Candel",
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IconTint {
+    Normal,
+    Accent,
+    Danger,
+}
 fn icon(id: &'static str, label: &'static str, selected: bool) -> Stateful<Div> {
+    icon_palette(id, label, selected, IconTint::Normal)
+}
+fn icon_palette(
+    id: &'static str,
+    label: &'static str,
+    selected: bool,
+    tint: IconTint,
+) -> Stateful<Div> {
     keyboard_control(row().id(id), hint(id))
         .when(selected, |e| e.aria_description("Selected"))
         .h(px(28.))
@@ -2655,10 +2657,34 @@ fn icon(id: &'static str, label: &'static str, selected: bool) -> Stateful<Div> 
         .flex_shrink_0()
         .whitespace_nowrap()
         .text_size(px(11.8))
-        .text_color(rgb(if selected { ACCENT } else { TEXT }))
-        .when(selected, |e| e.bg(rgb(ACTIVE)))
-        .hover(|e| e.bg(rgb(0x262626)))
-        .active(|e| e.bg(rgb(0x303030)))
+        .text_color(rgb(if tint == IconTint::Accent {
+            0x0b101b
+        } else if selected {
+            ACCENT
+        } else {
+            TEXT
+        }))
+        .when(selected || tint == IconTint::Accent, |e| {
+            e.bg(rgb(if tint == IconTint::Accent {
+                ACCENT
+            } else {
+                ACTIVE
+            }))
+        })
+        .hover(move |e| {
+            e.bg(rgb(match tint {
+                IconTint::Normal => 0x262626,
+                IconTint::Accent => 0xc6d3ff,
+                IconTint::Danger => 0xe81123,
+            }))
+        })
+        .active(move |e| {
+            e.bg(rgb(match tint {
+                IconTint::Normal => 0x303030,
+                IconTint::Accent => 0x9caee8,
+                IconTint::Danger => 0xa20e1b,
+            }))
+        })
         .child(glyph(id, 15.))
         .when(!label.is_empty(), |e| e.px(px(8.)).child(label))
         .tooltip(move |_, cx| cx.new(|_| Tip(hint(id))).into())
@@ -2998,6 +3024,9 @@ mod control_tests {
     fn cold_start_and_selected_market_buttons_compose_one_interactive_style() {
         let _welcome = primary("welcome-action", "Find a listing");
         let _plain = button("basic", "Pick", false);
+        let _ai = icon_palette("inlineAiToggleBtn", "Ask AI", false, IconTint::Accent);
+        let _close = icon_palette("winCloseBtn", "", false, IconTint::Danger);
+        let _interval = tab_palette(("interval-check", 0), "1D", true, true);
         for selected in [false, true] {
             let _regular = tab(("panel-check", 0), "Details", selected);
             let _market = tab_palette(("filter-check", 0), "Stocks", selected, true);
