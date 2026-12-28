@@ -40,13 +40,19 @@ pub(super) fn muted(label: impl Into<SharedString>) -> Div {
 pub(super) fn bold(label: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(label.into())
 }
+fn keyboard_control(el: Stateful<Div>, label: impl Into<SharedString>) -> Stateful<Div> {
+    el.role(gpui::Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .focus_visible(|s| s.border_2().border_color(rgb(ACCENT)))
+}
 pub(super) fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     active: bool,
 ) -> Stateful<Div> {
-    row()
-        .id(id)
+    let label: SharedString = label.into();
+    keyboard_control(row().id(id), label.clone())
         .justify_center()
         .h(px(30.))
         .px(px(10.))
@@ -59,7 +65,7 @@ pub(super) fn button(
         .bg(rgb(if active { ACTIVE } else { TILE }))
         .text_color(rgb(if active { ACCENT } else { TEXT }))
         .hover(move |e| e.bg(rgb(if active { 0x343b53 } else { 0x303030 })))
-        .child(label.into())
+        .child(label)
 }
 pub(super) fn primary(id: &'static str, label: &'static str) -> Stateful<Div> {
     button(id, label, false)
@@ -221,6 +227,9 @@ impl Terminal {
         let start = bounds.start;
         let end = bounds.end;
         col()
+            .track_focus(&self.modal_focus)
+            .role(gpui::Role::Dialog)
+            .aria_label("Find an instrument")
             .child(row().gap_2().child(input(&self.search, w, cx)).child(
                 primary("lookup", "Search").on_click(cx.listener(|this, _, _, cx| {
                     this.lookup(this.search.read(cx).content.to_string(), cx)
@@ -238,7 +247,11 @@ impl Terminal {
                             .on_click(cx.listener(|this, _, w, cx| this.dismiss_search(w, cx))),
                     ),
             )
-            .child(muted(self.search_note.clone()))
+            .child(
+                muted(self.search_note.clone())
+                    .role(gpui::Role::Status)
+                    .aria_label(self.search_note.clone()),
+            )
             .when_some(self.search_warning.clone(), |e, note| {
                 e.child(muted(note).text_color(rgb(0xffcb96)))
             })
@@ -262,6 +275,16 @@ impl Terminal {
                                 let generation = self.directory.generation;
                                 Some(
                                     col()
+                                        .role(gpui::Role::Button)
+                                        .aria_label(format!(
+                                            "Open {}, {}, {}, {}",
+                                            hit.symbol,
+                                            hit.name,
+                                            hit.exchange_name,
+                                            hit.currency
+                                                .as_deref()
+                                                .unwrap_or("currency unspecified")
+                                        ))
                                         .id(format!(
                                             "listing:{generation}:{original}:{}:{}",
                                             hit.symbol,
@@ -372,11 +395,15 @@ impl Terminal {
                     .gap_2()
                     .child(
                         button("sec-file", "Import SEC index", false)
+                            .when(!self.imported_directory, |e| {
+                                e.track_focus(&self.modal_last)
+                            })
                             .on_click(cx.listener(|this, _, _, cx| this.open_directory_file(cx))),
                     )
                     .when(self.imported_directory, |e| {
                         e.child(
                             button("use-online-directory", "Use online directories", false)
+                                .track_focus(&self.modal_last)
                                 .on_click(cx.listener(|s, _, _, cx| s.clear_directory_file(cx))),
                         )
                     })
@@ -630,6 +657,34 @@ impl Terminal {
         let typing = self.composer.read(cx).focus_handle(cx).is_focused(w)
             || self.search.read(cx).focus_handle(cx).is_focused(w)
             || jump_focused;
+        if key == "tab" && !m.control && !m.platform && !m.alt {
+            // Search and credentials occlude the rest of the desk. Keyboard
+            // focus must stay in the same modal just like pointer input.
+            if m.shift {
+                w.focus_prev(cx);
+            } else {
+                w.focus_next(cx);
+            }
+            if (self.market_ui.access_open || self.results_open)
+                && !self.modal_focus.contains_focused(w, cx)
+            {
+                if m.shift {
+                    self.modal_last.focus(w, cx);
+                } else if self.market_ui.access_open {
+                    self.market_ui
+                        .key_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .focus(w, cx);
+                } else {
+                    self.search.read(cx).focus_handle(cx).focus(w, cx);
+                }
+            }
+            w.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.market_ui.access_open {
             if self.market_ui.key_input.read(cx).marked_range.is_none() {
                 if key == "escape" {
@@ -668,11 +723,14 @@ impl Terminal {
             if self.results_open {
                 self.dismiss_search(w, cx);
             } else if self.setup {
+                self.model_lookup.stop();
                 self.setup = false;
             } else if self.busy() {
                 self.cancel();
             } else if self.fetch.task.is_some() {
                 self.cancel_history();
+            } else if self.market_ui.cancel_quote() || self.cancel_catalog() {
+                // Both helpers cancel only a pending request, with scoped status.
             } else if self.desk.tool.is_some() || self.desk.drag.is_some() {
                 self.tool(None);
                 self.desk.message = None;
@@ -812,8 +870,7 @@ impl Terminal {
             .pr(px(8.))
             .gap(px(3.))
             .child(
-                row()
-                    .id("home")
+                keyboard_control(row().id("home"), "Find an instrument")
                     .cursor_pointer()
                     .gap(px(7.))
                     .pl(px(4.))
@@ -827,8 +884,7 @@ impl Terminal {
             )
             .child(sep())
             .child(
-                row()
-                    .id("symbol")
+                keyboard_control(row().id("symbol"), "Search symbols and companies")
                     .h(px(30.))
                     .px(px(10.))
                     .gap(px(7.))
@@ -1572,52 +1628,54 @@ impl Terminal {
                 }
             })
             .unwrap_or(DIM);
-        row()
-            .id(id)
-            .px_3()
-            .h(px(42.))
-            .flex_shrink_0()
-            .gap(px(5.))
-            .cursor_pointer()
-            .bg(rgb(if active.is_some() { 0x1b1d26 } else { PANEL }))
-            .hover(|e| e.bg(rgb(0x1d1d1e)))
-            .child(
-                col()
-                    .flex_1()
-                    .child(
-                        row()
-                            .gap(px(5.))
-                            .child(bold(symbol.ticker.clone()).truncate())
-                            .child(
-                                muted(class.to_string())
-                                    .truncate()
-                                    .text_size(px(8.5))
-                                    .line_height(px(13.))
-                                    .bg(rgb(0x1d1d1d))
-                                    .px(px(4.))
-                                    .rounded(px(4.))
-                                    .text_color(rgb(match class {
-                                        "CRYPTO" => 0xf5bd63,
-                                        "ETF" => 0x86deb9,
-                                        _ => ACCENT,
-                                    })),
-                            ),
-                    )
-                    .child(
-                        muted(name.to_string())
-                            .text_size(px(10.5))
-                            .text_color(rgb(0x848484))
-                            .truncate(),
-                    ),
-            )
-            .child(muted(venue).w(px(82.)).text_size(px(10.5)).truncate())
-            .child(
-                muted(last.unwrap_or_else(|| hint.to_string()))
-                    .text_color(rgb(tone))
-                    .w(px(80.))
-                    .text_right()
-                    .truncate(),
-            )
+        keyboard_control(
+            row().id(id),
+            format!("{hint} {symbol}, {name}, {venue}, {class}"),
+        )
+        .px_3()
+        .h(px(42.))
+        .flex_shrink_0()
+        .gap(px(5.))
+        .cursor_pointer()
+        .bg(rgb(if active.is_some() { 0x1b1d26 } else { PANEL }))
+        .hover(|e| e.bg(rgb(0x1d1d1e)))
+        .child(
+            col()
+                .flex_1()
+                .child(
+                    row()
+                        .gap(px(5.))
+                        .child(bold(symbol.ticker.clone()).truncate())
+                        .child(
+                            muted(class.to_string())
+                                .truncate()
+                                .text_size(px(8.5))
+                                .line_height(px(13.))
+                                .bg(rgb(0x1d1d1d))
+                                .px(px(4.))
+                                .rounded(px(4.))
+                                .text_color(rgb(match class {
+                                    "CRYPTO" => 0xf5bd63,
+                                    "ETF" => 0x86deb9,
+                                    _ => ACCENT,
+                                })),
+                        ),
+                )
+                .child(
+                    muted(name.to_string())
+                        .text_size(px(10.5))
+                        .text_color(rgb(0x848484))
+                        .truncate(),
+                ),
+        )
+        .child(muted(venue).w(px(82.)).text_size(px(10.5)).truncate())
+        .child(
+            muted(last.unwrap_or_else(|| hint.to_string()))
+                .text_color(rgb(tone))
+                .w(px(80.))
+                .text_right()
+                .truncate(),
+        )
     }
 
     fn drawer(&self, cx: &mut Context<Self>, height: f32, r: f32) -> Div {
@@ -2129,8 +2187,9 @@ fn island(radius: f32, bg: u32) -> Div {
         .overflow_hidden()
 }
 fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
-    row()
-        .id(id)
+    let label: SharedString = label.into();
+    keyboard_control(row().id(id), label.clone())
+        .when(selected, |e| e.aria_description("Selected"))
         .h(px(24.))
         .px(px(7.))
         .rounded(px(7.))
@@ -2144,7 +2203,7 @@ fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool)
         .when(selected, |e| e.bg(rgb(0x303030)))
         .hover(|e| e.bg(rgb(0x292929)).text_color(rgb(TEXT)))
         .active(|e| e.bg(rgb(0x393939)))
-        .child(label.into())
+        .child(label)
 }
 fn sep() -> Div {
     div()
@@ -2213,8 +2272,8 @@ fn hint(id: &str) -> &'static str {
     }
 }
 fn icon(id: &'static str, label: &'static str, selected: bool) -> Stateful<Div> {
-    row()
-        .id(id)
+    keyboard_control(row().id(id), hint(id))
+        .when(selected, |e| e.aria_description("Selected"))
         .h(px(28.))
         .min_w(px(28.))
         .gap(px(6.))
@@ -2256,8 +2315,8 @@ fn rail(id: &'static str, selected: bool) -> Stateful<Div> {
             _ => DIM,
         }
     };
-    row()
-        .id(SharedString::from(format!("tool-{id}")))
+    keyboard_control(row().id(SharedString::from(format!("tool-{id}"))), hint(id))
+        .when(selected, |e| e.aria_description("Selected"))
         .size(px(34.))
         .flex_shrink_0()
         .justify_center()

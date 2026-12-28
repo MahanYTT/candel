@@ -709,6 +709,18 @@ impl Render for TextInput {
             .flex()
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
+            .role(if self.secret {
+                gpui::Role::PasswordInput
+            } else {
+                gpui::Role::TextInput
+            })
+            .aria_label(self.placeholder.clone())
+            .aria_placeholder(self.placeholder.clone())
+            .aria_value(if self.secret {
+                display_range(self.content.as_ref(), 0..self.content.len(), true).into()
+            } else {
+                self.content.clone()
+            })
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
@@ -752,7 +764,7 @@ impl Focusable for TextInput {
 impl TextInput {
     pub fn new(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
         Self {
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
             content: "".into(),
             placeholder: placeholder.into(),
             secret: false,

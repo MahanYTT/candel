@@ -22,6 +22,14 @@ impl MarketUi {
             quote_error: String::new(),
         }
     }
+    pub(super) fn cancel_quote(&mut self) -> bool {
+        if self.quote_lane.task.is_none() {
+            return false;
+        }
+        self.quote_lane.stop();
+        self.quote_error = "Request cancelled.".into();
+        true
+    }
     pub fn clear_quote(&mut self) {
         self.quote_lane.stop();
         self.quote = None;
@@ -94,7 +102,7 @@ impl Terminal {
             Ok(StockKeySource::NotConfigured)=>"No market-data key is configured.",
             Err(_)=>"The configured key could not be used. Enter a valid session key or check the launch environment.",
         };
-        col().id("market-access-form").overflow_y_scroll().p_4().gap_3()
+        col().id("market-access-form").track_focus(&self.modal_focus).role(gpui::Role::Dialog).aria_label("Market data access").overflow_y_scroll().p_4().gap_3()
             .child(row().justify_between().gap_2().child(bold("Market data access").text_size(px(19.)))
                 .child(button("close-market-access","Close",false).on_click(cx.listener(|s,_,w,cx|s.close_market_access(w,cx)))))
             .child(muted(status))
@@ -109,9 +117,9 @@ impl Terminal {
                     if s.router.set_stock_key(None).is_ok() {s.credentials_changed("Market credentials disabled for this session.",cx);}
                     else { s.market_ui.access_note="Could not change market credentials.".into(); cx.notify(); }
                 })))
-                .child(button("environment-market-key","Use launch setting",false).on_click(cx.listener(|s,_,w,cx|{
+                .child(button("environment-market-key","Use launch setting",false).track_focus(&self.modal_last).on_click(cx.listener(|s,_,w,cx|{
                     s.market_ui.key_input.update(cx,|field,cx|field.reset(w,cx));
-                    let _=s.router.use_environment_stock_key();
+                    s.router.use_environment_stock_key();
                     s.credentials_changed("Launch setting selected. No request has been sent.",cx);
                 }))))
             .when(!self.market_ui.access_note.is_empty(),|e|e.child(bold(self.market_ui.access_note.clone())))
@@ -196,7 +204,7 @@ impl Terminal {
                     "Session {} · {} ({})",
                     q.session_date, q.exchange_name, q.mic_code
                 )))
-                .child(muted(q.source_label()))
+                .child(muted("Twelve Data · prices may be delayed"))
                 .child(muted(
                     q.daily_change()
                         .map(|(amount, pct)| {

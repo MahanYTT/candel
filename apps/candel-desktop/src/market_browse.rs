@@ -51,6 +51,14 @@ fn page_from_input(raw: &str, total: usize, page_size: usize) -> Result<usize, &
     Ok(p)
 }
 impl Terminal {
+    pub(super) fn cancel_catalog(&mut self) -> bool {
+        if self.browse.lane.task.is_none() {
+            return false;
+        }
+        self.browse.lane.stop();
+        self.browse.error = "Directory request cancelled.".into();
+        true
+    }
     pub(super) fn set_market_filter(&mut self, index: usize, cx: &mut Context<Self>) {
         self.desk.filter = index;
         if let Some(kind) = kind_for(index) {
