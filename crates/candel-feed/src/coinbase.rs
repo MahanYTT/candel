@@ -4,7 +4,7 @@
 use crate::{
     event::FeedError,
     stocks::request,
-    validated::{candle, malformed},
+    validated::{chronological, exact_candle, fixed, malformed, past_timestamp_ns, wire_fixed},
     SearchHit,
 };
 use candel_core::{Candle, Price, Quantity, Tick, Timeframe};
@@ -30,7 +30,11 @@ impl CoinbaseFeed {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("Candel/0.2 (https://candel.app)")
+            .user_agent(concat!(
+                "Candel/",
+                env!("CARGO_PKG_VERSION"),
+                " (+https://candel.app)"
+            ))
             .build()
             .expect("reqwest client builds");
         Self { client }
@@ -119,25 +123,52 @@ impl CoinbaseFeed {
 
     /// Parses Coinbase `/candles` response and returns candles sorted oldest-to-newest.
     pub fn parse_candles_json(raw: &str) -> Result<Vec<Candle>, FeedError> {
-        let rows: Vec<[f64; 6]> = serde_json::from_str(raw)?;
+        use serde_json::value::RawValue;
+        let rows: Vec<[&RawValue; 6]> = serde_json::from_str(raw)?;
+        if rows.len() > 1000 {
+            return Err(malformed("excessive Coinbase candle response"));
+        }
         let mut candles = Vec::with_capacity(rows.len());
         for [stamp, low, high, open, close, volume] in rows {
-            let ns = (stamp as i64)
-                .checked_mul(1_000_000_000)
-                .filter(|v| *v > 0 && stamp.fract() == 0.0)
-                .ok_or_else(|| malformed("invalid Coinbase timestamp"))?;
-            candles.push(candle(ns, [open, high, low, close, volume])?);
+            let sec = stamp
+                .get()
+                .parse()
+                .map_err(|_| malformed("invalid Coinbase epoch seconds"))?;
+            candles.push(exact_candle(
+                past_timestamp_ns(sec, 1_000_000_000)?,
+                [
+                    wire_fixed(open)?,
+                    wire_fixed(high)?,
+                    wire_fixed(low)?,
+                    wire_fixed(close)?,
+                    wire_fixed(volume)?,
+                ],
+            )?);
         }
-        candles.sort_by_key(|c| c.timestamp_ns);
+        // A valid no-trades window may be empty; the final requested series
+        // rejects an all-empty response, never drawing invented no-trade bars.
+        if !candles.is_empty() {
+            chronological(&mut candles, "Coinbase")?;
+        }
         Ok(candles)
     }
 
     /// Parses a Coinbase WebSocket `match` message into a canonical Tick.
     pub fn parse_match_json(raw: &str) -> Result<Option<Tick>, FeedError> {
+        Self::parse_match(raw, None)
+    }
+    /// For an active subscription, match both the message type and the product
+    /// identity before delivering a trade into that symbol's series.
+    pub fn parse_match_for_product(raw: &str, product: &str) -> Result<Option<Tick>, FeedError> {
+        let expected = Self::product_id(product)?;
+        Self::parse_match(raw, Some(&expected))
+    }
+    fn parse_match(raw: &str, expected: Option<&str>) -> Result<Option<Tick>, FeedError> {
         #[derive(Deserialize)]
         struct RawMatch {
             #[serde(rename = "type")]
             msg_type: String,
+            product_id: Option<String>,
             price: Option<String>,
             size: Option<String>,
             side: Option<String>,
@@ -147,19 +178,34 @@ impl CoinbaseFeed {
         if parsed.msg_type != "match" && parsed.msg_type != "last_match" {
             return Ok(None);
         }
-        let price: f64 = parsed
-            .price
+        let product = parsed
+            .product_id
             .as_deref()
-            .ok_or_else(|| FeedError::MalformedPayload("missing match price".into()))?
-            .parse()
-            .map_err(|_| FeedError::MalformedPayload("bad match price".into()))?;
-        let size: f64 = parsed
-            .size
-            .as_deref()
-            .ok_or_else(|| FeedError::MalformedPayload("missing match size".into()))?
-            .parse()
-            .map_err(|_| FeedError::MalformedPayload("bad match size".into()))?;
-        let is_buyer_maker = parsed.side.as_deref() == Some("buy");
+            .ok_or_else(|| malformed("missing Coinbase product ID"))?;
+        if Self::product_id(product)? != product || expected.is_some_and(|s| s != product) {
+            return Err(FeedError::IdentityMismatch("Coinbase"));
+        }
+        let price = Price(fixed(
+            parsed
+                .price
+                .as_deref()
+                .ok_or_else(|| malformed("missing match price"))?,
+        )?);
+        let quantity = Quantity(fixed(
+            parsed
+                .size
+                .as_deref()
+                .ok_or_else(|| malformed("missing match size"))?,
+        )?);
+        if price.0 <= 0 || quantity.0 <= 0 {
+            return Err(malformed("trade price and quantity must be positive"));
+        }
+        // The Exchange match channel reports the maker side; absence is not a buy.
+        let is_buyer_maker = match parsed.side.as_deref() {
+            Some("buy") => true,
+            Some("sell") => false,
+            _ => return Err(malformed("missing or invalid Coinbase maker side")),
+        };
 
         let stamp = parsed
             .time
@@ -167,11 +213,11 @@ impl CoinbaseFeed {
             .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
             .and_then(|dt| dt.timestamp_nanos_opt())
             .ok_or_else(|| malformed("missing trade timestamp"))?;
-        candle(stamp, [price, price, price, price, size])?;
+        let stamp = past_timestamp_ns(stamp, 1)?;
         Ok(Some(Tick {
             timestamp_ns: stamp,
-            price: Price::from_f64(price),
-            quantity: Quantity::from_f64(size),
+            price,
+            quantity,
             is_buyer_maker,
         }))
     }
@@ -188,8 +234,29 @@ mod tests {
         assert!(CoinbaseFeed::parse_product(row, "BTC-USD").is_ok());
         assert!(CoinbaseFeed::product_id("BTC-USD?bad").is_err());
         assert!(CoinbaseFeed::parse_candles_json("[[1,2,3,4,3,1]]").is_err());
-        let tick=CoinbaseFeed::parse_match_json(r#"{"type":"match","price":"1","size":"2","time":"2024-01-01T00:00:00Z","sequence":42}"#).unwrap().unwrap();
+        let tick=CoinbaseFeed::parse_match_json(r#"{"type":"match","product_id":"BTC-USD","price":"1","size":"2","side":"buy","time":"2024-01-01T00:00:00Z","sequence":42}"#).unwrap().unwrap();
         assert_eq!(tick.timestamp_ns, 1_704_067_200_000_000_000);
+    }
+    #[test]
+    fn raw_numeric_precision_time_and_identity_are_checked() {
+        let px = "90071992.54740993";
+        let data = format!("[[1700000000,{px},{px},{px},{px},1.00000001]]");
+        let bars = CoinbaseFeed::parse_candles_json(&data).unwrap();
+        assert_eq!(bars[0].close.raw(), 9_007_199_254_740_993);
+        for bad in [
+            "[[9999999999,1,1,1,1,2]]",
+            "[[1700000000,1,1,1,1,0.000000001]]",
+            "[[1,1,1,1,1,2],[1,1,1,1,1,2]]",
+        ] {
+            assert!(CoinbaseFeed::parse_candles_json(bad).is_err());
+        }
+        let valid = r#"{"type":"match","product_id":"BTC-USD","price":"123","size":"1","side":"sell","time":"2024-01-03T11:00:00Z"}"#;
+        assert!(CoinbaseFeed::parse_match_for_product(valid, "ETH-USD").is_err());
+        assert!(CoinbaseFeed::parse_match_for_product(valid, "BTC-USD")
+            .unwrap()
+            .is_some());
+        assert!(CoinbaseFeed::parse_match_json(&valid.replace("sell", "other")).is_err());
+        assert!(CoinbaseFeed::parse_match_json(&valid.replace("2024", "2199")).is_err());
     }
     #[test]
     fn parses_and_sorts_coinbase_candles() {

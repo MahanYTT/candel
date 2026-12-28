@@ -19,8 +19,8 @@ pub use csv::{parse_daily_csv, read_daily_csv};
 pub use event::{FeedError, FeedEvent};
 pub use quote::StockQuote;
 pub use router::{
-    builtin_watchlist, classify_symbol, parse_user_symbol, AssetClass, InstrumentInfo,
-    LoadedSeries, MarketRouter,
+    builtin_watchlist, classify_symbol, parse_user_symbol, supports_timeframe, AssetClass,
+    InstrumentInfo, LoadedSeries, MarketRouter,
 };
 pub use search::{SearchHit, SearchResults};
 pub use stocks::{StockHistoryIdentity, StockKeySource, StocksFeed};

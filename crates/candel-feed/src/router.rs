@@ -102,6 +102,19 @@ pub fn classify_symbol(symbol: &Symbol) -> AssetClass {
     }
 }
 
+/// Pure capability check used by the desktop interval picker. It shares the
+/// exact provider mapping used by the subsequent request, not a marketing list.
+pub fn supports_timeframe(symbol: &Symbol, tf: Timeframe) -> bool {
+    match classify_symbol(symbol) {
+        AssetClass::Local => tf == Timeframe::Days(1),
+        AssetClass::Stock | AssetClass::Etf => crate::stocks::interval(tf).is_ok(),
+        AssetClass::Crypto if symbol.exchange.eq_ignore_ascii_case("COINBASE") => {
+            CoinbaseFeed::granularity_secs(tf).is_ok()
+        }
+        AssetClass::Crypto => BinanceFeed::interval_str(tf).is_ok(),
+    }
+}
+
 /// Parse an explicit venue and ticker or a known shortcut. This is not a
 /// provider lookup. Use MarketRouter::search for all free-form input.
 pub fn parse_user_symbol(raw: &str) -> Option<Symbol> {
@@ -292,6 +305,21 @@ impl MarketRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_timeframe_picker_matches_provider_contracts() {
+        let td = Symbol::new("XTSE", "EXM");
+        let cb = Symbol::new("COINBASE", "BTC-USD");
+        let bn = Symbol::new("BINANCE", "BTCUSDT");
+        let file = Symbol::new("LOCAL", "daily");
+        assert!(supports_timeframe(&td, Timeframe::Minutes(45)));
+        assert!(!supports_timeframe(&td, Timeframe::Seconds(1)));
+        assert!(supports_timeframe(&cb, Timeframe::Hours(6)));
+        assert!(!supports_timeframe(&cb, Timeframe::Hours(4)));
+        assert!(supports_timeframe(&bn, Timeframe::Hours(8)));
+        assert!(supports_timeframe(&bn, Timeframe::Days(3)));
+        assert!(supports_timeframe(&file, Timeframe::Days(1)));
+        assert!(!supports_timeframe(&file, Timeframe::Months(1)));
+    }
     #[test]
     fn unknown_text_is_not_a_nasdaq_listing_or_crypto_shortcut() {
         for value in [

@@ -43,6 +43,10 @@ pub struct StocksFeed {
     cache: Arc<Mutex<Cache>>,
     prices: Arc<PriceGate>,
     reference_cache_dir: Option<std::path::PathBuf>,
+    // No production endpoint override: user credentials can only leave for
+    // the fixed HTTPS provider URLs. Loopback fixture exists in unit tests only.
+    #[cfg(test)]
+    test_origin: Option<std::net::SocketAddr>,
 }
 
 impl Default for StocksFeed {
@@ -326,6 +330,8 @@ impl StocksFeed {
             cache: Arc::default(),
             prices: Arc::default(),
             reference_cache_dir,
+            #[cfg(test)]
+            test_origin: None,
         }
     }
 
@@ -377,6 +383,32 @@ impl StocksFeed {
             .start(&self.client, self.reference_cache_dir.as_deref());
         drop(cache);
         refresh.search(query).await
+    }
+
+    fn price_endpoint(&self, url: &'static str) -> String {
+        #[cfg(test)]
+        if let Some(addr) = self.test_origin {
+            return format!("http://{addr}/{}", url.rsplit('/').next().unwrap());
+        }
+        url.to_owned()
+    }
+    #[cfg(test)]
+    fn loopback_fixture(address: std::net::SocketAddr) -> Self {
+        assert!(address.ip().is_loopback());
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let feed = Self {
+            client,
+            test_origin: Some(address),
+            ..Self::new()
+        };
+        feed.set_session_key(Some("synthetic-local-fixture"))
+            .unwrap();
+        feed
     }
 
     pub(crate) fn set_session_key(&self, value: Option<&str>) -> Result<(), FeedError> {
@@ -455,7 +487,7 @@ impl StocksFeed {
         let (auth, revision) = self.prices.header()?;
         let mut req = self
             .client
-            .get(TD_QUOTE)
+            .get(self.price_endpoint(TD_QUOTE))
             .header(AUTHORIZATION, auth)
             .query(&[
                 ("symbol", symbol.ticker.as_str()),
@@ -503,7 +535,7 @@ impl StocksFeed {
         let size = limit.min(5000).to_string();
         let mut req = self
             .client
-            .get(TD_SERIES)
+            .get(self.price_endpoint(TD_SERIES))
             .header(AUTHORIZATION, auth)
             .query(&[
                 ("symbol", symbol.ticker.as_str()),
@@ -572,7 +604,7 @@ pub(crate) fn same_listing(
         })
 }
 
-fn interval(tf: Timeframe) -> Result<&'static str, FeedError> {
+pub(crate) fn interval(tf: Timeframe) -> Result<&'static str, FeedError> {
     match tf {
         Timeframe::Minutes(1) => Ok("1min"),
         Timeframe::Minutes(5) => Ok("5min"),
@@ -985,3 +1017,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "stock_soak_tests.rs"]
+mod soak;

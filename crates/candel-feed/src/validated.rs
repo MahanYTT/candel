@@ -108,30 +108,31 @@ pub(crate) fn exact_candle(timestamp_ns: i64, data: [i64; 5]) -> Result<Candle, 
     })
 }
 
-/// Reject invalid prices and overflows instead of silently clamping, repairing
-/// the high/low, substituting zero volume or forwarding corrupt data to a chart.
-pub(crate) fn candle(timestamp_ns: i64, data: [f64; 5]) -> Result<Candle, FeedError> {
-    let [o, h, l, c, v] = data;
-    if !data
-        .iter()
-        .all(|n| n.is_finite() && *n * Price::SCALE_F64 < i64::MAX as f64)
-        || v < 0.0
-        || (v > 0.0 && Quantity::from_f64(v).0 == 0)
-        || l <= 0.0
-        || l > o.min(c)
-        || h < o.max(c)
-        || Price::from_f64(l).0 == 0
-    {
-        return Err(malformed("invalid price range, volume or precision"));
+/// JSON numeric tokens must be read lexically so large decimal prices/volumes
+/// retain their exact fixed-point units. Providers use both JSON numbers and
+/// decimal strings; no rounding via serde_json::Value/f64.
+pub(crate) fn wire_fixed(token: &serde_json::value::RawValue) -> Result<i64, FeedError> {
+    let v = token.get();
+    fixed(
+        v.strip_prefix('"')
+            .and_then(|x| x.strip_suffix('"'))
+            .unwrap_or(v),
+    )
+}
+
+pub(crate) fn past_timestamp_ns(value: i64, units_in_ns: i64) -> Result<i64, FeedError> {
+    let n = value
+        .checked_mul(units_in_ns)
+        .filter(|n| *n > 0)
+        .ok_or_else(|| malformed("invalid market-data timestamp"))?;
+    let latest = DateTime::<Utc>::from(SystemTime::now())
+        .timestamp_nanos_opt()
+        .ok_or_else(|| malformed("clock outside supported range"))?
+        .saturating_add(60_000_000_000);
+    if n > latest {
+        return Err(malformed("future market-data timestamp"));
     }
-    Ok(Candle {
-        timestamp_ns,
-        open: Price::from_f64(o),
-        high: Price::from_f64(h),
-        low: Price::from_f64(l),
-        close: Price::from_f64(c),
-        volume: Quantity::from_f64(v),
-    })
+    Ok(n)
 }
 
 pub(crate) fn parse_row(

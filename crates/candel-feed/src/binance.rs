@@ -4,7 +4,7 @@
 use crate::{
     event::{FeedError, FeedEvent},
     stocks::request,
-    validated::{candle, malformed},
+    validated::{chronological, exact_candle, fixed, malformed, past_timestamp_ns, wire_fixed},
     SearchHit,
 };
 use candel_core::{Candle, Price, Quantity, Symbol, Tick, Timeframe};
@@ -17,12 +17,8 @@ use tracing::{info, warn};
 
 const SPOT_PUBLIC: &str = "https://data-api.binance.vision";
 
-/// Primary public WebSocket market-data endpoint (`data-stream.binance.vision`),
-/// with automatic failover to `stream.binance.com:9443`.
-pub const BINANCE_WS_BASES: [&str; 2] = [
-    "wss://data-stream.binance.vision",
-    "wss://stream.binance.com:9443",
-];
+/// Fixed public data-only host; no alternate route on provider restrictions.
+pub const BINANCE_WS_BASES: [&str; 1] = ["wss://data-stream.binance.vision"];
 
 /// Binance Spot REST & WebSocket market data adapter (pure-Rust TLS).
 #[derive(Debug, Clone)]
@@ -58,8 +54,11 @@ impl BinanceFeed {
             Timeframe::Hours(1) => Ok("1h"),
             Timeframe::Hours(2) => Ok("2h"),
             Timeframe::Hours(4) => Ok("4h"),
+            Timeframe::Hours(6) => Ok("6h"),
+            Timeframe::Hours(8) => Ok("8h"),
             Timeframe::Hours(12) => Ok("12h"),
             Timeframe::Days(1) => Ok("1d"),
+            Timeframe::Days(3) => Ok("3d"),
             Timeframe::Weeks(1) => Ok("1w"),
             Timeframe::Months(1) => Ok("1M"),
             other => Err(FeedError::UnsupportedTimeframe(other.label())),
@@ -151,29 +150,37 @@ impl BinanceFeed {
 
     /// Parses Binance `/api/v3/klines` JSON array into canonical fixed-point Candles.
     pub fn parse_klines_json(raw: &str) -> Result<Vec<Candle>, FeedError> {
-        let rows: Vec<Vec<serde_json::Value>> = serde_json::from_str(raw)?;
+        use serde_json::value::RawValue;
+        let rows: Vec<[&RawValue; 12]> = serde_json::from_str(raw)?;
+        if rows.len() > 1000 {
+            return Err(malformed("Binance kline response exceeds 1000 rows"));
+        }
         let mut candles = Vec::with_capacity(rows.len());
         for row in rows {
-            if row.len() < 6 {
-                return Err(FeedError::MalformedPayload(
-                    "kline row has fewer than 6 columns".into(),
-                ));
-            }
             let open_ms = row[0]
-                .as_i64()
-                .ok_or_else(|| FeedError::MalformedPayload("missing kline open time".into()))?;
-            let open = parse_json_f64(&row[1], "open")?;
-            let high = parse_json_f64(&row[2], "high")?;
-            let low = parse_json_f64(&row[3], "low")?;
-            let close = parse_json_f64(&row[4], "close")?;
-            let volume = parse_json_f64(&row[5], "volume")?;
-
-            let ns = open_ms
-                .checked_mul(1_000_000)
-                .filter(|n| *n > 0)
-                .ok_or_else(|| malformed("invalid Binance timestamp"))?;
-            candles.push(candle(ns, [open, high, low, close, volume])?);
+                .get()
+                .parse::<i64>()
+                .map_err(|_| malformed("invalid Binance kline open time"))?;
+            let close_ms = row[6]
+                .get()
+                .parse::<i64>()
+                .map_err(|_| malformed("invalid Binance kline close time"))?;
+            if close_ms < open_ms {
+                return Err(malformed("Binance kline closes before opening"));
+            }
+            let ns = past_timestamp_ns(open_ms, 1_000_000)?;
+            candles.push(exact_candle(
+                ns,
+                [
+                    wire_fixed(row[1])?,
+                    wire_fixed(row[2])?,
+                    wire_fixed(row[3])?,
+                    wire_fixed(row[4])?,
+                    wire_fixed(row[5])?,
+                ],
+            )?);
         }
+        chronological(&mut candles, "Binance")?;
         Ok(candles)
     }
 
@@ -185,6 +192,8 @@ impl BinanceFeed {
     fn parse_trade(raw: &str, expected: Option<&str>) -> Result<Tick, FeedError> {
         #[derive(Deserialize)]
         struct RawTrade {
+            #[serde(rename = "e")]
+            event: String,
             #[serde(rename = "s")]
             symbol: String,
             #[serde(rename = "T")]
@@ -199,41 +208,42 @@ impl BinanceFeed {
 
         #[derive(Deserialize)]
         struct CombinedEnvelope {
+            stream: String,
             data: RawTrade,
         }
 
         let parsed: RawTrade = match serde_json::from_str::<RawTrade>(raw) {
             Ok(direct) => direct,
-            Err(_) => serde_json::from_str::<CombinedEnvelope>(raw)?.data,
+            Err(_) => {
+                let value = serde_json::from_str::<CombinedEnvelope>(raw)?;
+                if value.stream != format!("{}@trade", value.data.symbol.to_ascii_lowercase()) {
+                    return Err(FeedError::IdentityMismatch("Binance"));
+                }
+                value.data
+            }
         };
-        let price: f64 = parsed
-            .price
-            .parse()
-            .map_err(|_| FeedError::MalformedPayload("invalid trade price".into()))?;
-        let qty: f64 = parsed
-            .qty
-            .parse()
-            .map_err(|_| FeedError::MalformedPayload("invalid trade qty".into()))?;
-
-        if expected.is_some_and(|symbol| parsed.symbol != symbol) {
+        if parsed.event != "trade" {
+            return Err(malformed("expected a Binance trade event"));
+        }
+        if Self::pair(&parsed.symbol).is_err() || expected.is_some_and(|s| parsed.symbol != s) {
             return Err(FeedError::IdentityMismatch("Binance"));
         }
-        let ns = parsed
-            .trade_time_ms
-            .checked_mul(1_000_000)
-            .filter(|n| *n > 0)
-            .ok_or_else(|| malformed("invalid trade time"))?;
-        candle(ns, [price, price, price, price, qty])?;
+        let price = Price(fixed(&parsed.price)?);
+        let quantity = Quantity(fixed(&parsed.qty)?);
+        if price.0 <= 0 || quantity.0 <= 0 {
+            return Err(malformed("trade price and quantity must be positive"));
+        }
         Ok(Tick {
-            timestamp_ns: ns,
-            price: Price::from_f64(price),
-            quantity: Quantity::from_f64(qty),
+            timestamp_ns: past_timestamp_ns(parsed.trade_time_ms, 1_000_000)?,
+            price,
+            quantity,
             is_buyer_maker: parsed.is_buyer_maker,
         })
     }
 
-    /// Resilient live trade stream loop with automatic `data-stream.binance.vision` -> `stream.binance.com`
-    /// endpoint failover and exponential backoff reconnection.
+    /// Reconnect to the same data-only endpoint on transient network failures.
+    /// Authentication, regional restrictions and server throttling terminate
+    /// the subscription rather than being retried on an alternate hostname.
     pub async fn stream_trades(ticker: String, tx: broadcast::Sender<FeedEvent>) {
         if Self::pair(&ticker).is_err() {
             return;
@@ -241,14 +251,20 @@ impl BinanceFeed {
         let symbol = Symbol::new("BINANCE", ticker.to_uppercase());
         let sym_lower = ticker.to_lowercase();
         let mut backoff_secs = 1_u64;
-        let mut host_idx = 0_usize;
 
         loop {
-            let ws_base = BINANCE_WS_BASES[host_idx % BINANCE_WS_BASES.len()];
+            if tx.receiver_count() == 0 {
+                return;
+            }
+            let ws_base = BINANCE_WS_BASES[0];
             let url = format!("{ws_base}/stream?streams={sym_lower}@trade");
 
-            match connect_async(&url).await {
-                Ok((ws_stream, _)) => {
+            let connected = tokio::select! {
+                _=tx.closed()=>return,
+                result=tokio::time::timeout(Duration::from_secs(15),connect_async(&url))=>result,
+            };
+            match connected {
+                Ok(Ok((ws_stream, _))) => {
                     backoff_secs = 1;
                     info!("Binance WS connected ({ws_base}): {symbol}");
                     let _ = tx.send(FeedEvent::Status {
@@ -258,7 +274,9 @@ impl BinanceFeed {
                     });
 
                     let (_, mut read) = ws_stream.split();
-                    while let Some(msg) = read.next().await {
+                    while let Some(msg) =
+                        tokio::select! {_=tx.closed()=>return, msg=read.next()=>msg}
+                    {
                         match msg {
                             Ok(Message::Text(txt)) => {
                                 if let Ok(tick) = Self::parse_trade(&txt, Some(&symbol.ticker)) {
@@ -277,10 +295,16 @@ impl BinanceFeed {
                         }
                     }
                 }
-                Err(e) => {
-                    warn!("Binance WS connect failed for {symbol} ({ws_base}): {e}");
-                    host_idx = host_idx.wrapping_add(1);
+                Ok(Err(tokio_tungstenite::tungstenite::Error::Http(response)))
+                    if response.status().is_client_error() =>
+                {
+                    let status = response.status().as_u16();
+                    let _=tx.send(FeedEvent::Status {exchange:"BINANCE".into(),connected:false,
+                        message:format!("Binance rejected this subscription (HTTP {status}). No alternate feed was used.")});
+                    return;
                 }
+                Ok(Err(_)) => warn!("Binance WS connection failed for {symbol}"),
+                Err(_) => warn!("Binance WS connection timed out for {symbol}"),
             }
 
             let _ = tx.send(FeedEvent::Status {
@@ -288,22 +312,9 @@ impl BinanceFeed {
                 connected: false,
                 message: format!("Reconnecting {symbol} in {backoff_secs}s"),
             });
-            tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+            tokio::select! {_=tx.closed()=>return,_=tokio::time::sleep(Duration::from_secs(backoff_secs))=>{}}
             backoff_secs = (backoff_secs * 2).min(30);
         }
-    }
-}
-
-fn parse_json_f64(val: &serde_json::Value, field: &str) -> Result<f64, FeedError> {
-    if let Some(s) = val.as_str() {
-        s.parse::<f64>()
-            .map_err(|_| FeedError::MalformedPayload(format!("invalid float string for {field}")))
-    } else if let Some(n) = val.as_f64() {
-        Ok(n)
-    } else {
-        Err(FeedError::MalformedPayload(format!(
-            "unexpected JSON type for {field}"
-        )))
     }
 }
 
@@ -331,12 +342,27 @@ mod tests {
         .is_err());
     }
     #[test]
+    fn rejects_no_event_type_unrelated_stream_future_and_non_trade_shapes() {
+        let raw = r#"{"stream":"btcusdt@trade","data":{"e":"trade","s":"BTCUSDT","T":1700000000000,"p":"123","q":"1","m":false}}"#;
+        assert!(BinanceFeed::parse_trade(raw, Some("BTCUSDT")).is_ok());
+        assert!(
+            BinanceFeed::parse_trade(&raw.replace("btcusdt@trade", "ethusdt@trade"), None).is_err()
+        );
+        assert!(
+            BinanceFeed::parse_trade(&raw.replace("1700000000000", "9000000000000"), None).is_err()
+        );
+        assert!(
+            BinanceFeed::parse_trade(&raw.replace("\"trade\"", "\"bookTicker\""), None).is_err()
+        );
+        assert!(BinanceFeed::parse_klines_json("[[1700000000000,1,2,1,1,3]]").is_err());
+    }
+    #[test]
     fn parses_binance_klines_and_trade_payloads() {
         assert_eq!(SPOT_PUBLIC, "https://data-api.binance.vision");
         assert_eq!(BINANCE_WS_BASES[0], "wss://data-stream.binance.vision");
 
         let klines_json = r#"[
-            [1700000000000, "95000.50", "95250.00", "94800.25", "95100.75", "124.5"]
+            [1700000000000, "95000.50", "95250.00", "94800.25", "95100.75", "124.5", 1700000059999, "11875000", 20, "50", "4750000", "0"]
         ]"#;
         let candles = BinanceFeed::parse_klines_json(klines_json).unwrap();
         assert_eq!(candles.len(), 1);
