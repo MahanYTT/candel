@@ -103,7 +103,7 @@ impl Terminal {
             let _=entity.update(cx,|this,cx|{
                 if this.directory.finish(id){
                     this.search_note=match result{
-                        Ok(count)=>{this.imported_directory=true;format!("Imported {count} listings for this session. Search by company or ticker.")},
+                        Ok(count)=>{this.imported_directory=true;this.invalidate_catalog(cx);format!("Imported {count} listings for this session. Search by company or ticker.")},
                         Err(err)=>err
                     };cx.notify();
                 }
@@ -134,6 +134,7 @@ impl Terminal {
                 }
                 if outcome.is_ok() {
                     this.imported_directory = false;
+                    this.invalidate_catalog(cx);
                     this.search_note =
                         "Using online directories. Search by name, ticker or EXCHANGE:TICKER."
                             .into();
@@ -387,10 +388,11 @@ impl Terminal {
     fn welcome(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let loading = self.fetch.task.is_some();
         let problem = !self.data_error.is_empty();
-        let pinned = self
-            .listing
-            .as_ref()
-            .is_some_and(|h| self.watch.iter().any(|w| w.symbol == h.symbol));
+        let pinned = self.listing.as_ref().is_some_and(|h| {
+            self.watch
+                .iter()
+                .any(|w| crate::watchlist::same_listing(w, h))
+        });
         let title = if loading {
             "Loading history…"
         } else if problem {
@@ -624,8 +626,10 @@ impl Terminal {
         }
         let key = event.keystroke.key.as_str();
         let m = &event.keystroke.modifiers;
+        let jump_focused = self.browse.jump.read(cx).focus_handle(cx).is_focused(w);
         let typing = self.composer.read(cx).focus_handle(cx).is_focused(w)
-            || self.search.read(cx).focus_handle(cx).is_focused(w);
+            || self.search.read(cx).focus_handle(cx).is_focused(w)
+            || jump_focused;
         if self.market_ui.access_open {
             if self.market_ui.key_input.read(cx).marked_range.is_none() {
                 if key == "escape" {
@@ -698,7 +702,9 @@ impl Terminal {
             }
             cx.stop_propagation();
         } else if key == "enter" {
-            if self.search.read(cx).focus_handle(cx).is_focused(w) {
+            if jump_focused && !self.results_open {
+                self.jump_catalog_page(w, cx);
+            } else if self.search.read(cx).focus_handle(cx).is_focused(w) {
                 let query = self.search.read(cx).content.trim();
                 if self.results_open && query == self.last_query && !self.matches.is_empty() {
                     let exact = self
@@ -1186,11 +1192,16 @@ impl Terminal {
             );
         let mut frame = col().w(px(330.)).h_full().child(tabs);
         if p == Panel::Markets {
-            let pinned = self
-                .listing
-                .as_ref()
-                .is_some_and(|h| self.watch.iter().any(|w| w.symbol == h.symbol));
-            let list = candel_feed::builtin_watchlist();
+            let pinned = self.listing.as_ref().is_some_and(|h| {
+                self.watch
+                    .iter()
+                    .any(|w| crate::watchlist::same_listing(w, h))
+            });
+            let list = if self.desk.filter == 3 {
+                candel_feed::builtin_watchlist()
+            } else {
+                Vec::new()
+            };
             let market_filter = self.desk.filter;
             frame = frame
                 .child(
@@ -1225,8 +1236,7 @@ impl Terminal {
                                                         })
                                                 })
                                                 .on_click(cx.listener(move |s, _, _, cx| {
-                                                    s.desk.filter = i;
-                                                    cx.notify();
+                                                    s.set_market_filter(i,cx);
                                                 }))
                                         }),
                                 ),
@@ -1260,7 +1270,8 @@ impl Terminal {
                             )
                         }),
                 )
-                .child(
+                .when(market_filter <= 2, |e|e.child(self.catalog_sidebar(w,cx)))
+                .when(market_filter > 2, |e|e.child(
                     col()
                         .id(("tickers", market_filter))
                         .overflow_y_scroll()
@@ -1271,29 +1282,30 @@ impl Terminal {
                                     .on_click(cx.listener(|s,_,w,cx|s.show_search(w,cx))))
                         })
                         .when(market_filter == 4, |e| {
-                            e.children(self.watch.iter().enumerate().map(|(i, hit)| {
+                            e.children(self.watch.iter().map(|hit| {
                                 let h = hit.clone();
                                 self.market_row(
-                                    ("pinned", i),
+                                    format!("pinned:{}:{}",hit.symbol,hit.currency.as_deref().unwrap_or("")),
                                     &hit.symbol,
                                     &hit.name,
                                     "Open",
                                     &hit.kind,
+                                    Some(hit),
                                 )
                                 .on_click(
-                                    cx.listener(move |s, _, _, cx| s.open_listing(h.clone(), cx)),
+                                    cx.listener(move |s, _, _, cx| {
+                                        if s.watch.iter().any(|current|crate::watchlist::same_listing(current,&h)) {
+                                            s.open_listing(h.clone(),cx);
+                                        }
+                                    }),
                                 )
                             }))
                         })
-                        .when(market_filter != 4, |e| {
+                        .when(market_filter == 3, |e| {
                             e.children(
                                 list.iter()
                                     .enumerate()
-                                    .filter(|(_, info)| {
-                                        market_filter == 0
-                                            || info.asset_class.badge()
-                                                == ["", "STOCK", "ETF", "CRYPTO"][market_filter]
-                                    })
+                                    .filter(|(_, info)| info.asset_class == candel_feed::AssetClass::Crypto)
                                     .map(|(i, info)| {
                                         let query=format!("{}:{}",info.symbol.exchange,info.symbol.ticker);
                                         self.market_row(
@@ -1302,6 +1314,7 @@ impl Terminal {
                                             info.name,
                                             "Look up",
                                             info.asset_class.badge(),
+                                            None,
                                         )
                                         .on_click(
                                             cx.listener(move |s, _, w, cx| {
@@ -1318,7 +1331,7 @@ impl Terminal {
                                     }),
                             )
                         }),
-                );
+                ));
             if let Some(chart) = self.chart.as_ref() {
                 frame = frame.child(self.stats_tile(chart));
             }
@@ -1528,15 +1541,27 @@ impl Terminal {
                     ),
             )
     }
-    fn market_row(
+    pub(super) fn market_row(
         &self,
         id: impl Into<ElementId>,
         symbol: &Symbol,
         name: &str,
         hint: &'static str,
         class: &str,
+        verified: Option<&SearchHit>,
     ) -> Stateful<Div> {
-        let active = self.chart.as_ref().filter(|c| &c.series.symbol == symbol);
+        let matching = verified
+            .zip(self.listing.as_ref())
+            .is_some_and(|(a, b)| crate::watchlist::same_listing(a, b));
+        let active = self
+            .chart
+            .as_ref()
+            .filter(|c| matching && &c.series.symbol == symbol);
+        let venue = if let Some(ccy) = verified.and_then(|hit| hit.currency.as_deref()) {
+            format!("{} · {ccy}", symbol.exchange)
+        } else {
+            symbol.exchange.clone()
+        };
         let last = active.map(|c| price(c.latest().close.to_f64()));
         let tone = active
             .map(|c| {
@@ -1585,12 +1610,7 @@ impl Terminal {
                             .truncate(),
                     ),
             )
-            .child(
-                muted(symbol.exchange.clone())
-                    .w(px(60.))
-                    .text_size(px(10.5))
-                    .truncate(),
-            )
+            .child(muted(venue).w(px(82.)).text_size(px(10.5)).truncate())
             .child(
                 muted(last.unwrap_or_else(|| hint.to_string()))
                     .text_color(rgb(tone))

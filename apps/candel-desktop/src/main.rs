@@ -7,6 +7,7 @@ mod desk;
 mod editor;
 mod glyphs;
 mod inference;
+mod market_browse;
 mod market_ui;
 mod plot;
 #[cfg(feature = "native-qa")]
@@ -82,6 +83,7 @@ struct Terminal {
     runtime: Handle,
     router: Arc<MarketRouter>,
     market_ui: market_ui::MarketUi,
+    browse: market_browse::BrowseState,
     search: Entity<TextInput>,
     composer: Entity<TextInput>,
     directory: Lane,
@@ -136,6 +138,7 @@ impl Terminal {
             runtime,
             router: Arc::new(MarketRouter::new()),
             market_ui: market_ui::MarketUi::new(cx),
+            browse: market_browse::BrowseState::new(cx),
             search,
             composer: cx.new(|cx| TextInput::new("Ask about the chart…", cx)),
             directory: Lane::default(),
@@ -192,6 +195,8 @@ impl Terminal {
             self.last_query.clear();
             self.matches.clear();
             self.active_match = None;
+            self.match_rows.clear();
+            self.search_warning = None;
             self.search_note = "Finish composing to search.".into();
             cx.notify();
             return;
