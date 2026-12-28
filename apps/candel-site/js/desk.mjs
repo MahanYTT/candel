@@ -3,6 +3,7 @@
 import {defaultCrypto,MarketError,readInstrument,instrument,history,TF,canFrame,stamp,atPrice} from './market.mjs';
 import {suggestions,getPairs,filterPairs} from './catalog.mjs';
 import {CandleChart} from './chart.mjs';
+import {changeLabel,ObservedStudies,Replay} from './studies.mjs';
 import {observed} from './decimal.mjs';
 import {nodeDirectory,nodeOfficialClose,twseEligible} from './node-reference.mjs';
 import {LocalDirectoryClient} from './us-file-client.mjs';
@@ -37,25 +38,44 @@ function frames(){const box=$('frames');box.replaceChildren();if(!selected||sele
   for(const [k,v] of Object.entries(TF)){if(!canFrame(selected,k))continue;const b=btn(v.label,()=>{if(frame!==k){frame=k;frames();load(false);}});b.dataset.interval=k;b.setAttribute('aria-pressed',String(frame===k));box.append(b);}
 }
 function ohlc(b){return b&&series?[stamp(series,b.t),'O '+observed(b,'o'),'H '+observed(b,'h'),'L '+observed(b,'l'),'C '+observed(b,'c'),'V '+(observed(b,'v')??'Not supplied')].join('  ·  '):'';}
-let chart;
-function report(bar,msg){say('readout',ohlc(bar||series?.bars.at(-1)));if(msg!=null){say('tools-message',msg);$('trend').setAttribute('aria-pressed',String(!!chart?.drawing));}}
+let chart,studies=null;
+const replay=new Replay();
+function report(bar,msg){say('readout',ohlc(bar||series?.bars[replay.count-1]));if(msg!=null){say('tools-message',msg);$('trend').setAttribute('aria-pressed',String(!!chart?.drawing));}}
 chart=new CandleChart($('chart'),report);
-function table(){const node=$('bar-table');node.replaceChildren();for(const b of (series?.bars||[]).slice(-30).reverse()){const row=el('tr');for(const v of [stamp(series,b.t),...['o','h','l','c','v'].map(k=>observed(b,k))])row.append(el('td',null,typeof v==='string'?v:atPrice(v)));node.append(row);}}
-const controlIds=['ema','volume','trend','clear-lines','zoom-in','zoom-out','fit','export'];
+function table(){const node=$('bar-table');node.replaceChildren();for(const b of (series?.bars||[]).slice(Math.max(0,replay.count-30),replay.count).reverse()){const row=el('tr');for(const v of [stamp(series,b.t),...['o','h','l','c','v'].map(k=>observed(b,k))])row.append(el('td',null,typeof v==='string'?v:atPrice(v)));node.append(row);}}
+const controlIds=['replay','ema','volume','trend','clear-lines','zoom-in','zoom-out','fit','export'];
 function clearChart(message){
-  series=null;seriesId='';chart.load(null);for(const id of controlIds)$(id).disabled=true;
+  series=null;seriesId='';studies=null;replay.reset(0);chart.load(null);$('replay-controls').hidden=true;$('study-reading').textContent='No observations loaded.';$('replay').setAttribute('aria-pressed','false');for(const id of controlIds)$(id).disabled=true;
   say('price','Not available');say('change','');say('observation','');say('readout','');say('source-status','');say('tools-message','');$('trend').setAttribute('aria-pressed','false');
   $('chart-notice').hidden=false;say('chart-notice',message);table();
 }
-function show(data,id){
-  series=data;seriesId=id;chart.load(data);$('chart-notice').hidden=true;say('chart-notice','');for(const k of controlIds)$(k).disabled=false;
-  const last=data.bars.at(-1),prev=data.bars.at(-2);
+function pointInTime(){
+  if(!series||!replay.count)return;const data=series,last=data.bars[replay.count-1],prev=data.bars[replay.count-2],s=studies.asOf(replay.count);
   say('price',observed(last,'c')+(data.currency?' '+data.currency:''));
-  say('change',prev?new Intl.NumberFormat(undefined,{style:'percent',maximumFractionDigits:2,signDisplay:'exceptZero'}).format((last.c-prev.c)/prev.c)+' vs prior bar':'No prior bar for a comparison');
-  say('observation',(data.dateOnly?'Last bar date: ':'Last bar begins: ')+stamp(data,last.t)+(data.dateOnly?' · Exchange trading date':''));
-  say('source-status',data.source+(data.observationMode==='cache'?' · Explicitly loaded saved snapshot from '+new Date(data.savedAt).toISOString():'')+' · '+data.bars.length+' source bars · Loaded '+new Date(data.fetchedAt).toISOString().replace('T',' ').slice(0,19)+' UTC. Historical bars, not a streaming quote. The latest bar may be incomplete.');
-  say('readout',ohlc(last));$('trend').setAttribute('aria-pressed','false');table();
+  say('change',prev?changeLabel(observed(last,'c'),observed(prev,'c'))+' vs prior bar':'No prior bar for a comparison');
+  say('observation',(replay.active?'Replay observation: ':data.dateOnly?'Last bar date: ':'Last bar begins: ')+stamp(data,last.t)+(data.dateOnly?' · Session date':''));
+  say('source-status',data.source+(data.observationMode==='cache'?' · Explicit saved snapshot from '+new Date(data.savedAt).toISOString():'')+
+    (replay.active?' · Historical replay, viewing '+replay.count+' of '+data.bars.length+' observations.':' · '+data.bars.length+' source bars.')+
+    ' Loaded '+new Date(data.fetchedAt).toISOString().replace('T',' ').slice(0,19)+' UTC. Historical bars, not a streaming quote.'+(replay.active?'':' The latest bar may be incomplete.'));
+  say('study-reading','As of '+stamp(data,last.t)+': EMA 20: '+(s.ema20==null?'needs 20 bars':atPrice(s.ema20))+' · RSI 14: '+
+    (s.rsi14==null?(replay.count<15?'needs 15 closes':'no price movement'):s.rsi14.toFixed(2))+' · ATR 14: '+(s.atr14==null?'needs 14 bars':atPrice(s.atr14))+
+    ' · Reported volume: '+s.reportedVolume+'/'+s.bars+' bars. Derived from this source, not a forecast.');
+  chart.volumeAvailable=s.reportedVolume>0;$('volume').disabled=!chart.volumeAvailable;$('volume').setAttribute('aria-pressed',String(chart.showVol&&chart.volumeAvailable));
+  $('ema').disabled=s.ema20==null;$('ema').setAttribute('aria-pressed',String(chart.showEma&&s.ema20!=null));
+  $('replay').setAttribute('aria-pressed',String(replay.active));say('replay',replay.active?'Exit replay':'Replay bars');$('replay-controls').hidden=!replay.active;
+  $('replay-back').disabled=replay.count<=1;$('replay-next').disabled=replay.count>=replay.total;$('replay-go').max=String(replay.total);$('replay-go').value=String(replay.count);
+  $('exchange-card').hidden=replay.active||!hostedOnNode||!twseEligible(selected);
+  say('readout',ohlc(last));$('trend').setAttribute('aria-pressed',String(chart.drawing));table();
 }
+function show(data,id){
+  series=data;seriesId=id;studies=new ObservedStudies(data.bars);replay.reset(data.bars.length);chart.load(data);$('chart-notice').hidden=true;say('chart-notice','');for(const k of controlIds)$(k).disabled=false;
+  pointInTime();
+}
+function replayFrame(n){if(!replay.active)return;replay.go(n);chart.clip(replay.count);pointInTime();}
+function toggleReplay(){if(!series)return;if(replay.active){replay.stop();}else{if(!replay.start())return;resetOfficial();}chart.clip(replay.count);pointInTime();}
+$('replay').addEventListener('click',toggleReplay);$('replay-back').addEventListener('click',()=>replayFrame(replay.count-1));$('replay-next').addEventListener('click',()=>replayFrame(replay.count+1));
+$('replay-form').addEventListener('submit',e=>{e.preventDefault();const n=Number($('replay-go').value);if(Number.isInteger(n)&&n>=1&&n<=replay.total)replayFrame(n);});
+chart.onReplayKey=k=>{if(!replay.active)return false;if(k==='ArrowLeft')replayFrame(replay.count-1);else if(k==='ArrowRight')replayFrame(replay.count+1);else if(k==='Home')replayFrame(1);else if(k==='End')replayFrame(replay.total);else return false;return true;};
 function resetOfficial(){closeGeneration++;closeRequest?.abort();closeRequest=null;officialRead=null;$('exchange-card').hidden=!hostedOnNode||!twseEligible(selected);$('exchange-close').disabled=false;$('exchange-value').replaceChildren();}
 function selectedUI(){resetOfficial();say('source-name',selected.provider==='csv'?'Local observations':selected.provider==='twelve'?'Twelve Data / listed instrument':selected.provider==='coinbase'?'Coinbase Exchange / spot':selected.provider==='twse'?'Taiwan Stock Exchange / reference':'Reference listing only');
   say('symbol',selected.symbol);say('identity',[selected.name,selected.exchange,selected.mic,selected.country,selected.currency,selected.type,selected.referenceName,selected.referenceDate].filter(Boolean).join(' · '));$('reload').disabled=!['twelve','coinbase'].includes(selected.provider);$('node-cache').hidden=!hostedOnNode||selected.provider!=='twelve'||!selected.currency;frames();renderPins();}
@@ -85,7 +105,7 @@ async function load(refresh,source='provider'){
 }
 $('reload').addEventListener('click',()=>load(true));$('node-cache').addEventListener('click',()=>load(false,'cache'));$('zoom-in').addEventListener('click',()=>chart.zoom(.8));$('zoom-out').addEventListener('click',()=>chart.zoom(1.25));$('fit').addEventListener('click',()=>chart.reset());$('trend').addEventListener('click',()=>{chart.drawMode(!chart.drawing);$('trend').setAttribute('aria-pressed',String(chart.drawing));});$('clear-lines').addEventListener('click',()=>chart.clearLines());
 for(const [id,prop] of [['ema','showEma'],['volume','showVol']]){$(id).addEventListener('click',()=>{chart[prop]=!chart[prop];$(id).setAttribute('aria-pressed',String(chart[prop]));chart.paint();});}
-$('export').addEventListener('click',()=>{if(series)saveCsv(series,selected.symbol+'_'+frame);});
+$('export').addEventListener('click',()=>{if(series)saveCsv(replay.active?{...series,bars:series.bars.slice(0,replay.count)}:series,selected.symbol+'_'+frame+(replay.active?'_replay':''));});
 $('key-form').addEventListener('submit',e=>{e.preventDefault();const input=$('key'),k=input.value.trim();input.value='';if(!window.isSecureContext){say('key-state','Use an HTTPS page or localhost before connecting a key.');return;}
   if(!k||k.length>256||/\s|[\x00-\x1f\x7f]/.test(k)){say('key-state','Enter a nonempty key without spaces.');return;}
   hasKey=k;say('key-state','Key in memory for this tab. The provider verifies it on a price request.');if(selected.provider==='twelve')load(false);

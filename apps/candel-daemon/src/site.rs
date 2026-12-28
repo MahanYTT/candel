@@ -107,6 +107,10 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
             file!("js/us-file-client.mjs", "text/javascript; charset=utf-8"),
         )
         .route(
+            "/js/studies.mjs",
+            file!("js/studies.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
             "/js/node-reference.mjs",
             file!("js/node-reference.mjs", "text/javascript; charset=utf-8"),
         )
