@@ -68,9 +68,11 @@ def free_port():
 
 
 @contextlib.contextmanager
-def serve(daemon, state, port, smtp):
+def serve(daemon, state, port, smtp, public_demo=False):
     env = {k: os.environ[k] for k in ("PATH","SystemRoot","WINDIR","TEMP","TMP","TMPDIR") if k in os.environ}
     env.update(CANDEL_DATA_DIR=str(state), CANDEL_BIND=f"127.0.0.1:{port}", TOKIO_WORKER_THREADS="2")
+    if public_demo:
+        env["TWELVE_DATA_API_KEY"]="demo" # public vendor example, not an operator secret
     if smtp is not None:
         env.update(CANDEL_MAILCOW_HOST="127.0.0.1", CANDEL_MAILCOW_PORT=str(smtp),
                    CANDEL_MAILCOW_TLS_MODE="plain", CANDEL_MAILCOW_FROM="test-sender@example.test")
