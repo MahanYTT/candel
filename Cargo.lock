@@ -1127,6 +1127,7 @@ name = "candel-store"
 version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
+ "chrono",
  "thiserror 2.0.21",
 ]
 

@@ -6,6 +6,6 @@ pub mod atomic_file;
 pub mod gaps;
 pub mod local_store;
 
-pub use aggregator::{BarAggregator, BarUpdate};
+pub use aggregator::{AggregationError, BarAggregator, BarUpdate};
 pub use gaps::{detect_gaps, TimeGap};
 pub use local_store::{LocalCandleStore, StoreError};
