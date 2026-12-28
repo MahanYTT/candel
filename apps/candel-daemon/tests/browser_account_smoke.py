@@ -39,6 +39,8 @@ class TestSMTP(socketserver.StreamRequestHandler):
             if body:
                 if line.rstrip() != b".":
                     m = re.fullmatch(rb"Subject: ([0-9]{6}) is your Candel verification code", line.rstrip())
+                    if not m:
+                        m = re.fullmatch(rb"Recovery code: ([0-9]{8})", line.rstrip())
                     if m:
                         code = m[1].decode("ascii")
                     continue
@@ -163,13 +165,48 @@ def run(daemon, browser_executable):
                     page.locator("#account-panel > summary").click()
                 page.locator("#account-check").click()
                 text_appears(page,"signed in on this node as browser fixture")
+                # A second isolated browser starts signed out. Exercise the
+                # actual UI without supplying a bearer/OTP through JS or a
+                # synthetic API response, then recheck the first session.
+                second=browser.new_context(viewport={"width":1280,"height":850})
+                second.route("**/*",lambda route:route.continue_() if urlsplit(route.request.url).hostname=="127.0.0.1" else route.abort())
+                recovery=second.new_page()
+                recovery.on("pageerror",lambda e:errors.append(str(e)))
+                recovery.goto(base+"/app/",wait_until="domcontentloaded")
+                recovery.locator("#account-panel > summary").click()
+                text_appears(recovery,"no active account session")
+                recovery.locator("#auth-mode").select_option("recovery/request")
+                recovery.locator("#auth-email").fill(email)
+                recovery.locator("#account-do").click()
+                text_appears(recovery,"if this email belongs")
+                reset_code=mail.codes.get(timeout=8)
+                assert len(reset_code)==8
+                new_password="Replacement browser fixture only 2026"
+                recovery.locator("#auth-code").fill(reset_code)
+                recovery.locator("#auth-password").fill(new_password)
+                recovery.locator("#account-do").click()
+                text_appears(recovery,"password changed")
+                assert not any(c["name"]=="candel_session" for c in second.cookies())
+                page.locator("#account-check").click()
+                text_appears(page,"no active account session")
+                page.locator("#auth-mode").select_option("login")
+                page.locator("#auth-email").fill(email)
+                page.locator("#auth-password").fill(password)
+                page.locator("#account-do").click()
+                text_appears(page,"not accepted")
+                page.locator("#auth-password").fill(new_password)
+                page.locator("#account-do").click()
+                text_appears(page,"signed in on this node as browser fixture")
+                persisted=recovery.evaluate("JSON.stringify([Object.entries(localStorage),Object.entries(sessionStorage),document.cookie])")
+                assert all(secret not in persisted for secret in [new_password,email,reset_code])
+                second.close()
                 page.locator("#account-signout").click()
                 text_appears(page,"signed out")
                 assert not any(c["name"]=="candel_session" for c in ctx.cookies())
                 page.locator("#account-check").click()
                 text_appears(page,"no active account session")
                 assert not errors, "uncaught page error on actual node"
-                print("PASS actual mobile: registration + loopback SMTP + HttpOnly verification; shell cached without API; offline actions disabled; reconnection, restart and logout verified")
+                print("PASS actual mobile: registration + loopback SMTP + HttpOnly verification; shell cached without API; offline actions disabled; reconnection, restart, separate 8-digit recovery, other-session revocation, old password rejection, new sign-in and logout verified")
             ctx.close()
         finally:
             browser.close()
