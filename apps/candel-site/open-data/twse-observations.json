@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "source": "twse_open_data",
+  "dataset_url": "https://data.gov.tw/en/datasets/11549",
+  "issuer_dataset_url": "https://data.gov.tw/en/datasets/18419",
+  "issuer_resource_url": "https://mopsfin.twse.com.tw/opendata/t187ap03_L.csv",
+  "license_url": "https://data.gov.tw/en/license",
+  "reference_url": "https://www.openfigi.com/api/documentation",
+  "reference_use_url": "https://www.openfigi.com/about/benefits",
+  "reference_attribution": "Trading-venue FIGIs: OpenFIGI (Bloomberg). Exact ticker, XTAI, equity class and TWD were verified through separate filtered and unfiltered public mappings. OpenFIGI did not supply these prices or issuer names.",
+  "listings": [
+    {
+      "symbol": "2330",
+      "exchange": "TWSE",
+      "mic_code": "XTAI",
+      "currency": "TWD",
+      "instrument_type": "Common Stock",
+      "name": "台灣積體電路製造股份有限公司",
+      "short_name": "台積電",
+      "short_name_en": "TSMC",
+      "listed_on": "1994-09-05",
+      "issuer_report_date": "2026-12-28",
+      "issuer_checked_at": "2026-12-28T20:25:11Z",
+      "venue_figi": "BBG000BN2JD8",
+      "reference_checked_at": "2026-12-28T20:25:11Z",
+      "sessions": [
+        {
+          "date": "2026-12-24",
+          "open": "2100.00",
+          "high": "2140.00",
+          "low": "2095.00",
+          "close": "2120.00",
+          "volume": "14879244",
+          "transactions": "48587",
+          "volume_unit": "shares",
+          "retrieved_at": "2026-12-28T20:25:13Z",
+          "dataset_url": "https://data.gov.tw/en/datasets/11549",
+          "resource_url": "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
+        },
+        {
+          "date": "2026-12-28",
+          "open": "2100.00",
+          "high": "2135.00",
+          "low": "2090.00",
+          "close": "2120.00",
+          "volume": "19343792",
+          "transactions": "49351",
+          "volume_unit": "shares",
+          "retrieved_at": "2026-12-28T20:25:14Z",
+          "dataset_url": "https://data.gov.tw/en/datasets/11549",
+          "resource_url": "https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data"
+        }
+      ]
+    },
+    {
+      "symbol": "1623",
+      "exchange": "TWSE",
+      "mic_code": "XTAI",
+      "currency": "TWD",
+      "instrument_type": "Common Stock",
+      "name": "大東電業廠股份有限公司",
+      "short_name": "大東電",
+      "short_name_en": "TEWC",
+      "listed_on": "2026-01-22",
+      "issuer_report_date": "2026-12-28",
+      "issuer_checked_at": "2026-12-28T20:25:11Z",
+      "venue_figi": "BBG01MZFC0C1",
+      "reference_checked_at": "2026-12-28T20:25:11Z",
+      "sessions": [
+        {
+          "date": "2026-12-24",
+          "open": "181.00",
+          "high": "183.00",
+          "low": "177.00",
+          "close": "180.00",
+          "volume": "49528",
+          "transactions": "758",
+          "volume_unit": "shares",
+          "retrieved_at": "2026-12-28T20:25:13Z",
+          "dataset_url": "https://data.gov.tw/en/datasets/11549",
+          "resource_url": "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
+        },
+        {
+          "date": "2026-12-28",
+          "open": "175.50",
+          "high": "178.50",
+          "low": "170.50",
+          "close": "177.00",
+          "volume": "62171",
+          "transactions": "111",
+          "volume_unit": "shares",
+          "retrieved_at": "2026-12-28T20:25:14Z",
+          "dataset_url": "https://data.gov.tw/en/datasets/11549",
+          "resource_url": "https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data"
+        }
+      ]
+    }
+  ],
+  "generated_at": "2026-12-28T20:25:14Z",
+  "attribution": "Source: Taiwan Stock Exchange Corporation; Securities and Futures Bureau, Financial Supervisory Commission, Taiwan (2026), Daily Trading Information of Listed Stocks (TWSE STOCK_DAY_ALL, Taiwan Government Open Data Platform 11549) and Basic Information of Listed Companies (TWSE t187ap03_L, dataset 18419). Selected records, dates and column names normalized by Candel. Made available under the Open Government Data License, version 1.0; no endorsement implied."
+}
