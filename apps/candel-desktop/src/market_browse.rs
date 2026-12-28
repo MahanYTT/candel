@@ -14,6 +14,7 @@ pub(super) struct BrowseState {
     source: CatalogSource,
     pub(super) issuer_query: Entity<TextInput>,
     issuer_applied: String,
+    pub(super) first_hit: gpui::FocusHandle,
     info_open: bool,
     pub jump: Entity<TextInput>,
     lane: Lane,
@@ -43,6 +44,7 @@ impl BrowseState {
             source: CatalogSource::Market,
             issuer_query: cx.new(|cx| TextInput::new("Issuer code or name", cx)),
             issuer_applied: String::new(),
+            first_hit: cx.focus_handle().tab_index(0).tab_stop(true),
             info_open: false,
 
             lane: Lane::default(),
@@ -84,6 +86,37 @@ impl Terminal {
         self.browse.lane.stop();
         self.browse.error = "Directory request cancelled.".into();
         true
+    }
+    pub(super) fn focus_taiwan_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.presentation(desk::Panel::Markets, w, cx);
+        self.switch_catalog(CatalogSource::TaiwanIssuers, w, cx);
+        self.browse
+            .issuer_query
+            .read(cx)
+            .focus_handle(cx)
+            .focus(w, cx);
+        cx.notify();
+    }
+    pub(super) fn focus_issuer_result(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.browse.source != CatalogSource::TaiwanIssuers {
+            return;
+        }
+        if self.browse.issuer_query.read(cx).content.trim() != self.browse.issuer_applied
+            || !self.browse.attempted
+        {
+            self.filter_taiwan_issuers(cx);
+            return;
+        }
+        if self.browse.lane.task.is_none()
+            && self.browse.error.is_empty()
+            && self
+                .browse
+                .page
+                .as_ref()
+                .is_some_and(|p| !p.hits.is_empty())
+        {
+            self.browse.first_hit.focus(w, cx);
+        }
     }
     pub(super) fn file_browse_mode(&mut self) {
         self.browse.source = CatalogSource::Market;
@@ -422,6 +455,7 @@ impl Terminal {
                             &hit.kind,
                             Some(hit),
                         )
+                        .when(index == 0, |r| r.track_focus(&self.browse.first_hit))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if s.browse.lane.generation == expected_generation
                                 && kind_for(s.desk.filter) == Some(kind)

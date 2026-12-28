@@ -818,6 +818,13 @@ impl Terminal {
                 self.select_result(index, cx);
             }
             cx.stop_propagation();
+        } else if issuer_focused
+            && !self.results_open
+            && key == "down"
+            && self.browse.issuer_query.read(cx).marked_range.is_none()
+        {
+            self.focus_issuer_result(w, cx);
+            cx.stop_propagation();
         } else if key == "enter" {
             if issuer_focused && !self.results_open {
                 self.filter_taiwan_issuers(cx);
@@ -876,6 +883,7 @@ impl Terminal {
                 "right" => self.scroll(1, 1.),
                 "d" if m.alt => self.presentation(Panel::Details, w, cx),
                 "r" if m.alt => self.desk_action(Drawer::Replay),
+                "t" if m.alt && m.shift => self.focus_taiwan_search(w, cx),
                 "t" if m.alt => self.tool(Some(Guide::Trend)),
                 "h" if m.alt => self.tool(Some(Guide::Horizontal)),
                 "delete" if self.desk.objects.is_some() => {
@@ -1552,6 +1560,14 @@ impl Terminal {
                         .child(muted(hit.source.clone()));
                     return frame.child(if self.equity_listing().is_some() {
                         pane.child(self.quote_panel(cx))
+                            .when(!Self::history_allowed(hit), |p| {
+                                p.child(
+                                    button("details-find-priced", "Find priced listing", false)
+                                        .on_click(cx.listener(|s, _, w, cx| {
+                                            s.find_reference_pricing(w, cx)
+                                        })),
+                                )
+                            })
                     } else {
                         pane.child(muted(Self::reference_notice(hit))).child(
                             button("details-find-priced", "Find priced listing", false).on_click(

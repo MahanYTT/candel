@@ -352,18 +352,16 @@ impl Terminal {
     fn reference_notice(hit: &SearchHit) -> String {
         let currency = hit.currency.as_deref().unwrap_or("not supplied");
         let extra = if Self::twse_allowed(hit) {
-            " An official Taiwan Stock Exchange published close is available under Details."
+            " You can request the Taiwan Stock Exchange published close under Details."
+        } else if candel_feed::twse_openfigi_eligible(hit) {
+            " Details offers an optional OpenFIGI listing check and an official dated Taiwan Stock Exchange close."
         } else {
             ""
         };
         format!("This directory record identifies {} ({}; currency {}). Its source does not verify a priced chart. No price request was sent. Open a matching market-data listing to check history.{}",hit.symbol,if hit.kind.is_empty(){"classification not supplied"}else{&hit.kind},currency,extra)
     }
     fn open_listing(&mut self, hit: SearchHit, cx: &mut Context<Self>) {
-        if !self.listing.as_ref().is_some_and(|prior| {
-            prior.symbol == hit.symbol
-                && prior.currency == hit.currency
-                && prior.reference_provider == hit.reference_provider
-        }) {
+        if self.listing.as_ref() != Some(&hit) {
             self.market_ui.clear_quote();
         }
         self.listing = Some(hit);
@@ -1018,9 +1016,15 @@ fn main() {
     #[cfg(feature = "native-qa")]
     let live_twse = std::env::args_os().any(|arg| arg == "--live-public-twse");
     #[cfg(feature = "native-qa")]
-    if (live_market || live_twse)
+    let live_figi = std::env::args_os().any(|arg| arg == "--live-public-twse-openfigi");
+    #[cfg(feature = "native-qa")]
+    if (live_market || live_twse || live_figi)
         && (!verify
-            || (live_market && live_twse)
+            || [live_market, live_twse, live_figi]
+                .into_iter()
+                .filter(|v| *v)
+                .count()
+                != 1
             || std::env::var_os("TWELVE_DATA_API_KEY").is_some()
             || std::env::var_os("CANDEL_DATA_DIR")
                 .filter(|p| !p.is_empty())
@@ -1105,9 +1109,9 @@ fn main() {
                     .expect("Native draw");
                 #[cfg(feature = "native-qa")]
                 {
-                    if live_twse {
+                    if live_twse || live_figi {
                         app_status.store(
-                            qa_twse::run(handle, cx).await,
+                            qa_twse::run(handle, cx, live_figi).await,
                             std::sync::atomic::Ordering::Release,
                         );
                     } else if live_market {

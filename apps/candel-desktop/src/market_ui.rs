@@ -3,13 +3,45 @@ use super::view::{bold, button, col, input, muted, primary, row};
 use super::*;
 use candel_feed::{StockKeySource, StockQuote};
 use gpui::{Div, Stateful};
+// A verified reference belongs to this user-requested observation only. Do not
+// mutate the underlying directory row, currency, watchlist or chart identity.
+enum NativeClose {
+    Exact(candel_feed::PublishedClose),
+    Verified(Box<candel_feed::OpenFigiTwseClose>),
+}
+impl NativeClose {
+    fn published(&self) -> &candel_feed::PublishedClose {
+        match self {
+            Self::Exact(q) => q,
+            Self::Verified(v) => &v.published,
+        }
+    }
+    fn matches(&self, hit: &SearchHit) -> bool {
+        let q = self.published();
+        q.symbol == hit.symbol
+            && q.mic_code == hit.symbol.exchange
+            && match self {
+                Self::Exact(_) => {
+                    Terminal::twse_allowed(hit)
+                        && Some(q.currency.as_str()) == hit.currency.as_deref()
+                        && q.instrument_type == hit.kind
+                }
+                Self::Verified(v) => {
+                    candel_feed::twse_openfigi_eligible(hit)
+                        && q.currency == "TWD"
+                        && q.instrument_type == "Common Stock"
+                        && !v.venue_figi.is_empty()
+                }
+            }
+    }
+}
 pub(super) struct MarketUi {
     pub key_input: Entity<TextInput>,
     pub(super) quote_focus: gpui::FocusHandle,
     pub access_open: bool,
     pub(super) twse_focus: gpui::FocusHandle,
     twse_lane: Lane,
-    twse: Option<candel_feed::PublishedClose>,
+    twse: Option<NativeClose>,
     twse_error: String,
     access_note: String,
     quote_lane: Lane,
@@ -57,9 +89,16 @@ impl MarketUi {
     pub(super) fn qa_twse(&self) -> (bool, Option<&candel_feed::PublishedClose>, &str) {
         (
             self.twse_lane.task.is_some(),
-            self.twse.as_ref(),
+            self.twse.as_ref().map(NativeClose::published),
             &self.twse_error,
         )
+    }
+    #[cfg(feature = "native-qa")]
+    pub(super) fn qa_twse_reference(&self) -> Option<&candel_feed::OpenFigiTwseClose> {
+        match self.twse.as_ref() {
+            Some(NativeClose::Verified(v)) => Some(v),
+            _ => None,
+        }
     }
     pub fn clear_quote(&mut self) {
         self.twse_lane.stop();
@@ -167,9 +206,11 @@ impl Terminal {
             .child(muted("On restart, Candel checks TWELVE_DATA_API_KEY again. An offline CSV or a supported public crypto pair does not need a stock key."))
     }
     pub(super) fn equity_listing(&self) -> Option<&SearchHit> {
-        self.listing
-            .as_ref()
-            .filter(|h| h.market_provider_id() == Some("twelve") || Self::twse_allowed(h))
+        self.listing.as_ref().filter(|h| {
+            h.market_provider_id() == Some("twelve")
+                || Self::twse_allowed(h)
+                || candel_feed::twse_openfigi_eligible(h)
+        })
     }
     fn fetch_quote(&mut self, cx: &mut Context<Self>) {
         if self.market_ui.quote_lane.task.is_some() {
@@ -234,7 +275,10 @@ impl Terminal {
             .equity_listing()
             .is_some_and(|h| h.market_provider_id() == Some("twelve"))
         {
-            return if self.equity_listing().is_some_and(Self::twse_allowed) {
+            return if self
+                .equity_listing()
+                .is_some_and(|h| Self::twse_allowed(h) || candel_feed::twse_openfigi_eligible(h))
+            {
                 self.twse_panel(cx)
             } else {
                 col().child(muted(
@@ -338,7 +382,7 @@ impl Terminal {
         }
         let Some(hit) = self
             .equity_listing()
-            .filter(|h| Self::twse_allowed(h))
+            .filter(|h| Self::twse_allowed(h) || candel_feed::twse_openfigi_eligible(h))
             .cloned()
         else {
             return;
@@ -346,10 +390,15 @@ impl Terminal {
         let expected = hit.clone();
         let router = self.router.clone();
         let job = self.runtime.spawn(async move {
-            router
-                .fetch_twse_close(&hit)
-                .await
-                .map_err(|e| e.to_string())
+            if candel_feed::twse_openfigi_eligible(&hit) {
+                router
+                    .fetch_twse_close_via_openfigi(&hit.symbol)
+                    .await
+                    .map(|q| NativeClose::Verified(Box::new(q)))
+            } else {
+                router.fetch_twse_close(&hit).await.map(NativeClose::Exact)
+            }
+            .map_err(|e| e.to_string())
         });
         let id = self.market_ui.twse_lane.begin(job.abort_handle());
         self.market_ui.twse_error.clear();
@@ -357,9 +406,9 @@ impl Terminal {
         cx.spawn(async move|entity,cx|{
             let outcome=job.await.unwrap_or_else(|_|Err("Exchange close request interrupted.".into()));
             let _=entity.update(cx,|s,cx|{
-                if !s.market_ui.twse_lane.finish(id) || !s.equity_listing().is_some_and(|h|Self::twse_allowed(h)&&crate::watchlist::same_listing(h,&expected)){return;}
+                if !s.market_ui.twse_lane.finish(id) || s.equity_listing()!=Some(&expected){return;}
                 match outcome {
-                    Ok(q) if q.symbol==expected.symbol && q.mic_code==expected.symbol.exchange && Some(q.currency.as_str())==expected.currency.as_deref() && q.instrument_type==expected.kind => s.market_ui.twse=Some(q),
+                    Ok(q) if q.matches(&expected) => s.market_ui.twse=Some(q),
                     Ok(_)=>s.market_ui.twse_error="The public source returned another listing, type or currency. Close withheld.".into(),
                     Err(msg)=>s.market_ui.twse_error=msg,
                 }
@@ -369,11 +418,34 @@ impl Terminal {
     }
     fn twse_panel(&self, cx: &mut Context<Self>) -> Div {
         let state = &self.market_ui;
-        let mut pane=col().gap_2().pt_2().child(bold("Taiwan Stock Exchange")).child(muted("Official published session close for this TWD listing. No stock key required. Not a current quote or chart history."));
-        if let Some(q) = &state.twse {
+        let verify = self
+            .equity_listing()
+            .is_some_and(candel_feed::twse_openfigi_eligible);
+        let mut pane=col().gap_2().pt_2().child(bold("Taiwan Stock Exchange")).child(muted(if verify {
+            "This issuer record alone does not establish a trading currency or security class. On request, OpenFIGI checks the venue-specific TWD common stock, then TWSE supplies its dated close. No stock key, live quote or historical chart."
+        } else {
+            "Official published session close for this TWD listing. No stock key required. Not a current quote or chart history."
+        }));
+        if let Some(result) = &state.twse {
+            let q = result.published();
             pane=pane.child(bold(format!("{} {} · {}",q.close_decimal,q.currency,q.symbol)))
                 .child(muted(format!("Trading session {} (Asia/Taipei) · {}",q.session_date,q.mic_code)))
                 .child(muted(format!("Source snapshot retrieved {}. No minute price or prior close is provided by this source.",timestamp(q.received_at_s))));
+        }
+        if let Some(NativeClose::Verified(ref verified)) = state.twse {
+            pane = pane
+                .child(muted(format!(
+                    "{}: {} · venue FIGI {}",
+                    verified.reference_provider, verified.reference_name, verified.venue_figi
+                )))
+                .child(muted(format!(
+                    "TWSE security: {} · listing identity checked {}",
+                    verified.official_name,
+                    timestamp(verified.published.reference_checked_at_s)
+                )))
+                .child(muted(
+                    "Applies to this observation only. The original issuer record is unchanged.",
+                ));
         }
         if !state.twse_error.is_empty() {
             pane = pane.child(muted(format!(
@@ -388,7 +460,11 @@ impl Terminal {
         }
         if state.twse_lane.task.is_some() {
             pane = pane
-                .child(muted("Checking the published exchange close."))
+                .child(muted(if verify {
+                    "Verifying the TWD listing and checking the published close."
+                } else {
+                    "Checking the published exchange close."
+                }))
                 .child(
                     button("stop-twse-close", "Cancel close request", false).on_click(cx.listener(
                         |s, _, _, cx| {
@@ -402,7 +478,11 @@ impl Terminal {
             pane = pane.child(
                 button(
                     "request-twse-close",
-                    if state.twse.is_some() {
+                    if verify && state.twse.is_none() {
+                        "Verify TWD listing & show TWSE close"
+                    } else if verify {
+                        "Recheck listing & close"
+                    } else if state.twse.is_some() {
                         "Refresh exchange close"
                     } else {
                         "Get published close"
@@ -411,6 +491,23 @@ impl Terminal {
                 )
                 .track_focus(&state.twse_focus)
                 .on_click(cx.listener(|s, _, _, cx| s.request_twse(cx))),
+            );
+        }
+        if verify {
+            pane = pane.child(muted(candel_feed::OPENFIGI_ATTRIBUTION)).child(
+                row()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        button("openfigi-source", "OpenFIGI reference ↗", false).on_click(
+                            cx.listener(|_, _, _, cx| {
+                                cx.open_url(candel_feed::OPENFIGI_REFERENCE_URL)
+                            }),
+                        ),
+                    )
+                    .child(button("openfigi-use", "OpenFIGI use ↗", false).on_click(
+                        cx.listener(|_, _, _, cx| cx.open_url(candel_feed::OPENFIGI_USE_URL)),
+                    )),
             );
         }
         pane.child(muted(candel_feed::TWSE_ATTRIBUTION)).child(
