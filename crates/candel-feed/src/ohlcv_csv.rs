@@ -169,9 +169,10 @@ pub fn parse_observed_ohlcv_csv(
         "date"|"timestamp"|"datetime"=>None,
         _=>return Err(invalid("Use Date, timestamp_s, timestamp_ms, timestamp_us, timestamp_ns or explicit-offset RFC3339 timestamps")),
     };
-    let max_time = (DateTime::<Utc>::from(SystemTime::now()) + chrono::TimeDelta::seconds(60))
-        .timestamp_nanos_opt()
-        .ok_or_else(|| invalid("cannot validate against the current clock"))?;
+    let max_time = (DateTime::<Utc>::from(SystemTime::now())
+        + chrono::TimeDelta::seconds(if date_basis { 14 * 3600 } else { 60 }))
+    .timestamp_nanos_opt()
+    .ok_or_else(|| invalid("cannot validate against the current clock"))?;
     let mut bars = Vec::new();
     for (i, line) in lines.enumerate() {
         if line.trim().is_empty() {
