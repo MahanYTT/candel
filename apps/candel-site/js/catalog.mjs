@@ -1,58 +1,236 @@
 /* Candel - Copyright (C) 2026 MahanYTT. AGPL-3.0-or-later; see LICENSE and NOTICE. */
-/* Candel | AGPL-3.0-or-later. Directory metadata is not evidence of price entitlements. */
-import {TD,CB,MarketError,fetchSource,mapTD,instrument,textField,defaultCrypto} from './market.mjs';
-function parseQuery(raw){const q=textField(raw,130);if(!q)throw new MarketError('query','Enter a symbol or company name.');const segments=q.split('@');if(segments.length>2||!segments[0].trim()||(segments.length>1&&!segments[1].trim()))throw new MarketError('query','Use symbol@MIC or enter a company name.');return {term:segments[0].trim(),venue:segments[1]?.trim().toUpperCase()||''};}
-function same(row,venue){return !venue||row.mic.toUpperCase()===venue||row.exchange.toUpperCase()===venue;}
-export const canon=s=>s.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().trim();
-export function parseRows(raw,sep=',',limit=350000){
-  if(typeof raw!=='string')throw new MarketError('format','Expected textual data.');
-  raw=raw.replace(/^\uFEFF/,'');let out=[],row=[],cell='',quoted=false,closed=false;
-  const finish=()=>{row.push(cell);if(row.some(s=>s.length>0))out.push(row);if(out.length>limit)throw new MarketError('size','Too many rows in this source.');cell='';row=[];closed=false;};
-  for(let i=0;i<raw.length;i++){
-    const c=raw[i];if(quoted){if(c==='"'){if(raw[i+1]==='"'){cell+='"';i++;}else{quoted=false;closed=true;}}else cell+=c;continue;}
-    if(c===sep){row.push(cell);cell='';closed=false;}else if(c==='\r'||c==='\n'){if(c==='\r'&&raw[i+1]==='\n')i++;finish();}
-    else if(c==='"'&&!cell&&!closed){quoted=true;}
-    else if(closed||c==='"'){throw new MarketError('format','Malformed quoted field in the source data.');}
-    else cell+=c;
-  }
-  if(quoted)throw new MarketError('format','Incomplete quoted source data.');if(cell||row.length||closed)finish();
-  return out;
-}
-export function unpackDirectory(csv,kind){
-  const rows=parseRows(csv,';'),headers=rows.shift()||[],idx=k=>headers.indexOf(k),indexes=['symbol','name','currency','exchange','mic_code','country'].map(idx);
-  if(indexes.some(n=>n<0)||!rows.length)throw new MarketError('format','The reference directory is missing fields or rows.');
-  const typeIndex=idx('type'),out=[];let skipped=0;
-  for(const row of rows){const [s,n,c,x,m,co]=indexes.map(i=>row[i]);if(!s||!n||!x){skipped++;continue;}const item=instrument('twelve',s,n,x,m,co,c,typeIndex>=0?row[typeIndex]:(kind==='etf'?'ETF':'Listed security'));if(!item){skipped++;continue;}out.push([item.symbol,item.name,item.currency,item.exchange,item.mic,item.country,item.type]);}
-  if(!out.length)throw new MarketError('empty','This directory contains no usable listings.');
-  return {rows:out,skipped,asOf:Date.now()};
-}
-const packedToItem=r=>instrument('twelve',r[0],r[1],r[3],r[4],r[5],r[2],r[6]);
-export function searchDirectory(groups,raw,page=0,pageSize=30){
-  const {term,venue}=parseQuery(raw),q=canon(term);const ranked=[[],[],[],[]],seen=new Set();let duplicates=0;
-  for(const g of groups){
-    for(const row of g.rows){
-      if(venue&&row[3].toUpperCase()!==venue&&row[4].toUpperCase()!==venue)continue;
-      const s=canon(row[0]),n=canon(row[1]);let tier;
-      if(s===q)tier=0;else if(s.startsWith(q))tier=1;else if(n.startsWith(q))tier=2;else if(n.includes(q)||s.includes(q))tier=3;else continue;
-      const key=JSON.stringify([row[0],row[3],row[4],row[2]]);if(seen.has(key)){duplicates++;continue;}seen.add(key);ranked[tier].push(row);
+import {TD, CB, MarketError, fetchSource, providerFailure, retryAt, instrument, textField} from './market.mjs';
+
+// Source exchange suffixes are input notation only. A matching provider row
+// must still confirm the listing. Never strip leading zeros or synthesize an ID.
+const suffixes=Object.freeze({
+  AS:'XAMS',PA:'XPAR',BR:'XBRU',LS:'XLIS',L:'XLON',DE:'XETR',F:'XFRA',MI:'XMIL',
+  ST:'XSTO',CO:'XCSE',HE:'XHEL',OL:'XOSL',SW:'XSWX',VI:'XWBO',TO:'XTSE',V:'XTSX',
+  AX:'XASX',HK:'XHKG',T:'XJPX',TW:'XTAI',TWO:'ROCO',KS:'XKRX',KQ:'XKOS',
+  BO:'XBOM',NS:'XNSE',SI:'XSES',SS:'XSHG',SZ:'XSHE',SA:'BVMF'
+});
+export const canon=s=>String(s).normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().trim();
+const nameKey=s=>/[^\x00-\x7f]/.test(s)?canon(s).replace(/[^\p{L}\p{N}]+/gu,''):s.toLowerCase().replace(/[^a-z0-9]+/g,'');
+const tickerKey=s=>s.toLowerCase().replaceAll('-','.');
+const validTicker=s=>typeof s==='string' && s===s.trim() && s.length>0 && s.length<=64 &&
+  /[A-Za-z0-9]/.test(s) && /^[A-Za-z0-9._^ &@!+/'-]+$/.test(s) && !s.startsWith('/') && !s.endsWith('/') && !s.includes('//');
+const validVenue=s=>typeof s==='string' && s===s.trim() && /^[A-Za-z0-9 ._-]{1,50}$/.test(s) && /[A-Za-z0-9]/.test(s);
+const validText=(s,max=512)=>typeof s==='string' && s.length<=max && !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(s);
+const stockTypes=new Set(['Stock','Common Stock','ETF','Preferred Stock','REIT','American Depositary Receipt','Global Depositary Receipt',
+  'Depositary Receipt','Closed-end Fund','Trust','Limited Partnership']);
+const sameVenue=(x,m,want)=>!want||(typeof x==='string'&&typeof m==='string'&&(x.toUpperCase()===want||m.toUpperCase()===want||(want==='XNAS'&&x.toUpperCase()==='NASDAQ')));
+const comparison=(a,b)=>a<b?-1:a>b?1:0;
+const upperTicker=s=>/[a-z]/.test(s)?s.toUpperCase():s;
+
+export function parseQuery(raw){
+  const q=textField(raw,256);
+  if(!q||!validText(q))throw new MarketError('query','Enter a company name, ticker or EXCHANGE:TICKER.');
+  let term=q,venue='';
+  if(q.includes(':')){
+    const parts=q.split(':');if(parts.length!==2)throw new MarketError('query','Use EXCHANGE:TICKER.');
+    venue=parts[0].trim().toUpperCase();term=parts[1].trim();
+    if(!validVenue(venue)||!validTicker(term))throw new MarketError('query','Use EXCHANGE:TICKER.');
+  } else {
+    // Support legacy SYMBOL@MIC without splitting literal provider tickers such
+    // as 1401@F. Use EXCHANGE:TICKER for any ambiguous @ or . suffix.
+    const at=q.lastIndexOf('@');
+    if(at>=0 && (!q.slice(0,at).trim()||!q.slice(at+1).trim()))throw new MarketError('query','Use a full ticker or SYMBOL@MIC.');
+    const tail=at<0?'':q.slice(at+1).trim().toUpperCase();
+    if(at>=0 && tail.length>=2 && validVenue(tail) && validTicker(q.slice(0,at).trim())){
+      venue=tail;term=q.slice(0,at).trim();
+    } else {
+      const dot=q.lastIndexOf('.');
+      if(dot>0 && validTicker(q.slice(0,dot)) && Object.hasOwn(suffixes,q.slice(dot+1).toUpperCase())){
+        term=q.slice(0,dot);venue=suffixes[q.slice(dot+1).toUpperCase()];
+      }
     }
   }
-  const combined=ranked.flat();const validPage=Math.max(0,Math.min(Math.floor(Number(page)||0),Math.max(0,Math.ceil(combined.length/pageSize)-1)));
-  return {items:combined.slice(validPage*pageSize,(validPage+1)*pageSize).map(packedToItem),total:combined.length,page:validPage,pageSize,duplicates};
+  const folded=nameKey(term);if(!folded)throw new MarketError('query','Enter a company name or ticker.');
+  return {term,venue,folded,upper:upperTicker(term),ticker:tickerKey(term),terms:canon(term).split(/[^\p{L}\p{N}]+/gu).filter(s=>s.length>=2)};
 }
-export function parseSuggestions(data,venue=''){
-  if(!data||(!Array.isArray(data.data)))throw new MarketError('format','The listing source did not return results.');
-  const items=[],seen=new Set();
-  for(const o of data.data){const i=mapTD(o);if(!i||seen.has(i.id)||!same(i,venue))continue;items.push(i);seen.add(i.id);}
-  return items;
+
+// Parse one physical document incrementally: no second 225k-row copy while
+// transforming a directory. RFC-style quoting, escaped quotes and embedded
+// line breaks are supported. Refuse malformed/oversized records explicitly.
+function visitRows(raw,sep,limit,visit){
+  if(typeof raw!=='string'||typeof sep!=='string'||sep.length!==1)throw new MarketError('format','Expected textual data.');
+  let i=raw.charCodeAt(0)===0xfeff?1:0,count=0;
+  while(i<raw.length){
+    const row=[],start=i;
+    for(;;){
+      if(row.length>=128)throw new MarketError('size','Too many columns in this source.');
+      let cell;
+      if(raw[i]==='"'){
+        let from=++i,parts=null;
+        for(;;){
+          const j=raw.indexOf('"',i);
+          if(j<0)throw new MarketError('format','Incomplete quoted source data.');
+          if(j-start>65536)throw new MarketError('size','A source row exceeds the size limit.');
+          if(raw[j+1]==='"'){(parts??=[]).push(raw.slice(from,j),'"');i=j+2;from=i;continue;}
+          cell=parts?(parts.push(raw.slice(from,j)),parts.join('')):raw.slice(from,j);
+          i=j+1;break;
+        }
+        if(i<raw.length && raw[i]!==sep && raw[i]!=='\r' && raw[i]!=='\n')throw new MarketError('format','Malformed quoted field in the source data.');
+      }else{
+        const from=i;
+        while(i<raw.length && raw[i]!==sep && raw[i]!=='\r' && raw[i]!=='\n'){
+          if(raw[i]==='"')throw new MarketError('format','Malformed quoted field in the source data.');
+          i++;
+          if(i-start>65536)throw new MarketError('size','A source row exceeds the size limit.');
+        }
+        cell=raw.slice(from,i);
+      }
+      row.push(cell);
+      if(raw[i]===sep){i++;continue;}
+      if(raw[i]==='\r'){i++;if(raw[i]==='\n')i++;}else if(raw[i]==='\n')i++;
+      break;
+    }
+    if(row.some(c=>c.length)){
+      if(++count>limit)throw new MarketError('size','Too many rows in this source.');
+      visit(row);
+    }
+  }
 }
+export function parseRows(raw,sep=',',limit=350000){const rows=[];visitRows(raw,sep,limit,r=>rows.push(r));return rows;}
+
+const S=0,N=1,C=2,X=3,M=4,COUNTRY=5,K=6,TK=7,NK=8,UP=9;
+function rowOf(symbol,name,currency,exchange,mic,country,kind){
+  if(!validTicker(symbol)||!validText(name)||!validVenue(exchange)||typeof mic!=='string'||typeof currency!=='string'||!/^[a-z0-9]{4}$/i.test(mic??'')||
+    !/^[a-z]{3}$/i.test(currency??'')||!stockTypes.has(kind))return null;
+  return [symbol,name,currency,exchange,mic.toUpperCase(),validText(country)?country:'',kind,tickerKey(symbol),nameKey(name),upperTicker(symbol)];
+}
+function badRecord(s,n,x,m,k){
+  return validText(s)&&validText(n)&&validText(x)&&validText(m)?
+    [s,n,'',x,m,'',k,tickerKey(s),nameKey(n),upperTicker(s)]:null;
+}
+const rowCompare=(a,b)=>comparison(a[UP],b[UP])||comparison(a[M],b[M])||comparison(a[C],b[C])||comparison(a[S],b[S]);
+const eqIdentity=(a,b)=>a[UP]===b[UP]&&a[M]===b[M]&&a[C]===b[C];
+const sameFields=(a,b)=>a[S]===b[S]&&a[N]===b[N]&&a[X]===b[X]&&a[K]===b[K]&&a[COUNTRY]===b[COUNTRY];
+
+export function unpackDirectory(csv,kind,asOf=Date.now()){
+  if(kind!=='stocks'&&kind!=='etf')throw new MarketError('query','Unknown reference directory.');
+  if(typeof csv!=='string'||csv.length>50_331_648)throw new MarketError('size','Reference source exceeds the directory size limit.');
+  if(/^\s*\{/.test(csv)){
+    // Some upstream throttles are JSON inside HTTP 200, even on a CSV route.
+    // Do not turn that into a fake empty CSV or expose upstream response text.
+    if(csv.length>65536)throw new MarketError('format','Expected a reference directory.');
+    let body;try{body=JSON.parse(csv);}catch{throw new MarketError('format','Expected a reference directory.');}
+    if(body?.status==='error'||Number.isInteger(body?.code)){
+      const code=Number(body.code)||400;throw providerFailure(code,code===429?retryAt(null,asOf):0);
+    }
+    throw new MarketError('format','Expected a stock or ETF reference directory.');
+  }
+  let ix,headerLen=0,rawRows=0,skipped=0,excluded=0;
+  const rows=[],unidentified=[],strings=new Map();
+  const intern=s=>{let v=strings.get(s);if(v===undefined){v=s;strings.set(s,s);}return v;};
+  visitRows(csv,';',650001,raw=>{
+    if(!ix){
+      ix=['symbol','name','currency','exchange','mic_code','country','type'].map(k=>raw.indexOf(k));headerLen=raw.length;
+      if(new Set(raw).size!==raw.length||ix.slice(0,6).some(n=>n<0)||(kind==='stocks'&&ix[6]<0))throw new MarketError('format','The reference directory is missing required fields.');
+      return;
+    }
+    rawRows++;if(raw.length!==headerLen)throw new MarketError('format','A reference directory row has the wrong number of columns.');
+    const s=raw[ix[S]],n=raw[ix[N]],c=raw[ix[C]],x=raw[ix[X]],m=raw[ix[M]],co=raw[ix[COUNTRY]],k=kind==='etf'?'ETF':raw[ix[K]];
+    if(!stockTypes.has(k)){excluded++;return;} // a separately labeled derivative is not an issuer's stock
+    const r=rowOf(s,n,c,x,m,co,k);
+    if(!r){
+      skipped++;const rejected=badRecord(s,n,x,m,k);
+      if(rejected&&unidentified.length<10000)unidentified.push(rejected);
+      return;
+    }
+    for(const j of [C,X,M,COUNTRY,K])r[j]=intern(r[j]);
+    rows.push(r);
+  });
+  if(!ix||!rawRows||!rows.length)throw new MarketError('empty','This directory contains no identifiable stock or ETF listings.');
+  return {kind,rows,rawRows,skipped,excluded,unidentified,asOf};
+}
+const packedToItem=r=>instrument('twelve',r[S],r[N],r[X],r[M],r[COUNTRY],r[C],r[K]);
+const keepKind=(r,filter)=>filter==='all'||(filter==='etfs'?r[K]==='ETF':r[K]!=='ETF');
+const validFilter=f=>['all','stocks','etfs'].includes(f)?f:'all';
+const tag=Symbol('prepared market directory');
+export function prepareDirectory(groups){
+  const all=[],unknown=[];let skipped=0,rawRows=0;const bad=[];
+  for(const g of groups){for(const row of g.rows)all.push(row);for(const r of g.unidentified??[])unknown.push(r);skipped+=g.skipped??0;rawRows+=g.rawRows??g.rows.length;}
+  all.sort(rowCompare);
+  const stocks=[],etfs=[];let duplicates=0,write=0;
+  for(let i=0;i<all.length;){
+    const first=all[i];let j=i+1,conflict=false;
+    for(;j<all.length&&eqIdentity(first,all[j]);j++){if(!sameFields(first,all[j]))conflict=true;}
+    if(conflict){for(let z=i;z<j;z++)bad.push(all[z]);}
+    else {duplicates+=j-i-1;all[write++]=first;(first[K]==='ETF'?etfs:stocks).push(first);}
+    i=j;
+  }
+  all.length=write;
+  return {[tag]:true,all,stocks,etfs,unidentified:unknown,conflicts:bad,skipped,duplicates,rawRows,last:null};
+}
+const prepared=groups=>groups?.[tag]?groups:prepareDirectory(groups);
+function rank(row,q){
+  if(!sameVenue(row[X],row[M],q.venue))return -1;
+  if(row[UP]===q.upper)return 0;
+  if(row[TK]===q.ticker)return 1;
+  if(q.venue)return -1; // An EXCHANGE:TICKER search cannot resolve to a neighboring ticker.
+  if(row[NK]===q.folded)return 2;
+  if(row[TK].startsWith(q.ticker))return 3;
+  if(row[NK].startsWith(q.folded))return 4;
+  if(q.folded.length>=3&&row[NK].includes(q.folded))return 5;
+  if(q.terms.length>=2&&q.terms.every(t=>row[NK].includes(t)))return 6;
+  return -1;
+}
+function pageOf(rows,page,pageSize,extra){
+  const size=Number.isFinite(pageSize)?Math.max(1,Math.min(100,Math.trunc(pageSize))):30;
+  const total=rows.length,p=Math.max(0,Math.min(Math.floor(Number(page)||0),Math.max(0,Math.ceil(total/size)-1)));
+  const items=rows.slice(p*size,(p+1)*size).map(packedToItem);
+  if(items.some(i=>i==null))throw new MarketError('integrity','A directory identifier could not be represented safely.');
+  return {items,total,page:p,pageSize:size,...extra};
+}
+export function browseDirectory(groups,filter='all',page=0,pageSize=30){
+  const v=prepared(groups);filter=validFilter(filter);
+  return pageOf(v[filter],page,pageSize,{duplicates:v.duplicates,unresolved:[...v.unidentified,...v.conflicts].filter(r=>keepKind(r,filter)).length});
+}
+export function searchDirectory(groups,raw,page=0,pageSize=30,filter='all'){
+  const v=prepared(groups),q=parseQuery(raw);filter=validFilter(filter);
+  const key=JSON.stringify([q.term.toLowerCase(),q.venue,filter]);
+  let last=v.last;
+  if(last?.key!==key){
+    const tiers=Array.from({length:7},()=>[]);
+    for(const row of v[filter]){const n=rank(row,q);if(n>=0)tiers[n].push(row);}
+    const unresolved=[...v.unidentified,...v.conflicts].filter(r=>keepKind(r,filter)&&rank(r,q)>=0).length;
+    last=v.last={key,rows:tiers.flat(),unresolved};
+  }
+  return pageOf(last.rows,page,pageSize,{duplicates:v.duplicates,unresolved:last.unresolved});
+}
+function quickRows(data,venue='',exact=''){
+  if(!Array.isArray(data?.data))throw new MarketError('format','The listing source did not return results.');
+  const rows=[];let rejected=0;let eligible=0;
+  for(const o of data.data){
+    if(!o||typeof o!=='object'){rejected++;continue;}
+    const kind=o.instrument_type||o.type;
+    if(!kind){rejected++;continue;}if(!stockTypes.has(kind))continue;
+    if(venue&&!sameVenue(o.exchange||'',o.mic_code||'',venue))continue;
+    if(exact&&(typeof o.symbol!=='string'||tickerKey(o.symbol)!==tickerKey(exact)))continue;
+    eligible++;const row=rowOf(o.symbol,o.instrument_name??o.name??'',o.currency,o.exchange,o.mic_code,o.country??'',kind);
+    if(row)rows.push(row);else rejected++;
+  }
+  const view=prepareDirectory([{rows,skipped:rejected}]);
+  if(!view.all.length&&rejected&&(!eligible||rejected>=eligible))throw new MarketError('integrity','Listing source returned incomplete identity data, not a confirmed empty result.');
+  // The provider determines suggestion relevance. The full catalog is sorted
+  // separately for deterministic browsing; duplicates cannot reorder suggestions.
+  const allowed=new Set(view.all);const items=rows.filter(r=>allowed.has(r)).map(packedToItem);
+  if(items.some(i=>i==null))throw new MarketError('integrity','A listing identifier could not be represented safely.');
+  return {items,unresolved:rejected+view.conflicts.length};
+}
+export function parseSuggestions(data,venue=''){return quickRows(data,venue.toUpperCase()).items;}
 export async function suggestions(raw,{signal,fetcher}={}){
-  const {term,venue}=parseQuery(raw),u=new URL('symbol_search',TD);u.searchParams.set('symbol',term);u.searchParams.set('outputsize','120');
-  const data=await fetchSource(u,{signal,fetcher});return {items:parseSuggestions(data,venue),capped:data.data.length>=120};
+  const {term,venue}=parseQuery(raw),u=new URL('symbol_search',TD);
+  u.searchParams.set('symbol',term);u.searchParams.set('outputsize','120');
+  const data=await fetchSource(u,{signal,fetcher});
+  return {...quickRows(data,venue,venue?term:''),capped:data.data.length>=120};
 }
 export async function exactStocks(raw,{signal,fetcher}={}){
-  const {term,venue}=parseQuery(raw),u=new URL('stocks',TD);u.searchParams.set('symbol',term);if(venue)u.searchParams.set('mic_code',venue);
-  const data=await fetchSource(u,{signal,fetcher});return parseSuggestions(data,venue).filter(x=>canon(x.symbol)===canon(term));
+  const {term,venue}=parseQuery(raw),u=new URL('stocks',TD);
+  if(!validTicker(term))throw new MarketError('query','Enter a ticker for an exact stock lookup.');
+  u.searchParams.set('symbol',term);
+  const data=await fetchSource(u,{signal,fetcher});return quickRows(data,venue,term).items;
 }
 export function parsePairs(raw){
   if(!Array.isArray(raw))throw new MarketError('format','Coinbase returned an invalid product list.');
@@ -63,5 +241,5 @@ export function parsePairs(raw){
 }
 export const getPairs=async(opts={})=>parsePairs(await fetchSource(new URL('products',CB),{maxBytes:4_000_000,...opts}));
 export function filterPairs(pairs,q){
-  const t=canon(q||'');return (pairs?.length?pairs:[defaultCrypto]).filter(i=>!t||canon(i.symbol).includes(t)||canon(i.name).includes(t));
+  const t=canon(q||'');return (pairs??[]).filter(i=>!t||canon(i.symbol).includes(t)||canon(i.name).includes(t));
 }

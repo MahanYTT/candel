@@ -1,21 +1,85 @@
 /* Candel - Copyright (C) 2026 MahanYTT. AGPL-3.0-or-later; see LICENSE and NOTICE. */
-import {TD,fetchSource} from './market.mjs';
-import {unpackDirectory,searchDirectory} from './catalog.mjs';
-const store=new Map(), failures=new Map();let loading;
-const describe=()=>({loaded:[...store].map(([kind,g])=>({kind,rows:g.rows.length,asOf:g.asOf,skipped:g.skipped})),failed:[...failures].map(([kind,message])=>({kind,message}))});
-async function load(force=false){
-  if(loading)return loading;
-  loading=(async()=>{for(const kind of ['stocks','etf']){
-    const prior=store.get(kind);if(prior&&!force&&Date.now()-prior.asOf<86400000)continue;
-    try{const csv=await fetchSource(new URL(kind+'?format=CSV',TD),{kind:'text',maxBytes:48_000_000,timeout:45000});store.set(kind,unpackDirectory(csv,kind));failures.delete(kind);}
-    catch(e){failures.set(kind,e.message);}
-    self.postMessage({type:'state',...describe()});
-  }})();try{await loading;}finally{loading=null;}
+import {TD,fetchSource,MarketError} from './market.mjs';
+import {unpackDirectory,prepareDirectory,searchDirectory,browseDirectory} from './catalog.mjs';
+
+export const FRESH_MS=3*60*60*1000,MAX_STALE_MS=24*60*60*1000;
+const BACKOFF_MS=60_000;
+// Explicit, anonymous source requests. Queries and pagination only use the
+// worker's memory; a paused or overnight tab never upgrades stale metadata
+// into a fresh listing claim without an actual refresh.
+export function createDirectoryWorker({fetcher,now=Date.now,post=()=>{}}={}){
+  const store=new Map(),failures=new Map();
+  let active,lastGroups=[],index=null,blockedUntil=0;
+  function describe(){
+    const at=now(),loaded=[],failed=[],expired=[];
+    for(const kind of ['stocks','etf']){
+      const entry=store.get(kind),failure=failures.get(kind);
+      if(entry){
+        const age=at-entry.asOf;
+        const summary={kind,rows:entry.rows.length,rawRows:entry.rawRows,skipped:entry.skipped,excluded:entry.excluded,asOf:entry.asOf,stale:age<0||age>=FRESH_MS};
+        if(age>=0&&age<=MAX_STALE_MS)loaded.push(summary);
+        else expired.push(summary);
+      }
+      if(failure)failed.push({kind,...failure});
+    }
+    const partial=loaded.length!==2;
+    return {loaded,failed,expired,partial,refreshFailed:failed.length>0,stale:loaded.some(x=>x.stale)};
+  }
+  function view(){
+    const state=describe();
+    if(!state.loaded.length)throw new MarketError('unavailable','No usable reference directory. Choose Load or Refresh; this is not a zero-listing result.');
+    const groups=state.loaded.map(x=>store.get(x.kind));
+    if(!index||groups.length!==lastGroups.length||groups.some((g,n)=>g!==lastGroups[n])){
+      index=prepareDirectory(groups);lastGroups=groups;
+    }
+    return {state,index};
+  }
+  async function load(force=false){
+    if(active)return active;
+    if(blockedUntil>now())return;
+    active=(async()=>{
+      // Sequential downloads limit peak memory on small mobile devices. No
+      // request is made just by opening the page, searching, or changing page.
+      for(const kind of ['stocks','etf']){
+        const at=now(),previous=store.get(kind),failure=failures.get(kind);
+        if(failure&&failure.retryAt>at)continue;
+        if(!force&&previous&&at>=previous.asOf&&at-previous.asOf<FRESH_MS)continue;
+        try{
+          const csv=await fetchSource(new URL(kind+'?format=CSV',TD),{kind:'text',fetcher,maxBytes:kind==='stocks'?48*1024*1024:24*1024*1024,timeout:60000});
+          const record=unpackDirectory(csv,kind,now());
+          store.set(kind,record);failures.delete(kind);
+          // Release the old flattened index before allocating the other file.
+          index=null;lastGroups=[];
+        }catch(e){
+          const retryAt=Math.max(now()+BACKOFF_MS,Number.isFinite(e.retryAt)?e.retryAt:0);
+          failures.set(kind,{message:e instanceof MarketError?e.message:'Reference directory unavailable.',code:e.code||'unavailable',retryAt});
+          // Respect provider-wide throttles for both reference endpoints.
+          if(e.code==='limited'){
+            blockedUntil=retryAt;
+            for(const other of ['stocks','etf']){if(other!==kind&&!store.has(other)&&!failures.has(other))
+              failures.set(other,{message:'Provider rate limit in effect. Wait before refreshing.',code:'limited',retryAt});}
+            break;
+          }
+        }
+        post({type:'state',...describe()});
+      }
+    })();
+    try{await active;}finally{active=null;}
+  }
+  return async data=>{
+    const id=data?.id;
+    try{
+      if(data?.type==='load'){await load(data.force===true);post({id,type:'ready',...describe()});return;}
+      if(data?.type==='query'||data?.type==='browse'){
+        const {state,index}=view(),size=data.pageSize??30;
+        const result=data.type==='browse'?browseDirectory(index,data.filter,data.page,size):
+          searchDirectory(index,data.query,data.page,size,data.filter);
+        post({id,type:'result',...result,...state});return;
+      }
+    }catch(e){post({id,type:'error',code:e.code||'unavailable',message:e instanceof MarketError?e.message:'Reference directory unavailable.',...describe()});}
+  };
 }
-self.onmessage=async({data})=>{
-  const id=data?.id;
-  try{
-    if(data?.type==='load'){await load(data.force===true);self.postMessage({id,type:'ready',...describe()});}
-    if(data?.type==='query'){const results=searchDirectory(store.values(),data.query,data.page);self.postMessage({id,type:'result',...results,...describe()});}
-  }catch(e){self.postMessage({id,type:'error',message:e.message||'Directory unavailable.'});}
-};
+if(typeof self!=='undefined'&&typeof self.postMessage==='function'){
+  const receive=createDirectoryWorker({post:message=>self.postMessage(message)});
+  self.onmessage=({data})=>receive(data);
+}
