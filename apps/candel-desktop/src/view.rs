@@ -452,7 +452,7 @@ impl Terminal {
                     this.search.update(cx,|field,cx|{field.reset(w,cx);field.replace_text_in_range(None,pair,w,cx);});
                     this.lookup_request(pair.to_string(),Some(Symbol::new("COINBASE","BTC-USD")),cx);
                 }))))
-                .child(button("csv","Open daily CSV",false).on_click(cx.listener(|this,_,_,cx|this.import(cx))))
+                .child(button("csv","Open OHLCV CSV",false).on_click(cx.listener(|this,_,_,cx|this.import(cx))))
                 .when(self.listing.is_some(),|e|e.child(button("pin-unloaded",if pinned{"Watching"}else{"+ Watch"},pinned).on_click(cx.listener(|this,_,_,cx|{this.watch_toggle(cx);cx.notify();}))))))
             .when(loading,|e|e.child(button("stop-load","Cancel",false).on_click(cx.listener(|this,_,_,cx|{this.cancel_history();cx.notify();}))))
             .when(!loading,|e|e.child(col().pt_4().border_t_1().border_color(rgb(LINE)).gap_2()
@@ -460,7 +460,7 @@ impl Terminal {
                 .child(muted("Search does not require price access. Twelve Data history and quotes require a key with venue coverage. Eligible Taiwan listings also offer an official published close without a key. Crypto history comes from the selected exchange."))
                 .child(button("welcome-market-access","Market data access",false).on_click(cx.listener(|s,_,w,cx|s.open_market_access(w,cx))))
                 .when(self.equity_listing().is_some(),|e|e.child(button("open-quote-details","View quote sources",false).on_click(cx.listener(|s,_,w,cx|s.presentation(Panel::Details,w,cx)))))
-                .child(muted("Offline CSV: Date, Open, High, Low, Close, Volume. Use one session per row and YYYY-MM-DD dates."))))
+                .child(muted("Offline OHLCV CSV: use Date for session dates, timestamp_ms for Unix milliseconds, or RFC 3339 timestamps with an explicit timezone. Include Open, High, Low, Close and Volume."))))
         ).child(div().flex_1())
     }
     fn assistant(&self, w: &Window, cx: &mut Context<Self>, width: f32) -> Div {
@@ -584,8 +584,8 @@ impl Terminal {
         col().id("turns").track_scroll(&self.scroll).flex_1().overflow_y_scroll().p_3().gap_4()
         .when(self.turns.is_empty()&&self.chart.is_none()&&!self.setup,|e|e.child(col().gap_3().flex_shrink_0().pt_3()
             .child(bold("A workspace for your chart").text_size(px(17.)))
-            .child(muted("Open a listing or daily CSV. Copilot can mark price levels, explain the visible bars and draw moving averages."))
-            .child(button("copilot-open","Open daily CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
+            .child(muted("Open a listing or an OHLCV CSV. Copilot can mark price levels, explain the visible bars and draw moving averages."))
+            .child(button("copilot-open","Open OHLCV CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
             .child(button("copilot-find","Find a listing",false).on_click(cx.listener(|s,_,w,cx|s.show_search(w,cx))))))
         .when(self.turns.is_empty()&&self.chart.is_some(),|e|e.child(col().gap_3().flex_shrink_0().pt_3()
             .child(bold("Work with this chart").text_size(px(17.)))
@@ -930,10 +930,12 @@ impl Terminal {
                     .bg(rgb(0x141414))
                     .p(px(2.))
                     .rounded(px(9.))
+                    .when(local,|e|e.child(muted(self.chart.as_ref().map(Chart::interval_label).unwrap_or_else(||"File observations".into())).px_2()))
                     .children(
                         choices
                             .into_iter()
                             .enumerate()
+                            .filter(|_|!local)
                             .filter(|(_, tf)| {
                                 mid || matches!(
                                     tf,
@@ -1438,7 +1440,13 @@ impl Terminal {
                             .text_size(px(23.))
                             .line_height(px(30.)),
                     )
-                    .child(muted(format!("Last visible bar · {}", stamp(latest, c.tf))))
+                    .child(muted(format!(
+                        "Last visible bar · {}",
+                        c.label_stamp(latest)
+                    )))
+                    .when(c.local_basis().is_some(), |p| {
+                        p.child(muted(c.clock_detail()))
+                    })
                     .child(div().child(c.summary()).line_height(px(22.)))
                     .child(
                         button("details-refresh", "Reload history", false)
@@ -1528,7 +1536,7 @@ impl Terminal {
                                 ))
                                 .truncate(),
                             )
-                            .child(muted(stamp(last, c.tf)).text_size(px(10.5)).truncate()),
+                            .child(muted(c.label_stamp(last)).text_size(px(10.5)).truncate()),
                     )
                     .child(
                         col()
@@ -1686,6 +1694,14 @@ impl Terminal {
     }
 
     fn interval_picker(&self, cx: &mut Context<Self>) -> Div {
+        if self.local_path.is_some() {
+            return col().gap_1().child(bold("Observation times")).child(muted(
+                self.chart
+                    .as_ref()
+                    .map(Chart::clock_detail)
+                    .unwrap_or_else(|| "Local data as supplied.".into()),
+            ));
+        }
         let symbol = self.listing.as_ref().map(|h| h.symbol.clone()).or_else(|| {
             self.local_path
                 .as_ref()
@@ -1812,12 +1828,12 @@ impl Terminal {
             .py_2()
             .gap_2();
         if key == Drawer::Data {
-            content=content.child(row().gap_2().flex_wrap().child(button("data-csv","Daily CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
+            content=content.child(row().gap_2().flex_wrap().child(button("data-csv","OHLCV CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
                 .child(button("data-sec","SEC directory",false).on_click(cx.listener(|s,_,_,cx|s.open_directory_file(cx))))
                 .when(self.listing.is_some()||self.local_path.is_some(),|e|e.child(button("data-reload","Reload",false).on_click(cx.listener(|s,_,_,cx|s.load(s.timeframe,cx))))))
                 .child(self.interval_picker(cx))
                 .child(button("drawer-market-access","Market data access",false).on_click(cx.listener(|s,_,w,cx|s.open_market_access(w,cx))))
-                .child(muted("Daily CSV: Date, Open, High, Low, Close, Volume. SEC files provide listings, not prices. Provider coverage and market-data entitlements vary by venue."))
+                .child(muted("CSV: session dates or exact timestamped OHLCV observations, as supplied. SEC files contain directory listings, not prices. Provider data coverage varies by venue."))
                 .child(muted("Ctrl K: find · Ctrl O: CSV · Ctrl J: Copilot · Alt D: details · Ctrl Shift M: market access · Ctrl Z / Y: undo / redo · Esc: cancel"));
         } else if let Some(c) = &self.chart {
             let end = c.end;
@@ -1841,7 +1857,7 @@ impl Terminal {
                                 }))
                                 .child(format!(
                                     "{}    {}    {}    {}    {}    {}",
-                                    stamp(b, c.tf),
+                                    c.label_stamp(b),
                                     chart::exact(b.open.raw(), 2),
                                     chart::exact(b.high.raw(), 2),
                                     chart::exact(b.low.raw(), 2),
@@ -1854,7 +1870,7 @@ impl Terminal {
                     content = content.child(div().child(c.summary()).line_height(px(22.)))
                 }
                 Drawer::Replay => {
-                    content=content.child(bold(format!("Historical replay · {end} of {n} bars · {}",stamp(c.latest(),c.tf))))
+                    content=content.child(bold(format!("Historical replay · {end} of {n} bars · {}",c.label_stamp(c.latest()))))
                         .child(row().gap_2().flex_wrap()
                             .child(button("begin","Restart",false).on_click(cx.listener(move|s,_,_,cx|{s.desk.playing=false;s.pan(-(end as isize),n.min(30));cx.notify();})))
                             .child(button("advance",if self.desk.playing{"Pause"}else{"Play"},true).on_click(cx.listener(move|s,_,_,cx|{
@@ -1869,7 +1885,7 @@ impl Terminal {
                 Drawer::Data => {}
             }
         } else {
-            content = content.child(muted("Open a market or a daily CSV to inspect its bars."));
+            content = content.child(muted("Open a market or an OHLCV CSV to inspect its bars."));
         }
         shell = shell.child(content);
         shell
@@ -2066,7 +2082,7 @@ impl Terminal {
             "{} · {} · {}",
             c.series.symbol.ticker,
             c.series.symbol.exchange,
-            format!("{}{denom}", c.tf.label())
+            format!("{}{denom}", c.interval_label())
         );
         let shown = [
             ("Vol", settings.volume, UP, Some(v)),
@@ -2165,7 +2181,7 @@ impl Terminal {
                         e.child(
                             muted(format!(
                                 "{}   ·   {}",
-                                stamp(b, c.tf),
+                                c.label_stamp(b),
                                 c.series.source_label
                             ))
                             .text_size(px(10.8))
@@ -2304,7 +2320,7 @@ impl Render for Tip {
 fn hint(id: &str) -> &'static str {
     match id {
         "symbolSearchBtn" => "Search · Ctrl K",
-        "compareBtn" => "Open daily CSV · Ctrl O",
+        "compareBtn" => "Open OHLCV CSV · Ctrl O",
         "chartTypeBtn" => "Switch candles / line",
         "indicatorsModalBtn" => "Indicators · /",
         "vpvrToggleBtn" | "frvp" => "Visible range volume profile",

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 MahanYTT, AGPL-3.0-or-later.
 // Native chart geometry mapped from the owner's desktop CSS and canvas renderer.
 // Offscreen paint, event hit-testing and chart-action previews share the scale.
-use crate::chart::{price, stamp, Action, Anchor, Chart, Guide, Study};
+use crate::chart::{price, Action, Anchor, Chart, Guide, LocalBasis, Study};
 use candel_compute::{
     compute_fib_levels, compute_volume_profile, Ema, Rsi, VolumeProfileResult, Vwap,
     DEFAULT_FIB_RATIOS,
@@ -89,7 +89,7 @@ impl Derived {
                 .map(|b| ema50.update(b.close.to_f64()))
                 .collect();
             self.rsi = Rsi::compute_closes(bars, 14);
-            if intraday(c.tf) {
+            if c.allows_session_vwap() {
                 self.vwap = Vwap::compute_daily_session(bars)
                     .into_iter()
                     .map(|p| p.map(|v| v.vwap))
@@ -722,20 +722,30 @@ fn nice_prices(s: &Scale) -> Vec<f64> {
     }
     result
 }
-fn date_text(b: &Candle, tf: Timeframe) -> String {
-    if intraday(tf) {
-        let t = chrono::DateTime::from_timestamp_nanos(b.timestamp_ns);
-        if (b.timestamp_ns.div_euclid(60_000_000_000)).rem_euclid(1440) == 0 {
-            t.format("%b %d").to_string()
+fn date_text(b: &Candle, c: &Chart) -> String {
+    let t = chrono::DateTime::from_timestamp_nanos(b.timestamp_ns);
+    let observations = c.local_basis() == Some(LocalBasis::UtcObservations);
+    let span = c
+        .latest()
+        .timestamp_ns
+        .saturating_sub(c.visible()[0].timestamp_ns);
+    if observations && span < 1_000_000_000 {
+        return format!("{}ns", b.timestamp_ns.rem_euclid(1_000_000_000));
+    }
+    if observations && span < 60_000_000_000 {
+        return t.format("%S%.3f s").to_string();
+    }
+    if (observations || intraday(c.tf)) && b.timestamp_ns.rem_euclid(DAY_NS) != 0 {
+        if matches!(c.tf, Timeframe::Seconds(_)) || (observations && span < 3_600_000_000_000) {
+            t.format("%H:%M:%S").to_string()
         } else {
             t.format("%H:%M").to_string()
         }
     } else {
-        chrono::DateTime::from_timestamp_nanos(b.timestamp_ns)
-            .format("%b %d")
-            .to_string()
+        t.format("%b %d").to_string()
     }
 }
+
 fn plot_curve(
     w: &mut Window,
     s: &Scale,
@@ -919,7 +929,7 @@ fn paint_scaled(
                 w,
                 cx,
                 (x, s.bottom + TIME_AXIS / 2.),
-                date_text(&c.series.candles[i], c.tf),
+                date_text(&c.series.candles[i], c),
                 p.muted,
                 false,
                 true,
@@ -1079,7 +1089,7 @@ fn paint_scaled(
         };
         dash_v(w, x, s.top, s.bottom - s.top, 4., 4., p.cross);
         dash_h(w, s.left, y, s.width, 4., 4., p.cross);
-        let date = stamp(bar, c.tf);
+        let date = c.label_stamp(bar);
         let width = (date.chars().count() as f32 * 6.4 + 16.)
             .max(108.)
             .min(s.width - 8.);

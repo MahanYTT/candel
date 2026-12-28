@@ -36,7 +36,7 @@ enum Identity {
     // No original local path or filename in exported files.
     LocalCsv {
         file_location_id: String,
-        interval: Timeframe,
+        basis: crate::chart::LocalBasis,
     },
 }
 fn field(text: &str) -> bool {
@@ -53,7 +53,7 @@ fn identity(key: &WorkspaceKey) -> Result<Identity, String> {
                 _=>Err("Open the directory listing with its exact venue code and currency before using a stock layout.".into())
             }
         }
-        WorkspaceKey::File(path, tf) => {
+        WorkspaceKey::File(path, basis) => {
             let path = std::path::absolute(path)
                 .map_err(|_| "Could not identify the open CSV file location.")?;
             let mut hash = Sha256::new();
@@ -61,7 +61,7 @@ fn identity(key: &WorkspaceKey) -> Result<Identity, String> {
             hash.update(path.as_os_str().as_encoded_bytes());
             Ok(Identity::LocalCsv {
                 file_location_id: format!("{:x}", hash.finalize()),
-                interval: *tf,
+                basis: *basis,
             })
         }
         _ => Err(
@@ -89,7 +89,7 @@ impl Identity {
                 currency,
                 interval,
             } => format!("Binance:{product} · {currency} · {}", interval.label()),
-            Self::LocalCsv { interval, .. } => format!("This local CSV · {}", interval.label()),
+            Self::LocalCsv { basis, .. } => format!("This local CSV · {}", basis.label()),
         }
     }
 }
@@ -491,8 +491,8 @@ mod tests {
         let mut c = chart();
         c.apply(Action::High, false, Instant::now()).unwrap();
         let other = path.with_file_name("AnotherSecret.csv");
-        let first = WorkspaceKey::File(path, Timeframe::Days(1));
-        let second = WorkspaceKey::File(other, Timeframe::Days(1));
+        let first = WorkspaceKey::File(path, crate::chart::LocalBasis::SessionDates);
+        let second = WorkspaceKey::File(other, crate::chart::LocalBasis::SessionDates);
         let doc = Document::capture(&first, &c, true).unwrap();
         let json = serde_json::to_string(&doc).unwrap();
         assert!(

@@ -340,23 +340,29 @@ impl Terminal {
         self.load(Timeframe::Days(1), cx);
     }
     fn import_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.read_csv(path, HistoryRequest::Import, cx);
+    }
+    fn read_csv(&mut self, path: PathBuf, kind: HistoryRequest, cx: &mut Context<Self>) {
         if !path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
         {
             self.desk
-                .notice("Choose a .csv file containing daily OHLCV bars.");
+                .notice("Choose a .csv file with OHLCV session dates or UTC timestamps.");
             cx.notify();
             return;
         }
         let source = path.clone();
-        self.history_request = HistoryRequest::Import;
+        self.history_request = kind;
+        if kind == HistoryRequest::Refresh {
+            self.data_error.clear();
+        }
         let job = self.runtime.spawn(async move {
-            tokio::task::spawn_blocking(move || candel_feed::read_daily_csv(&source))
+            tokio::task::spawn_blocking(move || candel_feed::read_ohlcv_csv(&source))
                 .await
                 .map_err(|_| "CSV import interrupted.".to_string())?
                 .map_err(|e| e.to_string())
-                .and_then(|series| Chart::new(series, Timeframe::Days(1)))
+                .and_then(Chart::from_import)
         });
         let generation = self.fetch.begin(job.abort_handle());
         cx.notify();
@@ -378,17 +384,24 @@ impl Terminal {
                         this.desk.reset_tool();
                         this.desk.playing = false;
                         this.desk.recalc = true;
-                        this.desk.drawer = None;
+                        if kind != HistoryRequest::Refresh {
+                            this.desk.drawer = None;
+                        }
                         this.market_ui.clear_quote();
                         this.listing = None;
-                        let key = WorkspaceKey::File(path.clone(), Timeframe::Days(1));
+                        let key = WorkspaceKey::File(
+                            path.clone(),
+                            chart.local_basis().expect("imported CSV time basis"),
+                        );
                         this.local_path = Some(path);
                         this.timeframe = Timeframe::Days(1);
                         this.accept_chart(key, chart);
                         this.data_error.clear();
                     }
                     Err(err) => {
-                        if this.chart.is_some() {
+                        if this.chart.is_some() && kind == HistoryRequest::Refresh {
+                            this.data_error = format!("CSV refresh failed: {err}");
+                        } else if this.chart.is_some() {
                             this.desk.notice(format!("CSV not opened: {err}"));
                         } else {
                             this.data_error = format!("CSV not opened: {err}");
@@ -429,7 +442,7 @@ impl Terminal {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open daily OHLCV CSV".into()),
+            prompt: Some("Open OHLCV CSV".into()),
         });
         cx.spawn(async move |entity, cx| match response.await {
             Ok(Ok(Some(paths))) => {
@@ -495,10 +508,18 @@ impl Terminal {
     }
     fn load(&mut self, tf: Timeframe, cx: &mut Context<Self>) {
         let requested = self.listing.clone();
-        let path = self.local_path.clone();
-        let key = if let Some(path) = &path {
-            WorkspaceKey::File(path.clone(), tf)
-        } else if let Some(hit) = &requested {
+        if let Some(path) = self.local_path.clone() {
+            if tf != self.timeframe {
+                self.desk.notice(
+                    "CSV timestamps are shown as supplied. Import another dataset to change them.",
+                );
+                cx.notify();
+                return;
+            }
+            self.read_csv(path, HistoryRequest::Refresh, cx);
+            return;
+        }
+        let key = if let Some(hit) = &requested {
             WorkspaceKey::Listing(hit.symbol.clone(), hit.currency.clone(), tf)
         } else {
             return;
@@ -523,18 +544,6 @@ impl Terminal {
         self.data_error.clear();
         let router = self.router.clone();
         let job = self.runtime.spawn(async move {
-            if let Some(path) = path {
-                if !path
-                    .extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
-                {
-                    return Err("Choose a .csv file containing daily OHLCV bars.".to_owned());
-                }
-                return tokio::task::spawn_blocking(move || candel_feed::read_daily_csv(&path))
-                    .await
-                    .map_err(|_| "CSV import interrupted.".to_owned())?
-                    .map_err(|e| e.to_string());
-            }
             let hit = requested.ok_or_else(|| "Select an instrument first.".to_owned())?;
             let result = router
                 .fetch_listing(&hit, tf, 300)
@@ -757,7 +766,7 @@ impl Terminal {
             .as_ref()
             .map(|c| {
                 let source = if self.local_path.is_some() {
-                    "Imported daily CSV"
+                    "Imported local OHLCV CSV; observation times as supplied"
                 } else {
                     c.series.source_label.as_str()
                 };

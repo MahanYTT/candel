@@ -190,10 +190,46 @@ impl Flight {
 /// Only coordinates, controls and drawing definitions are cached. Never retain a
 /// quote or price series and never restore across an exchange, currency, interval
 /// or local-file boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum LocalBasis {
+    SessionDates,
+    UtcObservations,
+}
+impl LocalBasis {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::SessionDates => "Session dates",
+            Self::UtcObservations => "UTC observations",
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct LocalClock {
+    basis: LocalBasis,
+    spacing: Option<i64>,
+    multiple_on_day: bool,
+}
+fn spacing_text(step: i64) -> String {
+    for (unit, suffix) in [
+        (86_400_000_000_000i64, "d"),
+        (3_600_000_000_000, "h"),
+        (60_000_000_000, "min"),
+        (1_000_000_000, "s"),
+        (1_000_000, "ms"),
+        (1_000, "µs"),
+        (1, "ns"),
+    ] {
+        if step >= unit && step % unit == 0 {
+            return format!("{} {suffix}", step / unit);
+        }
+    }
+    format!("{step} ns")
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkspaceKey {
     Listing(candel_core::Symbol, Option<String>, Timeframe),
-    File(std::path::PathBuf, Timeframe),
+    File(std::path::PathBuf, LocalBasis),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -274,6 +310,7 @@ impl Workspaces {
 pub struct Chart {
     pub series: LoadedSeries,
     pub tf: Timeframe,
+    local_clock: Option<LocalClock>,
     pub start: usize,
     pub end: usize,
     pub overlays: Vec<Study>,
@@ -304,6 +341,7 @@ impl Chart {
         Ok(Self {
             series,
             tf,
+            local_clock: None,
             start: end.saturating_sub(100),
             end,
             overlays: vec![],
@@ -315,6 +353,61 @@ impl Chart {
             undo: vec![],
             redo: vec![],
         })
+    }
+    pub(super) fn from_import(import: candel_feed::ImportedOhlcv) -> Result<Self, String> {
+        let basis = match import.time_basis {
+            candel_feed::OhlcvTimeBasis::SessionDate => LocalBasis::SessionDates,
+            candel_feed::OhlcvTimeBasis::UtcInstant => LocalBasis::UtcObservations,
+        };
+        let day = 86_400_000_000_000i64;
+        let multiple_on_day =
+            basis == LocalBasis::UtcObservations
+                && import.series.candles.windows(2).any(|p| {
+                    p[0].timestamp_ns.div_euclid(day) == p[1].timestamp_ns.div_euclid(day)
+                });
+        // The provider field is never presented, routed or persisted as the
+        // interval for a CSV. File observations carry their own distinct basis.
+        let mut c = Self::new(import.series, Timeframe::Days(1))?;
+        c.local_clock = Some(LocalClock {
+            basis,
+            spacing: import.observed_spacing_ns,
+            multiple_on_day,
+        });
+        Ok(c)
+    }
+    pub(super) fn local_basis(&self) -> Option<LocalBasis> {
+        self.local_clock.map(|v| v.basis)
+    }
+    pub(super) fn interval_label(&self) -> String {
+        self.local_basis()
+            .map_or_else(|| self.tf.label(), |v| v.label().into())
+    }
+    pub(super) fn clock_detail(&self) -> String {
+        match self.local_clock{
+        None=>format!("Provider interval: {}",self.tf.label()),
+        Some(LocalClock{basis:LocalBasis::SessionDates,..})=>"Session dates as supplied. No exchange-open time or continuous daily calendar is inferred.".into(),
+        Some(LocalClock{spacing:Some(step),..})=>format!("UTC timestamps as supplied. Observed spacing in this file: {}. This is not a declared provider interval.",spacing_text(step)),
+        Some(_)=>"UTC timestamps as supplied. No uniform spacing established; no gaps are filled.".into()
+    }
+    }
+    pub(super) fn label_stamp(&self, bar: &Candle) -> String {
+        if self.local_basis() == Some(LocalBasis::UtcObservations) {
+            return DateTime::from_timestamp_nanos(bar.timestamp_ns)
+                .format("%Y-%m-%d %H:%M:%S%.f UTC")
+                .to_string();
+        }
+        stamp(bar, self.tf)
+    }
+    pub(super) fn allows_session_vwap(&self) -> bool {
+        self.local_clock.map_or_else(
+            || {
+                matches!(
+                    self.tf,
+                    Timeframe::Seconds(_) | Timeframe::Minutes(_) | Timeframe::Hours(_)
+                )
+            },
+            |v| v.multiple_on_day,
+        )
     }
     pub fn capture_view(&self) -> ChartView {
         let t = &self.settings;
@@ -455,6 +548,7 @@ impl Chart {
             // history, but renew all source metadata.
             std::mem::swap(&mut self.series.candles, &mut fresh.series.candles);
             self.series = fresh.series;
+            self.local_clock = fresh.local_clock;
             return 0;
         }
         let missing = fresh.restore_view(self.capture_view());
@@ -519,9 +613,9 @@ impl Chart {
             "{} · {} bars at {}\n{} to {}\nOpen {} · close {}{}\nHigh {} · low {}",
             self.series.symbol,
             self.count(),
-            self.tf.label(),
-            stamp(&self.visible()[0], self.tf),
-            stamp(self.latest(), self.tf),
+            self.interval_label(),
+            self.label_stamp(&self.visible()[0]),
+            self.label_stamp(self.latest()),
             exact(self.visible()[0].open.raw(), 2),
             exact(self.latest().close.raw(), 2),
             change,
@@ -872,7 +966,7 @@ impl Chart {
                     format!(
                         "{} · {}",
                         price(p.value),
-                        stamp(&self.series.candles[p.at], self.tf)
+                        self.label_stamp(&self.series.candles[p.at])
                     )
                 })
                 .collect::<Vec<_>>()
@@ -915,6 +1009,25 @@ mod tests {
             Timeframe::Days(1),
         )
         .unwrap()
+    }
+    #[test]
+    fn file_dates_and_irregular_utc_observations_never_claim_a_daily_provider_interval() {
+        let input="timestamp,open,high,low,close,volume\n2024-01-02T15:00:00.000000017Z,10,12,9,11,3\n2024-01-02T15:00:33.33Z,11,12,10,12,6\n2024-01-03T08:02:15Z,12,16,11,15,7";
+        let c = Chart::from_import(candel_feed::parse_ohlcv_csv("test", input).unwrap()).unwrap();
+        assert_eq!(c.local_basis(), Some(LocalBasis::UtcObservations));
+        assert_eq!(c.interval_label(), "UTC observations");
+        assert_eq!(
+            c.label_stamp(&c.visible()[0]),
+            "2024-01-02 15:00:00.000000017 UTC"
+        );
+        assert!(c.summary().contains("UTC observations") && !c.summary().contains(" at 1D"));
+        assert!(c.clock_detail().contains("No uniform spacing") && c.allows_session_vwap());
+        let dates =
+            "Date,Open,High,Low,Close,Volume\n2024-01-02,10,12,9,11,3\n2024-02-20,11,13,10,12,6";
+        let d = Chart::from_import(candel_feed::parse_ohlcv_csv("test", dates).unwrap()).unwrap();
+        assert_eq!(d.interval_label(), "Session dates");
+        assert!(!d.allows_session_vwap());
+        assert_eq!(d.label_stamp(d.latest()), "2024-02-20");
     }
     #[test]
     fn commands_are_closed() {
@@ -1038,9 +1151,15 @@ mod tests {
             .take(&key("XNAS", "USD", Timeframe::Hours(1)))
             .is_none());
         assert!(saved.take(&key("XNAS", "USD", c.tf)).is_some());
-        saved.remember(WorkspaceKey::File("one/bars.csv".into(), c.tf), &c);
+        saved.remember(
+            WorkspaceKey::File("one/bars.csv".into(), LocalBasis::SessionDates),
+            &c,
+        );
         assert!(saved
-            .take(&WorkspaceKey::File("two/bars.csv".into(), c.tf))
+            .take(&WorkspaceKey::File(
+                "two/bars.csv".into(),
+                LocalBasis::SessionDates
+            ))
             .is_none());
         for i in 0..18 {
             saved.remember(key(&i.to_string(), "USD", c.tf), &c);
