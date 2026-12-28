@@ -822,3 +822,53 @@ async fn public_twse_named_reference_price_is_from_exchange_not_openfigi() {
         .as_str()
         .is_some_and(|p| p.parse::<f64>().is_ok_and(|v| v > 0. && v.is_finite())));
 }
+
+#[tokio::test]
+#[ignore = "reads the public, dated official TWSE issuer registry; no price or broker endpoint"]
+async fn public_registry_keeps_unclassified_issuers_source_only_and_pages_its_own_snapshot() {
+    let dir = Scratch::new();
+    let node = Node::start(&dir.0, false).await;
+    let base = "/api/v1/market/listings?reference=twse&kind=all&page_size=5";
+    let x = public_history(node.get(base), "TWSE official issuer directory").await;
+    assert_eq!(x["reference"], "twse");
+    assert_eq!(x["universe_complete"], false);
+    assert!(x["total"].as_u64().unwrap() > 5);
+    assert_eq!(x["sources"][0]["id"], "twse");
+    assert_eq!(x["sources"][0]["state"], "fresh");
+    assert!(x["sources"][0]["as_of_date"]
+        .as_str()
+        .is_some_and(|d| d.len() == 10));
+    assert!(x["sources"][0]["retrieved_unix_ms"].as_u64().unwrap() > 0);
+    let next = public_history(
+        node.get(&format!(
+            "{base}&page=1&snapshot_id={}",
+            x["snapshot_id"].as_str().unwrap()
+        )),
+        "official page 2",
+    )
+    .await;
+    assert_eq!(next["snapshot_id"], x["snapshot_id"]);
+    assert_ne!(next["listings"], x["listings"]);
+    let selected = public_history(
+        node.get(&format!("{base}&q=XTAI%3A1623")),
+        "official unpriced listing",
+    )
+    .await;
+    let row = selected["listings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["symbol"] == "1623" && r["mic_code"] == "XTAI")
+        .unwrap();
+    assert_eq!(row["reference_provider"], "twse");
+    assert_eq!(row["market_provider"], "reference");
+    assert_eq!(row["classification"], "listed_issuer");
+    assert!(row["currency"].is_null() && row["instrument_type"].is_null());
+    let stocks = public_history(
+        node.get("/api/v1/market/listings?reference=twse&kind=stocks&q=XTAI%3A1623"),
+        "unclassified source filter",
+    )
+    .await;
+    assert_eq!(stocks["total"], 0);
+    assert!(stocks["warning"].as_str().is_some_and(|s| !s.is_empty()));
+}

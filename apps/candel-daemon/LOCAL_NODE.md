@@ -78,3 +78,7 @@ Keep a backup before moving existing profiles. Stop the node and copy the **whol
 ### Independent reference for Taiwan ordinary shares
 
 `GET /api/v1/market/close?provider=twse&reference=openfigi&mic=XTAI&ticker=1623` explicitly requests an unauthenticated public identifier lookup from OpenFIGI and an official Taiwan Stock Exchange published session close. Only the public listing code and market filters are sent, never node accounts or keys. No alternate source is queried automatically. The response separately names the listed issuer, venue-level FIGI, identity source, actual exchange closing session and both attribution links. Unverified currencies, stock types, alternative markets, ETFs and ambiguous mappings are refused in this mode. This is not a last trade, streaming price, order, or price from OpenFIGI.
+
+### Official issuer directory
+
+`GET /api/v1/market/listings?reference=twse&kind=all&q=XTAI%3A1623` limits the search to the published Taiwan Stock Exchange issuer registry. The source report date is separate from the node retrieval timestamp. A registered issuer is not automatically a verified common stock, an ETF, TWD-denominated, currently trading or entitled to a quote. Use All to find unclassified issuers; those rows return null type/currency and a reference-only market provider. The default omits this parameter for the combined node directory. Pagination tokens belong to the same source, filter, search and snapshot.

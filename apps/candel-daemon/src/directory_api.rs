@@ -24,6 +24,7 @@ pub(crate) struct DirectoryQuery {
     #[serde(default = "size")]
     page_size: usize,
     snapshot_id: Option<String>,
+    reference: Option<String>,
 }
 fn all() -> String {
     "all".to_owned()
@@ -36,6 +37,11 @@ fn bad(reason: &str) -> ApiError {
 }
 impl DirectoryQuery {
     fn validate(&self) -> Result<BrowseKind, ApiError> {
+        if self.reference.as_deref().is_some_and(|s| s != "twse") {
+            return Err(bad(
+                "reference must be twse or omitted for the combined node directory",
+            ));
+        }
         if !(1..=100).contains(&self.page_size) {
             return Err(bad("page_size must be 1 through 100"));
         }
@@ -84,7 +90,8 @@ fn listing(h: candel_feed::SearchHit) -> Value {
     };
     json!({"symbol":h.symbol.ticker,"exchange":h.exchange_name,"mic_code":mic,"name":h.name,
         "currency":h.currency,"instrument_type":kind,"reference_source":h.source,
-        "reference_provider":h.reference_provider,"market_provider":price_candidate})
+        "reference_provider":h.reference_provider,"market_provider":price_candidate,
+        "classification":if h.reference_provider==Some(ReferenceProvider::Twse) && h.kind=="Listed issuer" {Some("listed_issuer")}else{None}})
 }
 pub(crate) async fn listings(
     State(state): State<AppState>,
@@ -98,11 +105,19 @@ pub(crate) async fn listings(
         )
     })?;
     let query = q.q.trim();
-    let data = state
-        .router
-        .query_directory(query, kind, q.page, q.page_size)
-        .await
-        .map_err(provider_error)?;
+    let reference = q.reference.as_deref().unwrap_or("combined");
+    let data = if reference == "twse" {
+        state
+            .router
+            .twse_issuer_directory(query, kind, q.page, q.page_size)
+            .await
+    } else {
+        state
+            .router
+            .query_directory(query, kind, q.page, q.page_size)
+            .await
+    }
+    .map_err(provider_error)?;
     let raw_counts: Option<usize> = data
         .sources
         .iter()
@@ -115,6 +130,7 @@ pub(crate) async fn listings(
         let descriptor = serde_json::to_vec(&(
             1u8,
             data.scope,
+            reference,
             &q.kind,
             query,
             data.total,
@@ -148,7 +164,7 @@ pub(crate) async fn listings(
         .filter(|p| p.saturating_mul(data.page_size) < data.total);
     let listings: Vec<_> = data.hits.into_iter().map(listing).collect();
     Ok(Json(
-        json!({"schema_version":1,"source":"node_reference_catalog","kind":q.kind,"query":query,"scope":data.scope,
+        json!({"schema_version":1,"source":"node_reference_catalog","reference":reference,"kind":q.kind,"query":query,"scope":data.scope,
         "page":data.page,"page_size":data.page_size,"total":data.total,"previous_page":previous,"next_page":next,
         "universe_complete":false,"partial":data.partial,"stale":data.stale,"warning":data.warning,
         "sources":data.sources,"source_rows":raw_counts,"snapshot_id":snapshot,"listings":listings}),
@@ -194,6 +210,7 @@ mod tests {
             page: 0,
             page_size: size(),
             snapshot_id: None,
+            reference: None,
         };
         assert!(q.validate().is_ok());
         q.page_size = 101;
