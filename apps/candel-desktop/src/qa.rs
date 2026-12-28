@@ -44,7 +44,7 @@ fn fixture() -> Chart {
     .unwrap()
 }
 
-fn capture(handle: WindowHandle<Terminal>, cx: &mut AsyncApp, name: &str) {
+pub(super) fn capture(handle: WindowHandle<Terminal>, cx: &mut AsyncApp, name: &str) {
     let dir = if std::env::args_os().any(|a| a == "--compact") {
         "target/native-v3-qa/compact"
     } else {
@@ -312,7 +312,7 @@ pub(super) struct Files {
     pub sec: PathBuf,
 }
 
-fn key(handle: WindowHandle<Terminal>, cx: &mut AsyncApp, key: &'static str) {
+pub(super) fn key(handle: WindowHandle<Terminal>, cx: &mut AsyncApp, key: &'static str) {
     cx.update_window(handle.into(), |_, w, cx| {
         w.draw(cx).clear(cx);
         w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
@@ -366,12 +366,12 @@ fn point_action(handle: WindowHandle<Terminal>, cx: &mut AsyncApp, x: f32, y: f3
     })
     .expect("dispatch pointer");
 }
-fn click(handle: WindowHandle<Terminal>, cx: &mut AsyncApp, x: f32, y: f32) {
+pub(super) fn click(handle: WindowHandle<Terminal>, cx: &mut AsyncApp, x: f32, y: f32) {
     point_action(handle, cx, x, y, "hover");
     point_action(handle, cx, x, y, "down");
     point_action(handle, cx, x, y, "up");
 }
-fn fill(handle: WindowHandle<Terminal>, cx: &mut AsyncApp, composer: bool, value: &str) {
+pub(super) fn fill(handle: WindowHandle<Terminal>, cx: &mut AsyncApp, composer: bool, value: &str) {
     handle
         .update(cx, |app, w, cx| {
             let field = if composer { &app.composer } else { &app.search };
