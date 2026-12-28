@@ -1,0 +1,536 @@
+// Copyright (C) 2026 MahanYTT, AGPL-3.0-or-later.
+//! Black-box tests of the shipped executable. All state, accounts and mail
+//! remain in this test's private directory / loopback network. No production
+//! secrets, provider account, external SMTP or broker is read or contacted.
+use candel_auth::{AccountManager, MailcowConfig, SmtpTlsMode};
+use candel_sync::{QuantHubKind, QuantHubPackage, TearSheetBadge, WorkspaceCrdtDocument};
+use reqwest::{header, Client, Response, StatusCode};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::{
+    fs,
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+const EMAIL: &str = "owner@example.test";
+const PASSWORD: &str = "disposable-fixture-only";
+const HISTORY: &str = "/api/v1/market/history?exchange=XNAS&ticker=AAPL&tf=1D&limit=5&currency=USD";
+
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "candel-http-test-{}-{}-{id}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Node {
+    child: Child,
+    origin: String,
+    http: Client,
+}
+impl Node {
+    async fn start(dir: &Path, demo: bool) -> Self {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let authority = format!("127.0.0.1:{port}");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_candel-daemon"));
+        cmd.env_clear();
+        for name in ["SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "PATH"] {
+            if let Some(val) = std::env::var_os(name) {
+                cmd.env(name, val);
+            }
+        }
+        cmd.env("CANDEL_DATA_DIR", dir)
+            .env("CANDEL_BIND", &authority)
+            .env("TOKIO_WORKER_THREADS", "2")
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if demo {
+            // Deliberately never inherit the operator's entitlement or credentials.
+            cmd.env("TWELVE_DATA_API_KEY", "demo");
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let mut node = Self {
+            child: cmd.spawn().expect("start isolated candel-daemon"),
+            origin: format!("http://{authority}"),
+            http: Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(30))
+                .build()
+                .unwrap(),
+        };
+        for _ in 0..180 {
+            assert!(
+                node.child.try_wait().unwrap().is_none(),
+                "private daemon exited before readiness"
+            );
+            if node
+                .http
+                .get(format!("{}/health", node.origin))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+            {
+                return node;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("private daemon did not become ready");
+    }
+    fn get(&self, path: &str) -> reqwest::RequestBuilder {
+        self.http.get(format!("{}{path}", self.origin))
+    }
+    fn post<T: Serialize>(&self, path: &str, data: &T) -> reqwest::RequestBuilder {
+        self.http.post(format!("{}{path}", self.origin)).json(data)
+    }
+    fn browser(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        req.header(header::ORIGIN, &self.origin)
+            .header("x-candel-session", "cookie")
+    }
+}
+impl Drop for Node {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+async fn expect(req: reqwest::RequestBuilder, status: StatusCode) -> Response {
+    let resp = req.send().await.expect("loopback request");
+    // Auth endpoints can contain test secrets; do not dump bodies on failure.
+    assert_eq!(
+        resp.status(),
+        status,
+        "unexpected status for local endpoint {}",
+        resp.url().path()
+    );
+    resp
+}
+async fn ok(req: reqwest::RequestBuilder) -> Value {
+    expect(req, StatusCode::OK)
+        .await
+        .json()
+        .await
+        .expect("valid endpoint JSON")
+}
+
+async fn smtp_fixture(dir: &Path) -> tokio::task::JoinHandle<String> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    AccountManager::server(dir.join("accounts_v1.json"))
+        .update_mailcow_config(
+            MailcowConfig {
+                enabled: true,
+                smtp_host: "127.0.0.1".into(),
+                smtp_port: port,
+                tls_mode: SmtpTlsMode::Plain,
+                smtp_username: String::new(),
+                smtp_password: String::new(),
+                from_name: "Fixture".into(),
+                from_email: "fixture@example.test".into(),
+                api_base_url: None,
+                api_key: None,
+            },
+            false,
+        )
+        .unwrap();
+    // Read exactly the normal one-recipient verification message using a local
+    // SMTP wire peer, rather than taking the code from account storage.
+    tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        assert!(peer.ip().is_loopback());
+        let mut reader = BufReader::new(stream);
+        reader
+            .get_mut()
+            .write_all(b"220 localhost fixture\r\n")
+            .await
+            .unwrap();
+        let mut body = false;
+        let mut code = None;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert!(
+                reader.read_line(&mut line).await.unwrap() > 0,
+                "premature end of SMTP session"
+            );
+            let msg = line.trim_end();
+            let reply = if body {
+                if msg == "." {
+                    body = false;
+                    "250 accepted\r\n"
+                } else {
+                    if let Some(subject) = msg.strip_prefix("Subject: ") {
+                        code = subject
+                            .split_whitespace()
+                            .next()
+                            .filter(|v| v.len() == 6 && v.bytes().all(|b| b.is_ascii_digit()))
+                            .map(str::to_owned);
+                    }
+                    continue;
+                }
+            } else if msg.starts_with("EHLO ")
+                || msg.starts_with("MAIL FROM:")
+                || msg.starts_with("RCPT TO:")
+            {
+                "250 OK\r\n"
+            } else if msg == "DATA" {
+                body = true;
+                "354 send data\r\n"
+            } else if msg == "QUIT" {
+                reader.get_mut().write_all(b"221 bye\r\n").await.unwrap();
+                break;
+            } else {
+                panic!("unexpected SMTP command")
+            };
+            reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        }
+        code.expect("six digits in fixture verification message")
+    })
+}
+#[tokio::test]
+async fn local_account_status_cookie_restart_revoke_and_owned_sync() {
+    let scratch = Scratch::new();
+    let mut node = Node::start(&scratch.0, false).await;
+    let health = ok(node.get("/health")).await;
+    assert_eq!(health["status"], "ok");
+    assert_eq!(health["capabilities"]["browser_cookie_sessions"], true);
+    assert_eq!(health["capabilities"]["broker_execution"], false);
+    assert_eq!(health["capabilities"]["market_entitlement_checked"], false);
+    assert_eq!(health["capabilities"]["market_history_v1"], true);
+    let status = ok(node.get("/api/v1/mobile/status")).await;
+    assert_eq!(status["account_connected"], false);
+    for field in [
+        "equity",
+        "realized_pnl",
+        "unrealized_pnl",
+        "positions",
+        "alerts",
+    ] {
+        assert!(status.get(field).unwrap().is_null(), "invented {field}");
+    }
+    let kill: Value = expect(
+        node.post("/api/v1/mobile/kill-switch", &json!({})),
+        StatusCode::NOT_IMPLEMENTED,
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(kill["code"], "broker_control_unavailable");
+    assert_eq!(ok(node.get("/api/v1/hub/packages")).await, json!([]));
+    expect(node.get(HISTORY), StatusCode::SERVICE_UNAVAILABLE).await;
+    expect(
+        node.get(&format!("{HISTORY}&source=cache")),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    expect(
+        node.get("/api/v1/market/history?exchange=XNAS&ticker=AAPL&tf=1D&source=cache"),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    expect(node.get("/api/v1/auth/session"), StatusCode::UNAUTHORIZED).await;
+    let login = json!({"email":EMAIL,"password":PASSWORD});
+    let signup = json!({"email":EMAIL,"password":PASSWORD,"display_name":"Fixture Owner"});
+    expect(
+        node.browser(node.post("/api/v1/auth/register", &signup)),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    assert!(!scratch.0.join("accounts_v1.json").exists());
+    let mail = smtp_fixture(&scratch.0).await;
+    let reg = ok(node.browser(node.post("/api/v1/auth/register", &signup))).await;
+    assert_eq!(reg["mailcow_sent"], true);
+    assert!(reg["session_token"].is_null());
+    let otp = tokio::time::timeout(Duration::from_secs(4), mail)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!reg.to_string().contains(&otp));
+    let verify = expect(
+        node.browser(node.post("/api/v1/auth/verify", &json!({"email":EMAIL,"code":otp}))),
+        StatusCode::OK,
+    )
+    .await;
+    let set = verify
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        set.contains("HttpOnly")
+            && set.contains("SameSite=Strict")
+            && set.contains("Path=/api/v1")
+            && !set.contains("Domain=")
+    );
+    let cookie = set.split(';').next().unwrap().to_owned();
+    let profile: Value = verify.json().await.unwrap();
+    assert!(profile["session_token"].is_null());
+    assert_eq!(profile["mailcow_sent"], false);
+    assert_eq!(profile["profile"]["email_verified"], true);
+    let current = ok(node
+        .get("/api/v1/auth/session")
+        .header(header::COOKIE, &cookie))
+    .await;
+    assert_eq!(current["profile"]["email"], EMAIL);
+    let expires = current["expires_at_ms"].as_i64().unwrap();
+    assert!(
+        expires
+            > SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64
+    );
+    let native = ok(node.post("/api/v1/auth/login", &login)).await;
+    let token = native["session_token"].as_str().unwrap();
+    assert!(token.len() >= 32);
+    let db = fs::read_to_string(scratch.0.join("accounts_v1.json")).unwrap();
+    assert!(
+        !db.contains(token)
+            && !db.contains(cookie.split_once('=').unwrap().1)
+            && !db.contains(PASSWORD)
+    );
+    let env = WorkspaceCrdtDocument::new("fixture-device")
+        .seal_with_passphrase("disposable-workspace-fixture", 1)
+        .unwrap();
+    let pull = json!({"channel_id":env.channel_id});
+    expect(
+        node.post("/api/v1/sync/push", &env),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_eq!(
+        ok(node.post("/api/v1/sync/push", &env).bearer_auth(token)).await["stored"],
+        true
+    );
+    let published = QuantHubPackage::new_signed(
+        "fixture-only",
+        "Fixture only",
+        "not the publisher",
+        "1",
+        QuantHubKind::CandelStrategy,
+        "Private integration test",
+        vec![],
+        "plot(close)",
+        TearSheetBadge {
+            oos_sharpe: 0.,
+            oos_return_pct: 0.,
+            max_drawdown_pct: 0.,
+            win_rate_pct: 0.,
+            deflated_sharpe_pct: 0.,
+            dataset_tag: "test fixture, no performance claim".into(),
+        },
+    );
+    let ack = ok(node
+        .post("/api/v1/hub/publish", &published)
+        .bearer_auth(token))
+    .await;
+    assert_eq!(ack["author"], profile["profile"]["handle"]);
+    assert_eq!(ack["returns_independently_verified"], false);
+    assert_eq!(ack["publisher_identity_externally_verified"], false);
+    drop(node);
+    node = Node::start(&scratch.0, false).await;
+    let resumed = ok(node
+        .get("/api/v1/auth/session")
+        .header(header::COOKIE, &cookie))
+    .await;
+    assert_eq!(resumed, current);
+    let saved = ok(node.post("/api/v1/sync/pull", &pull).bearer_auth(token)).await;
+    assert_eq!(saved["envelopes"][0], serde_json::to_value(&env).unwrap());
+    assert_eq!(ok(node.get("/api/v1/hub/packages")).await[0], ack);
+    let logout = expect(
+        node.browser(node.post("/api/v1/auth/logout", &json!({})))
+            .header(header::COOKIE, &cookie),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert!(logout
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("Max-Age=0"));
+    expect(
+        node.get("/api/v1/auth/session")
+            .header(header::COOKIE, &cookie),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let native_still_valid = expect(
+        node.get("/api/v1/auth/session").bearer_auth(token),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        native_still_valid.headers()[header::CACHE_CONTROL],
+        "no-store"
+    );
+    drop(node);
+    let path = scratch.0.join("quant_hub_v3.json");
+    fs::write(&path, b"fixture: unreadable saved registry").unwrap();
+    node = Node::start(&scratch.0, false).await;
+    let health = ok(node.get("/health")).await;
+    assert_eq!(health["status"], "degraded");
+    assert_eq!(
+        health["capabilities"]["storage"]["registry_available"],
+        false
+    );
+    expect(
+        node.get("/api/v1/hub/packages"),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    expect(
+        node.get("/api/v1/auth/session").bearer_auth(token),
+        StatusCode::OK,
+    )
+    .await;
+    expect(
+        node.get("/api/v1/auth/session")
+            .header(header::COOKIE, &cookie),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_eq!(
+        fs::read(path).unwrap(),
+        b"fixture: unreadable saved registry"
+    );
+}
+
+#[tokio::test]
+async fn self_hosted_pages_and_every_browser_module_are_served_with_their_actual_type() {
+    let dir = Scratch::new();
+    let n = Node::start(&dir.0, false).await;
+    for path in ["/", "/app/", "/mobile/", "/docs/"] {
+        let r = expect(n.get(path), StatusCode::OK).await;
+        assert!(
+            r.headers()[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .contains("text/html"),
+            "{path}"
+        );
+        let html = r.text().await.unwrap();
+        assert!(html.to_ascii_lowercase().contains("<html"), "{path}");
+        if path == "/app/" || path == "/mobile/" {
+            assert!(html.contains("data-candel-target=\"node\""), "{path}");
+        }
+    }
+    for name in [
+        "home",
+        "desk",
+        "market",
+        "decimal",
+        "chart",
+        "import",
+        "catalog",
+        "catalog-worker",
+        "node-source",
+    ] {
+        let r = expect(n.get(&format!("/js/{name}.mjs")), StatusCode::OK).await;
+        assert!(r.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .contains("javascript"));
+        assert!(!r.text().await.unwrap().trim().is_empty());
+    }
+    let manifest = expect(n.get("/mobile/manifest.webmanifest"), StatusCode::OK).await;
+    assert!(manifest.headers()[header::CONTENT_TYPE]
+        .to_str()
+        .unwrap()
+        .contains("manifest"));
+    assert!(manifest
+        .json::<Value>()
+        .await
+        .unwrap()
+        .get("start_url")
+        .is_some());
+}
+
+#[tokio::test]
+#[ignore = "uses the official Twelve Data public demo, explicitly opt in"]
+async fn public_demo_aapl_history_and_offline_restart_are_the_same_provider_bars() {
+    let dir = Scratch::new();
+    let n = Node::start(&dir.0, true).await;
+    let provider = ok(n.get(HISTORY)).await;
+    assert_eq!(provider["schema_version"], 1);
+    assert_eq!(provider["source"], "provider");
+    assert_eq!(provider["provider"], "Twelve Data");
+    assert_eq!(provider["listing"]["symbol"], "AAPL");
+    assert_eq!(provider["listing"]["currency"], "USD");
+    assert_eq!(provider["listing"]["mic_code"], "XNAS");
+    assert_eq!(provider["interval"], "1day");
+    assert!(provider["saved_at_ms"].as_i64().is_some_and(|v| v > 0));
+    let bars = provider["bars"].as_array().unwrap();
+    assert!((1..=5).contains(&bars.len()));
+    assert_eq!(provider["as_of_ms"], bars.last().unwrap()["timestamp_ms"]);
+    assert!(bars
+        .windows(2)
+        .all(|p| p[0]["timestamp_ms"].as_i64() < p[1]["timestamp_ms"].as_i64()));
+    for bar in bars {
+        for field in ["open", "high", "low", "close", "volume"] {
+            assert!(
+                bar[field]
+                    .as_str()
+                    .is_some_and(|v| v.split_once('.').is_some_and(|(_, d)| d.len() == 8)),
+                "{field}"
+            );
+        }
+    }
+    drop(n);
+    let n = Node::start(&dir.0, false).await;
+    expect(n.get(HISTORY), StatusCode::SERVICE_UNAVAILABLE).await;
+    let cached = ok(n.get(&format!("{HISTORY}&source=cache"))).await;
+    assert_eq!(cached["source"], "local_cache");
+    for key in [
+        "schema_version",
+        "provider",
+        "listing",
+        "interval",
+        "timestamp_kind",
+        "as_of_ms",
+        "saved_at_ms",
+        "bars",
+    ] {
+        assert_eq!(cached[key], provider[key], "{key}");
+    }
+    expect(
+        n.get(&format!(
+            "{}&source=cache",
+            HISTORY.replace("currency=USD", "currency=GBp")
+        )),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+}

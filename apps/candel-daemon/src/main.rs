@@ -175,9 +175,6 @@ fn default_tf() -> String {
 fn default_limit() -> usize {
     250
 }
-fn default_true() -> bool {
-    true
-}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

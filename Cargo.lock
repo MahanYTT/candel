@@ -966,6 +966,7 @@ dependencies = [
  "candel-store",
  "candel-stream",
  "candel-sync",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",
