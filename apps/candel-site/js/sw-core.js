@@ -2,8 +2,8 @@
 'use strict';
 const SCOPE=new URL(self.registration.scope);
 const PREFIX='candel-shell:'+SCOPE.pathname+':';
-const CACHE=PREFIX+'market-desk-20261228.1';
-const ASSETS=['./','../favicon.svg','../market.css','../js/market.mjs','../js/decimal.mjs','../js/desk.mjs','../js/catalog.mjs','../js/catalog-worker.mjs','../js/chart.mjs','../js/import.mjs','../js/node-source.mjs','../js/account.mjs','../js/offline.mjs'];
+const CACHE=PREFIX+'market-desk-20261228.2';
+const ASSETS=['./','../favicon.svg','../market.css','../js/market.mjs','../js/decimal.mjs','../js/desk.mjs','../js/catalog.mjs','../js/catalog-worker.mjs','../js/chart.mjs','../js/import.mjs','../js/node-source.mjs','../js/node-reference.mjs','../js/account.mjs','../js/offline.mjs'];
 const permitted=new Set(ASSETS.map(p=>new URL(p,SCOPE).href));
 self.addEventListener('install',event=>event.waitUntil((async()=>{
  const cache=await caches.open(CACHE);

@@ -67,7 +67,7 @@ export async function fetchSource(url,{key='',signal,kind='json',maxBytes=2_000_
 }
 export function instrument(provider,symbol,name,exchange,mic,country,currency,type){
   const [s,n,x,m,cn,cc,t]=[symbol,name,exchange,mic,country,currency,type].map(v=>cleaner(v));
-  if(!['twelve','coinbase','csv'].includes(provider)||!s||s.length>64||(!n&&provider!=='twelve')||!x||!t)return null;
+  if(!['twelve','coinbase','csv','reference','twse'].includes(provider)||!s||s.length>64||(!n&&!['twelve','reference','twse'].includes(provider))||!x||!t)return null;
   if(provider==='twelve'&&!m&&!x)return null;
   if(provider==='coinbase'&&!coinbasePair({provider,symbol:s,exchange:x,mic:m,currency:cc,type:t}))return null;
   const i={provider,symbol:s,name:n,exchange:x,mic:m,country:cn,currency:cc,type:t};
