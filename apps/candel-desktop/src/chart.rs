@@ -13,6 +13,7 @@ pub fn stamp(candle: &Candle, tf: Timeframe) -> String {
     let date = DateTime::from_timestamp_nanos(candle.timestamp_ns);
     let fmt = match tf {
         Timeframe::Days(_) | Timeframe::Weeks(_) | Timeframe::Months(_) => "%Y-%m-%d",
+        Timeframe::Seconds(_) => "%Y-%m-%d %H:%M:%S UTC",
         _ => "%Y-%m-%d %H:%M UTC",
     };
     date.format(fmt).to_string()
@@ -155,6 +156,8 @@ pub struct Anchor {
 }
 #[derive(Clone, Debug)]
 pub struct Study {
+    /// Last bar visible when created or repositioned; do not reveal later decisions in replay.
+    known_at_ns: i64,
     pub action: Action,
     pub levels: Vec<Anchor>,
     pub curve: Arc<[Anchor]>,
@@ -240,9 +243,14 @@ struct SavedAnchor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     value: Option<f64>,
 }
+fn unknown_drawing_time() -> i64 {
+    i64::MAX
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SavedDrawing {
+    #[serde(default = "unknown_drawing_time")]
+    known_at_ns: i64,
     action: Action,
     color: u32,
     anchors: Vec<SavedAnchor>,
@@ -313,6 +321,7 @@ pub struct Chart {
     local_clock: Option<LocalClock>,
     pub start: usize,
     pub end: usize,
+    pub(super) replay_span: Option<usize>,
     pub overlays: Vec<Study>,
     pub flight: Option<Flight>,
     pub hover: Option<usize>,
@@ -344,6 +353,7 @@ impl Chart {
             local_clock: None,
             start: end.saturating_sub(100),
             end,
+            replay_span: None,
             overlays: vec![],
             flight: None,
             hover: None,
@@ -409,6 +419,18 @@ impl Chart {
             |v| v.multiple_on_day,
         )
     }
+    pub(super) fn capture_export_view(&self) -> ChartView {
+        let mut view = self.capture_view();
+        if self.replay_limited() {
+            view.drawings.retain(|d| {
+                d.known_at_ns <= self.latest().timestamp_ns
+                    && d.anchors
+                        .iter()
+                        .all(|a| a.time_ns <= self.latest().timestamp_ns)
+            });
+        }
+        view
+    }
     pub fn capture_view(&self) -> ChartView {
         let t = &self.settings;
         ChartView {
@@ -422,6 +444,7 @@ impl Chart {
                 .overlays
                 .iter()
                 .map(|study| SavedDrawing {
+                    known_at_ns: study.known_at_ns,
                     action: study.action,
                     color: study.color,
                     anchors: study
@@ -491,6 +514,7 @@ impl Chart {
             if restored {
                 if let Some(item) = self.overlays.last_mut() {
                     item.color = drawing.color;
+                    item.known_at_ns = drawing.known_at_ns;
                 }
             } else {
                 missing += 1;
@@ -538,6 +562,7 @@ impl Chart {
         self.hover = None;
         self.editing = None;
         self.settings.mouse_y = None;
+        self.replay_span = None;
         Ok(())
     }
     pub fn refresh(&mut self, mut fresh: Self) -> usize {
@@ -552,6 +577,9 @@ impl Chart {
             return 0;
         }
         let missing = fresh.restore_view(self.capture_view());
+        if let Some(span) = self.replay_span {
+            fresh.replay_to(fresh.end, span);
+        }
         *self = fresh;
         missing
     }
@@ -623,7 +651,31 @@ impl Chart {
             exact(self.series.candles[low.at].low.raw(), 2)
         )
     }
+    pub(super) fn replay_limited(&self) -> bool {
+        self.replay_span.is_some() && self.end < self.series.candles.len()
+    }
+    pub(super) fn permits(&self, study: &Study) -> bool {
+        !self.replay_limited()
+            || (study.known_at_ns <= self.latest().timestamp_ns
+                && study.levels.iter().all(|p| p.at < self.end))
+    }
+    /// One-based exclusive end: at the start a growing prefix is smaller than
+    /// the desired window. Stepping from bar 1 can never reveal bar 5 or 30.
+    pub(super) fn replay_to(&mut self, end: usize, span: usize) {
+        let n = self.series.candles.len();
+        let span = span.clamp(1, n.min(500));
+        self.replay_span = Some(span);
+        self.end = end.clamp(1, n);
+        self.start = self.end.saturating_sub(span);
+        self.hover = None;
+        self.clear_preview();
+        self.flight = None;
+    }
     pub fn reposition(&mut self, step: isize, count: usize) {
+        if self.replay_span.is_some() {
+            self.replay_to(self.end.saturating_add_signed(step), count);
+            return;
+        }
         let max = self.series.candles.len();
         let count = count.clamp(1, max.min(500));
         self.end = self.end.saturating_add_signed(step).clamp(count, max);
@@ -692,6 +744,7 @@ impl Chart {
             vec![first, last]
         };
         let study = Study {
+            known_at_ns: self.latest().timestamp_ns,
             action: Action::Guide(tool),
             levels,
             curve: Arc::from([]),
@@ -756,6 +809,7 @@ impl Chart {
         let mut next = item.clone();
         let same = anchor.at == item.levels[n].at && anchor.value == item.levels[n].value;
         next.levels[n] = anchor;
+        next.known_at_ns = self.latest().timestamp_ns;
         if !matches!(tool, Guide::Hray | Guide::Horizontal)
             && next.levels[0].at == next.levels[1].at
         {
@@ -838,6 +892,7 @@ impl Chart {
         let color = self.next_color();
         self.checkpoint();
         self.overlays.push(Study {
+            known_at_ns: self.latest().timestamp_ns,
             action,
             levels,
             curve: Arc::from([]),
@@ -900,6 +955,7 @@ impl Chart {
         }
         let (low, high) = self.bounds();
         let mut study = Study {
+            known_at_ns: self.latest().timestamp_ns,
             action,
             levels: Vec::new(),
             curve: Arc::from([]),
@@ -1028,6 +1084,46 @@ mod tests {
         assert_eq!(d.interval_label(), "Session dates");
         assert!(!d.allows_session_vwap());
         assert_eq!(d.label_stamp(d.latest()), "2024-02-20");
+    }
+    #[test]
+    fn replay_steps_from_first_observation_without_minimum_zoom_jump_and_never_uses_future_drawings(
+    ) {
+        for n in [1, 2, 6, 30, 140] {
+            let mut s = chart().series;
+            s.candles.truncate(n);
+            let mut c = Chart::new(s, Timeframe::Days(1)).unwrap();
+            let span = 30.min(n);
+            c.replay_to(1, span);
+            assert_eq!((c.start, c.end), (0, 1));
+            for next in 2..=n {
+                c.reposition(1, span);
+                assert_eq!(c.end, next);
+                assert_eq!(c.count(), next.min(span));
+            }
+            c.reposition(1000, span);
+            assert_eq!(c.end, n);
+            c.reposition(-1000, span);
+            assert_eq!(c.end, 1);
+        }
+        let mut c = chart();
+        // Both guide coordinates belong to early bars, but the decision to draw
+        // it was made at the end of the dataset and would reveal hindsight.
+        c.guide(
+            Guide::Trend,
+            Anchor { at: 0, value: 20. },
+            Anchor { at: 1, value: 30. },
+            true,
+        )
+        .unwrap();
+        c.replay_to(2, 30);
+        assert!(!c.permits(&c.overlays[0]));
+        assert_eq!(c.capture_export_view().drawing_count(), 0);
+        c.apply(Action::High, false, Instant::now()).unwrap();
+        assert!(c.permits(&c.overlays[1]));
+        c.replay_to(1, 30);
+        assert!(!c.permits(&c.overlays[1]));
+        c.replay_to(140, 30);
+        assert!(c.permits(&c.overlays[0]) && c.permits(&c.overlays[1]));
     }
     #[test]
     fn commands_are_closed() {

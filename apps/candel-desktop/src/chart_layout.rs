@@ -104,7 +104,7 @@ struct Document {
 }
 impl Document {
     fn capture(key: &WorkspaceKey, chart: &Chart, candle_bars: bool) -> Result<Self, String> {
-        let view = chart.capture_view();
+        let view = chart.capture_export_view();
         view.validate_layout()?;
         Ok(Self {
             format: FORMAT.into(),
@@ -406,6 +406,13 @@ impl Terminal {
         .detach();
     }
     pub(super) fn apply_layout(&mut self, cx: &mut Context<Self>) {
+        if self.chart.as_ref().is_some_and(Chart::replay_limited) {
+            self.layout_status(
+                "Choose Latest before applying a saved layout during replay.",
+                cx,
+            );
+            return;
+        }
         if self.busy() || self.fetch.task.is_some() || self.desk.tool.is_some() {
             self.layout_status("Finish the current chart request or drawing first.", cx);
             return;

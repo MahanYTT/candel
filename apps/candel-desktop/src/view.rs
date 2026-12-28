@@ -799,9 +799,20 @@ impl Terminal {
         } else if !typing && !self.results_open {
             match key {
                 "/" => self.presentation(Panel::Indicators, w, cx),
+                "left" if self.desk.drawer == Some(Drawer::Replay) => {
+                    self.desk.playing = false;
+                    self.replay_step(-1);
+                }
+                "right" if self.desk.drawer == Some(Drawer::Replay) => {
+                    self.desk.playing = false;
+                    self.replay_step(1);
+                }
+                "home" if self.desk.drawer == Some(Drawer::Replay) => self.replay_begin(),
+                "end" if self.desk.drawer == Some(Drawer::Replay) => self.replay_latest(),
                 "left" => self.scroll(-1, 1.),
                 "right" => self.scroll(1, 1.),
                 "d" if m.alt => self.presentation(Panel::Details, w, cx),
+                "r" if m.alt => self.desk_action(Drawer::Replay),
                 "t" if m.alt => self.tool(Some(Guide::Trend)),
                 "h" if m.alt => self.tool(Some(Guide::Horizontal)),
                 "delete" if self.desk.objects.is_some() => {
@@ -812,9 +823,44 @@ impl Terminal {
         }
         cx.notify();
     }
+    fn replay_seek(&mut self, end: usize) {
+        self.invalidate();
+        self.desk.recalc = false;
+        self.desk.reset_tool();
+        if let Some(c) = &mut self.chart {
+            let span = c.replay_span.unwrap_or_else(|| c.count());
+            c.replay_to(end, span);
+        }
+    }
+    fn replay_begin(&mut self) {
+        self.desk.playing = false;
+        self.replay_seek(1);
+    }
+    fn replay_latest(&mut self) {
+        self.desk.playing = false;
+        if let Some(c) = &self.chart {
+            self.replay_seek(c.series.candles.len());
+        }
+        if let Some(c) = &mut self.chart {
+            c.replay_span = None;
+        }
+    }
+    fn replay_step(&mut self, delta: isize) {
+        let Some(c) = self.chart.as_ref() else { return };
+        let end = c
+            .end
+            .saturating_add_signed(delta)
+            .clamp(1, c.series.candles.len());
+        if c.end != end {
+            self.replay_seek(end);
+        }
+    }
     fn scroll(&mut self, step: isize, zoom: f32) {
+        self.desk.playing = false;
         if let Some(chart) = &self.chart {
-            let count = ((chart.count() as f32 * zoom).round() as usize).clamp(5, 500);
+            let count = ((chart.replay_span.unwrap_or_else(|| chart.count()) as f32 * zoom).round()
+                as usize)
+                .clamp(5, 500);
             self.pan(step, count);
         }
     }
@@ -1452,7 +1498,8 @@ impl Terminal {
                         button("details-refresh", "Reload history", false)
                             .on_click(cx.listener(|s, _, _, cx| s.load(s.timeframe, cx))),
                     )
-                    .when(self.equity_listing().is_some(), |e| {
+                    .when(self.equity_listing().is_some() && c.replay_limited(),|e|e.child(muted("Current quotes are hidden during replay. Choose Latest to return to the newest bar.")))
+                    .when(self.equity_listing().is_some() && !c.replay_limited(), |e| {
                         e.child(self.quote_panel(cx))
                     });
             }
@@ -1471,7 +1518,7 @@ impl Terminal {
                     .child(tab("show-all",if c.settings.hidden{"Show all"}else{"Hide all"},false)
                         .on_click(cx.listener(|s,_,_,cx|{if let Some(c)=&mut s.chart{c.settings.hidden=!c.settings.hidden;}cx.notify();}))))
                     .when(c.overlays.is_empty(),|e|e.child(muted("Select a drawing tool in the left rail, then click the chart to place its anchors.")))
-                    .children(c.overlays.iter().enumerate().map(|(i,study)|{
+                    .children(c.overlays.iter().enumerate().filter(|(_,study)|c.permits(study)).map(|(i,study)|{
                         let selected=self.desk.objects==Some(i);
                         col().p_2().flex_shrink_0().gap_2().rounded(px(10.)).bg(rgb(if selected{ACTIVE}else{TILE}))
                             .child(row().gap_2().child(div().size(px(8.)).rounded_full().bg(rgb(study.color)))
@@ -1834,6 +1881,7 @@ impl Terminal {
                 .child(self.interval_picker(cx))
                 .child(button("drawer-market-access","Market data access",false).on_click(cx.listener(|s,_,w,cx|s.open_market_access(w,cx))))
                 .child(muted("CSV: session dates or exact timestamped OHLCV observations, as supplied. SEC files contain directory listings, not prices. Provider data coverage varies by venue."))
+                .child(muted("Alt R: replay · Ctrl S: save layout · Ctrl Shift O: open layout · Ctrl Enter: apply preview"))
                 .child(muted("Ctrl K: find · Ctrl O: CSV · Ctrl J: Copilot · Alt D: details · Ctrl Shift M: market access · Ctrl Z / Y: undo / redo · Esc: cancel"));
         } else if let Some(c) = &self.chart {
             let end = c.end;
@@ -1872,15 +1920,16 @@ impl Terminal {
                 Drawer::Replay => {
                     content=content.child(bold(format!("Historical replay · {end} of {n} bars · {}",c.label_stamp(c.latest()))))
                         .child(row().gap_2().flex_wrap()
-                            .child(button("begin","Restart",false).on_click(cx.listener(move|s,_,_,cx|{s.desk.playing=false;s.pan(-(end as isize),n.min(30));cx.notify();})))
-                            .child(button("advance",if self.desk.playing{"Pause"}else{"Play"},true).on_click(cx.listener(move|s,_,_,cx|{
-                                if s.desk.playing{s.desk.playing=false;}else if n>1{
-                                    if end==n{s.pan(-(end as isize),30.min(n/2));}s.desk.playing=true;s.desk.next=Instant::now()+Duration::from_millis(450);
+                            .child(button("begin","Restart",false).on_click(cx.listener(|s,_,_,cx|{s.replay_begin();cx.notify();})))
+                            .when(n>1,|r|r.child(button("advance",if self.desk.playing{"Pause"}else{"Play"},true).on_click(cx.listener(move|s,_,_,cx|{
+                                if s.desk.playing{s.desk.playing=false;}else{
+                                    if end==n{s.replay_begin();}s.desk.playing=true;s.desk.next=Instant::now()+Duration::from_millis(450);
                                 }cx.notify();
-                            })))
-                            .child(button("tick","Step",false).on_click(cx.listener(|s,_,_,cx|{s.desk.playing=false;s.scroll(1,1.);cx.notify();})))
-                            .child(button("resume","Latest",false).on_click(cx.listener(move|s,_,_,cx|{s.desk.playing=false;s.scroll(n as isize,1.);s.desk.recalc=true;cx.notify();}))))
-                        .child(muted("Review historical bars only. Existing annotations can reference later data."));
+                            }))))
+                            .when(end>1,|r|r.child(button("back-one","Back one",false).on_click(cx.listener(|s,_,_,cx|{s.desk.playing=false;s.replay_step(-1);cx.notify();}))))
+                            .when(end<n,|r|r.child(button("tick","Step",false).on_click(cx.listener(|s,_,_,cx|{s.desk.playing=false;s.replay_step(1);cx.notify();}))))
+                            .child(button("resume","Latest",false).on_click(cx.listener(|s,_,_,cx|{s.replay_latest();cx.notify();}))))
+                        .child(muted(if n==1{"Only one observation was supplied. There is nothing to replay."}else{"Left / Right: one bar. Home: first. End: latest. Later drawings and current quotes stay hidden during replay. Previous chat messages are not rewound."}));
                 }
                 Drawer::Data => {}
             }
@@ -2437,7 +2486,7 @@ impl Render for Terminal {
                 && !self.busy())
         {
             if now >= self.desk.next {
-                self.scroll(1, 1.);
+                self.replay_step(1);
                 self.desk.next = now + Duration::from_millis(450);
             }
         } else {

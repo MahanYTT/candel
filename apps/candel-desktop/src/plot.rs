@@ -215,7 +215,12 @@ impl Scale {
         }
         if !c.settings.hidden {
             // The preview and committed study use exactly the same bounds.
-            for study in c.overlays.iter().chain(c.flight.iter().map(|f| &f.study)) {
+            for study in c
+                .overlays
+                .iter()
+                .chain(c.flight.iter().map(|f| &f.study))
+                .filter(|study| c.permits(study))
+            {
                 for anchor in study.path(c.start, c.end) {
                     min = min.min(anchor.value);
                     max = max.max(anchor.value);
@@ -318,7 +323,7 @@ pub fn handle_at(bounds: Bounds<Pixels>, c: &Chart, x: f32, y: f32) -> Option<(u
             .iter()
             .enumerate()
             .rev()
-            .filter(|(_, item)| matches!(item.action, Action::Guide(_)))
+            .filter(|(_, item)| c.permits(item) && matches!(item.action, Action::Guide(_)))
             .flat_map(|(i, item)| item.levels.iter().enumerate().map(move |(n, &a)| (i, n, a)))
             .filter(|&(_, _, a)| (c.start..c.end).contains(&a.at))
             .filter_map(|(i, n, a)| {
@@ -1009,7 +1014,7 @@ fn paint_scaled(
     ] {
         let overridden = action.is_some_and(|a| {
             c.flight.as_ref().is_some_and(|f| f.study.action == a)
-                || c.overlays.iter().any(|o| o.action == a)
+                || c.overlays.iter().any(|o| c.permits(o) && o.action == a)
         });
         if show && !overridden {
             plot_curve(w, s, c, values, |v| s.y(v), color, width, separate_days);
@@ -1045,6 +1050,9 @@ fn paint_scaled(
         paint_rsi(w, cx, s, c, data, &p);
     }
     for (i, item) in c.overlays.iter().enumerate() {
+        if !c.permits(item) {
+            continue;
+        }
         if c.editing != Some(i) && (!c.settings.hidden || !item.curve.is_empty()) {
             study(w, cx, s, c, item, None);
             if selected == Some(i) && matches!(item.action, Action::Guide(_)) {
@@ -1058,7 +1066,11 @@ fn paint_scaled(
             }
         }
     }
-    if let Some(draft) = c.draft.as_ref().filter(|_| !c.settings.hidden) {
+    if let Some(draft) = c
+        .draft
+        .as_ref()
+        .filter(|d| !c.settings.hidden && c.permits(d))
+    {
         study(w, cx, s, c, draft, None);
     }
     if let Some(flight) = &c.flight {

@@ -136,4 +136,38 @@ pub(super) async fn exercise(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) 
             s.layout_ui.qa_path = None;
         })
         .unwrap();
+
+    // Continue from the restored full-chart high into historical replay. It
+    // must not appear on the past chart, even through zoom or a one-bar step.
+    qa::key(handle, cx, "alt-r");
+    qa::key(handle, cx, "home");
+    assert!(handle
+        .update(cx, |s, _, _| {
+            let c = s.chart.as_ref().unwrap();
+            s.desk.drawer == Some(desk::Drawer::Replay)
+                && c.start == 0
+                && c.end == 1
+                && c.replay_limited()
+                && c.overlays.iter().all(|item| !c.permits(item))
+        })
+        .unwrap());
+    qa::key(handle, cx, "right");
+    assert!(handle
+        .update(cx, |s, _, _| s.chart.as_ref().unwrap().end == 2)
+        .unwrap());
+    qa::capture(handle, cx, "flow-14-historical-replay");
+    qa::key(handle, cx, "left");
+    assert!(handle
+        .update(cx, |s, _, _| s.chart.as_ref().unwrap().end == 1)
+        .unwrap());
+    qa::key(handle, cx, "end");
+    assert!(handle
+        .update(cx, |s, _, _| {
+            let c = s.chart.as_ref().unwrap();
+            c.end == c.series.candles.len()
+                && !c.replay_limited()
+                && c.overlays.iter().all(|item| c.permits(item))
+        })
+        .unwrap());
+    qa::key(handle, cx, "alt-r");
 }
