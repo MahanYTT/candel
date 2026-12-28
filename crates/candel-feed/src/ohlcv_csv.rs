@@ -1,8 +1,11 @@
 // Copyright (C) 2026 MahanYTT, AGPL-3.0-or-later.
 //! Local observations shared by the GUI, CLI and stdio. A file name is not
 //! verified listing metadata. Units, reported volume and timestamps must never be guessed.
-use crate::{parse_daily_csv, parse_ohlcv_fields, AssetClass, FeedError, LoadedSeries};
-use candel_core::{Candle, Symbol};
+use crate::{
+    validated::{fixed, timestamp_shape},
+    AssetClass, FeedError, LoadedSeries, ObservedStockBar,
+};
+use candel_core::{Price, Quantity, Symbol};
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::{fs::File, io::Read, path::Path, time::SystemTime};
 
@@ -32,6 +35,43 @@ pub struct ImportedOhlcv {
     /// This describes THIS file, not a provider interval, and does not fill any gaps.
     pub observed_spacing_ns: Option<i64>,
 }
+/// Facts observed in a single user-selected local file, not a credentialed/listed instrument.
+#[derive(Clone, Debug)]
+pub struct ImportedObservedOhlcv {
+    pub symbol: Symbol,
+    pub bars: Vec<ObservedStockBar>,
+    pub time_basis: OhlcvTimeBasis,
+    pub observed_spacing_ns: Option<i64>,
+    pub source_label: String,
+}
+impl ImportedObservedOhlcv {
+    pub fn missing_volumes(&self) -> usize {
+        self.bars.iter().filter(|b| b.volume.is_none()).count()
+    }
+    pub fn into_complete(self) -> Result<ImportedOhlcv, FeedError> {
+        if self.bars.iter().any(|b| b.volume.is_none()) {
+            return Err(invalid(
+                "volume is missing; observed volume is required and zero will not be assumed",
+            ));
+        }
+        let candles = self
+            .bars
+            .into_iter()
+            .map(ObservedStockBar::into_ohlcv)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ImportedOhlcv {
+            series: LoadedSeries {
+                symbol: self.symbol,
+                source_label: self.source_label,
+                candles,
+                asset_class: AssetClass::Local,
+                is_live_source: false,
+            },
+            time_basis: self.time_basis,
+            observed_spacing_ns: self.observed_spacing_ns,
+        })
+    }
+}
 fn invalid(reason: impl Into<String>) -> FeedError {
     FeedError::InvalidCsv(reason.into())
 }
@@ -41,7 +81,7 @@ fn cell(s: &str) -> &str {
         .and_then(|v| v.strip_suffix('"'))
         .unwrap_or(s)
 }
-fn uniform_spacing(bars: &[Candle]) -> Option<i64> {
+fn uniform_spacing(bars: &[ObservedStockBar]) -> Option<i64> {
     if bars.len() < 3 {
         return None;
     }
@@ -53,6 +93,13 @@ fn uniform_spacing(bars: &[Candle]) -> Option<i64> {
     .then_some(step)
 }
 pub fn read_ohlcv_csv(path: &Path) -> Result<ImportedOhlcv, FeedError> {
+    read_observed_ohlcv_csv(path)?.into_complete()
+}
+pub fn read_observed_ohlcv_csv(path: &Path) -> Result<ImportedObservedOhlcv, FeedError> {
+    let stat = std::fs::metadata(path).map_err(|_| invalid("cannot inspect file"))?;
+    if !stat.is_file() || stat.len() > MAX_OHLCV_CSV_BYTES as u64 {
+        return Err(invalid("choose a regular CSV file up to 8 MiB"));
+    }
     let file = File::open(path).map_err(|_| invalid("cannot read file"))?;
     let meta = file
         .metadata()
@@ -68,9 +115,15 @@ pub fn read_ohlcv_csv(path: &Path) -> Result<ImportedOhlcv, FeedError> {
         .file_stem()
         .and_then(|s| s.to_str())
         .ok_or_else(|| invalid("invalid file name"))?;
-    parse_ohlcv_csv(name, &text)
+    parse_observed_ohlcv_csv(name, &text)
 }
 pub fn parse_ohlcv_csv(name: &str, text: &str) -> Result<ImportedOhlcv, FeedError> {
+    parse_observed_ohlcv_csv(name, text)?.into_complete()
+}
+pub fn parse_observed_ohlcv_csv(
+    name: &str,
+    text: &str,
+) -> Result<ImportedObservedOhlcv, FeedError> {
     if text.len() > MAX_OHLCV_CSV_BYTES {
         return Err(invalid("CSV exceeds 8 MiB"));
     }
@@ -86,55 +139,34 @@ pub fn parse_ohlcv_csv(name: &str, text: &str) -> Result<ImportedOhlcv, FeedErro
         .map(str::to_ascii_lowercase)
         .take(8)
         .collect();
-    let date_header = header.first().is_some_and(|s| s == "date");
-    let timestamp_header =
-        header.len() == 6 && header[1..] == ["open", "high", "low", "close", "volume"];
-    if !date_header && !timestamp_header {
-        return Err(invalid("Expected Date,Open,High,Low,Close,[Adj Close,]Volume or timestamp_ms,open,high,low,close,volume"));
-    }
+    let Some(heading) = header.first() else {
+        return Err(invalid("missing header"));
+    };
+    let date_header = heading == "date";
+    let tail = &header[1..];
+    let (volume_idx, adj) = if tail == ["open", "high", "low", "close", "volume"] {
+        (Some(5), None)
+    } else if tail == ["open", "high", "low", "close"] {
+        (None, None)
+    } else if date_header && tail == ["open", "high", "low", "close", "adj close", "volume"] {
+        (Some(6), Some(5))
+    } else {
+        return Err(invalid("Expected Date,Open,High,Low,Close,[Adj Close,]Volume or declared timestamp,open,high,low,close[,volume]"));
+    };
     let first = lines
         .clone()
         .find(|line| !line.trim().is_empty())
         .and_then(|line| line.split(',').next())
         .map(cell)
         .unwrap_or("");
-    let old_daily = timestamp_header
-        && matches!(header[0].as_str(), "timestamp" | "datetime")
+    let old_daily = matches!(heading.as_str(), "timestamp" | "datetime")
         && first.len() == 10
         && first.as_bytes().get(4) == Some(&b'-')
         && first.as_bytes().get(7) == Some(&b'-');
-    if date_header || old_daily {
-        // Do not reinterpret a trade date as a UTC-market-open observation.
-        let normalized;
-        let src = if old_daily {
-            let body = text
-                .split_once('\n')
-                .ok_or_else(|| invalid("Missing CSV rows"))?
-                .1;
-            normalized = format!("Date,Open,High,Low,Close,Volume\n{body}");
-            &normalized
-        } else {
-            text
-        };
-        if let Some((n, _)) = lines.clone().enumerate().find(|(_, line)| {
-            !line.trim().is_empty()
-                && line
-                    .rsplit(',')
-                    .next()
-                    .is_some_and(|last| cell(last).is_empty())
-        }) {
-            return Err(invalid(format!("line {}: volume is missing; observed volume is required and zero will not be assumed",n+2)));
-        }
-        let series = parse_daily_csv(name, src)?;
-        return Ok(ImportedOhlcv {
-            series,
-            time_basis: OhlcvTimeBasis::SessionDate,
-            observed_spacing_ns: None,
-        });
-    }
-    let factor=match header[0].as_str(){
+    let date_basis = date_header || old_daily;
+    let factor=match heading.as_str(){
         "timestamp_s"=>Some(1_000_000_000_i64),"timestamp_ms"=>Some(1_000_000_i64),"timestamp_us"=>Some(1_000_i64),"timestamp_ns"=>Some(1_i64),
-        "timestamp"|"datetime"=>None,
+        "date"|"timestamp"|"datetime"=>None,
         _=>return Err(invalid("Use Date, timestamp_s, timestamp_ms, timestamp_us, timestamp_ns or explicit-offset RFC3339 timestamps")),
     };
     let max_time = (DateTime::<Utc>::from(SystemTime::now()) + chrono::TimeDelta::seconds(60))
@@ -149,24 +181,40 @@ pub fn parse_ohlcv_csv(name: &str, text: &str) -> Result<ImportedOhlcv, FeedErro
             return Err(invalid("maximum 50,000 rows"));
         }
         let err = |why: &str| invalid(format!("line {}: {why}", i + 2));
-        let mut f = line.split(',').map(cell);
-        let [Some(stamp), Some(o), Some(h), Some(l), Some(c), Some(v), None] = [
-            f.next(),
-            f.next(),
-            f.next(),
-            f.next(),
-            f.next(),
-            f.next(),
-            f.next(),
-        ] else {
-            return Err(err("expected six fields"));
-        };
-        if v.is_empty() {
-            return Err(err(
-                "volume is missing; observed volume is required and zero will not be assumed",
-            ));
+        let fields: Vec<_> = line.split(',').map(cell).take(9).collect();
+        if fields.len() != header.len() {
+            return Err(err("row shape does not match the CSV header"));
         }
-        let ns = if let Some(unit) = factor {
+        let stamp = fields[0];
+        let open = fixed(fields[1]).map_err(|_| err("invalid open price"))?;
+        let high = fixed(fields[2]).map_err(|_| err("invalid high price"))?;
+        let low = fixed(fields[3]).map_err(|_| err("invalid low price"))?;
+        let close = fixed(fields[4]).map_err(|_| err("invalid close price"))?;
+        if low <= 0 || low > open.min(close) || high < open.max(close) {
+            return Err(err("invalid OHLC price range"));
+        }
+        // Deliberately use raw close; still reject malformed data in a declared adjusted-close field.
+        if let Some(i) = adj {
+            if !fields[i]
+                .parse::<f64>()
+                .is_ok_and(|v| v.is_finite() && v > 0.0)
+            {
+                return Err(err("invalid adjusted close"));
+            }
+        }
+        let volume = match volume_idx.map(|i| fields[i]).filter(|v| !v.is_empty()) {
+            Some(val) => {
+                let n = fixed(val).map_err(|_| err("invalid volume"))?;
+                if n < 0 {
+                    return Err(err("negative volume"));
+                }
+                Some(Quantity(n))
+            }
+            None => None,
+        };
+        let ns = if date_basis {
+            timestamp_shape(stamp, true).map_err(|_| err("invalid exchange session date"))?
+        } else if let Some(unit) = factor {
             // A *numeric* header is authoritative; reject decimals, mixed ISO, overflow and silent truncation.
             stamp
                 .parse::<i64>()
@@ -195,7 +243,14 @@ pub fn parse_ohlcv_csv(name: &str, text: &str) -> Result<ImportedOhlcv, FeedErro
         if ns > max_time {
             return Err(err("future market timestamp"));
         }
-        bars.push(parse_ohlcv_fields(ns, [o, h, l, c, v]).map_err(|e| err(&e.to_string()))?);
+        bars.push(ObservedStockBar {
+            timestamp_ns: ns,
+            open: Price(open),
+            high: Price(high),
+            low: Price(low),
+            close: Price(close),
+            volume,
+        });
     }
     if bars.is_empty() {
         return Err(invalid("No bars in CSV"));
@@ -207,22 +262,30 @@ pub fn parse_ohlcv_csv(name: &str, text: &str) -> Result<ImportedOhlcv, FeedErro
     {
         return Err(invalid("duplicate bar timestamp"));
     }
-    let observed_spacing_ns = uniform_spacing(&bars);
-    let at = DateTime::<Utc>::from_timestamp_nanos(bars.last().unwrap().timestamp_ns)
-        .to_rfc3339_opts(SecondsFormat::AutoSi, true);
-    let series = LoadedSeries {
-        symbol: Symbol::new("LOCAL", name),
-        asset_class: AssetClass::Local,
-        source_label: format!(
-            "Local CSV | UTC observations through {at} | currency unverified | raw close"
-        ),
-        candles: bars,
-        is_live_source: false,
+    let last = DateTime::<Utc>::from_timestamp_nanos(bars.last().unwrap().timestamp_ns);
+    let at = if date_basis {
+        format!("supplied session date {}", last.date_naive())
+    } else {
+        format!(
+            "UTC observations through {}",
+            last.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+        )
     };
-    Ok(ImportedOhlcv {
-        series,
-        time_basis: OhlcvTimeBasis::UtcInstant,
+    let observed_spacing_ns = if date_basis {
+        None
+    } else {
+        uniform_spacing(&bars)
+    };
+    Ok(ImportedObservedOhlcv {
+        symbol: Symbol::new("LOCAL", name),
+        bars,
+        time_basis: if date_basis {
+            OhlcvTimeBasis::SessionDate
+        } else {
+            OhlcvTimeBasis::UtcInstant
+        },
         observed_spacing_ns,
+        source_label: format!("Local CSV | {at} | currency unverified | raw close"),
     })
 }
 
@@ -237,6 +300,33 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n")
         )
+    }
+    #[test]
+    fn source_observations_keep_unknown_and_zero_separate_even_without_volume_header() {
+        let d="Date,Open,High,Low,Close,Volume\n1964-01-03,1,2,.5,1.12345678,\n1964-01-02,1,2,.5,1,0\n";
+        let a = parse_observed_ohlcv_csv("private-label", d).unwrap();
+        assert_eq!(a.time_basis, OhlcvTimeBasis::SessionDate);
+        assert_eq!(a.symbol, Symbol::new("LOCAL", "private-label"));
+        assert_eq!(a.observed_spacing_ns, None);
+        assert_eq!(a.bars[0].volume, Some(Quantity(0)));
+        assert_eq!(a.bars[1].volume, None);
+        assert_eq!(a.missing_volumes(), 1);
+        assert!(a.into_complete().is_err());
+        assert!(parse_ohlcv_csv("q", d).is_err());
+        let five = "timestamp_ns,open,high,low,close\n-1,.5,1,.25,.123";
+        assert!(
+            parse_observed_ohlcv_csv("q", five).is_err(),
+            "no masking impossible OHLC on a missing-volume row"
+        );
+        let s = five.replace(",.123", ",.52345678");
+        let a = parse_observed_ohlcv_csv("q", &s).unwrap();
+        assert_eq!(a.bars[0].timestamp_ns, -1);
+        assert_eq!(a.bars[0].close.raw(), 52_345_678);
+        assert_eq!(a.bars[0].volume, None);
+        assert_eq!(a.time_basis, OhlcvTimeBasis::UtcInstant);
+        assert!(
+            parse_observed_ohlcv_csv("q", &d.replace("1.12345678,", "1.12345678,unknown")).is_err()
+        );
     }
     #[test]
     fn types_do_not_infer_declared_cadence_or_currency() {

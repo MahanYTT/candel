@@ -25,7 +25,7 @@ pub use coinbase::CoinbaseFeed;
 pub use csv::{parse_daily_csv, read_daily_csv};
 pub use event::{FeedError, FeedEvent};
 pub use observed::{ListingHistory, ObservedStockBar, ObservedStockHistory};
-pub use ohlcv_csv::{parse_ohlcv_csv, read_ohlcv_csv, ImportedOhlcv, OhlcvTimeBasis};
+pub use ohlcv_csv::{parse_observed_ohlcv_csv, parse_ohlcv_csv, read_observed_ohlcv_csv, read_ohlcv_csv, ImportedObservedOhlcv, ImportedOhlcv, OhlcvTimeBasis};
 pub use openfigi::{OPENFIGI_ATTRIBUTION, OPENFIGI_REFERENCE_URL, OPENFIGI_USE_URL};
 pub use quote::StockQuote;
 pub use router::{
