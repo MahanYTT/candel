@@ -1,5 +1,5 @@
 /* Candel - Copyright (C) 2026 MahanYTT. AGPL-3.0-or-later; see LICENSE and NOTICE. */
-import {MarketError,validateBar,sortBars,dateUtc} from './market.mjs';
+import {MarketError,validateBar,sortBars,dateUtc,marketTimeLimit} from './market.mjs';
 import {parseRows} from './catalog.mjs';
 const bad=m=>new MarketError('csv',m);
 export function parseLocal(text,filename='Local CSV'){
@@ -24,6 +24,7 @@ export function parseLocal(text,filename='Local CSV'){
       if(!match||!Number.isFinite(dateUtc(match[1]+' '+match[2])))throw bad('Row '+line+' needs a valid ISO date or an intraday timestamp with an explicit UTC offset.');
       t=Date.parse(raw);
     }
+    if(!Number.isSafeInteger(t)||t>marketTimeLimit(day))throw bad('Row '+line+' is outside the permitted observation time. No future prices were imported.');
     try{return validateBar(t,...indices.map(i=>row[i]),vol>=0?row[vol]:null);}catch{throw bad('Invalid date, OHLC or volume on row '+line+'.');}
   });
   return {bars:sortBars(bars),dateOnly,currency:'',source:'Local file: '+filename,timezone:dateOnly?'date as supplied':'UTC',fetchedAt:Date.now()};

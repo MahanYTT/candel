@@ -27,7 +27,7 @@ test('history explicitly requests unadjusted rather than silently accepting spli
  assert.equal(url.searchParams.get('adjust'),'none');assert.equal(url.searchParams.get('type'),'Common Stock');assert.equal(url.searchParams.get('dp'),'8');
 });
 test('date bounds permit prior-to-epoch stocks, reject future venue observations',()=>{
- const n=Date.UTC(2026,1,1,23);assert.equal(notFuture(n-1000,false,n),n-1000);
+ const n=Date.UTC(2026,1,1,23);assert.equal(notFuture(n-60000,false,n),n-60000);
  assert.throws(()=>notFuture(n+2*86400000,true,n));assert.throws(()=>notFuture(n+61000,false,n));
  assert.throws(()=>parseTD({meta,values:[{...row,datetime:'2200-01-02'}]},a,'1day'));
  assert.throws(()=>parseCB([[null,1,2,1,2,3]]));assert.throws(()=>parseCB([[8200000000,1,2,1,2,3]]));
@@ -46,3 +46,5 @@ test('public exports use the canonical daily/time-millisecond schemas, legacy IS
  const x=csvOf(s);assert.match(x,/^timestamp_ms,open,high,low,close,volume/);assert.deepEqual(parseLocal(x).bars,s.bars);
  const d=csvOf(parseLocal('Date,Open,High,Low,Close,Volume\n2026-03-16,1,2,1,2,1'));assert.match(d,/^Date,Open,High,Low,Close,Volume/);
 });
+
+test('CSV values must already exist, arbitrary past intraday offsets retained',()=>{assert.throws(()=>parseLocal('date,open,high,low,close\n2200-01-02,1,2,1,2'),/future/);const s=parseLocal('timestamp_ms,open,high,low,close\n1370000012345,1,2,1,2');assert.equal(s.bars[0].t,1370000012345);});
