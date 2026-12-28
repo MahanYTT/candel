@@ -18,14 +18,33 @@ export function providerFailure(code, retryAt) {
 export function retryAt(header,now=Date.now()) {
   const n=header!=null && /^\d+$/.test(header)?Number(header):NaN;
   const val=Number.isFinite(n)?now+n*1000:Date.parse(header || '');
-  return Number.isFinite(val) && val>now?Math.min(val,now+86400000):now+60000;
+  return Number.isFinite(val)?Math.min(8640000000000000,Math.max(now,val)):now+60000;
+}
+// Bound both declared and actually delivered bytes; never buffer an entire
+// same-origin node or external price response before checking its length.
+export async function readBoundedText(res,maxBytes) {
+  const sizeError=()=>error('size','Source response exceeds the size limit.');
+  const declared=res.headers.get('Content-Length');
+  if(declared!==null&&(!/^\d+$/.test(declared)||Number(declared)>maxBytes))throw sizeError();
+  if(!res.body?.getReader)throw error('unavailable','This browser cannot read the data safely.');
+  const rd=res.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});
+  let text='',used=0;
+  try {
+    for(;;){
+      const {done,value}=await rd.read();if(done)break;
+      used+=value.byteLength;
+      if(used>maxBytes){await rd.cancel();throw sizeError();}
+      try{text+=decoder.decode(value,{stream:true});}catch{await rd.cancel();throw error('format','Invalid source text encoding.');}
+    }
+    try{return text+decoder.decode();}catch{throw error('format','Invalid source text encoding.');}
+  }finally{rd.releaseLock();}
 }
 export async function fetchSource(url,{key='',signal,kind='json',maxBytes=2_000_000,timeout=8500,fetcher=globalThis.fetch}={}) {
   const u=new URL(url), trusted=u.origin===new URL(TD).origin;
   if ((!trusted && u.origin!==new URL(CB).origin) || u.protocol!=='https:' || u.username || u.password || u.searchParams.has('apikey') || (key&&!trusted)) throw error('source','Unrecognized source.');
   if (key && (!cleaner(key,256)||/\s/.test(key))) throw error('key','The key format is invalid.');
-  const until=cooldown.get(u.origin)||0;
-  if(until>Date.now())throw providerFailure(429,until);
+  const held=cooldown.get(u.origin);
+  if(held?.until>Date.now())throw providerFailure(held.code,held.until);
   if(signal?.aborted) throw error('cancelled','Request cancelled.');
   const ac=new AbortController();let timed=false;
   const abort=()=>ac.abort();signal?.addEventListener('abort',abort,{once:true});
@@ -35,17 +54,13 @@ export async function fetchSource(url,{key='',signal,kind='json',maxBytes=2_000_
   try {
     const res=await fetcher(u.href,{method:'GET',headers,signal:ac.signal,mode:'cors',credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
     if(!res.ok){
-      const till=res.status===429?retryAt(res.headers.get('Retry-After')):0;if(till)cooldown.set(u.origin,till);
+      const retry=res.headers.get('Retry-After');const till=res.status===429||(res.status===503&&retry!==null)?retryAt(retry):0;if(till)cooldown.set(u.origin,{code:res.status,until:till});
       throw providerFailure(res.status,till);
     }
-    const declared=Number(res.headers.get('Content-Length'));
-    if(Number.isFinite(declared)&&declared>maxBytes)throw error('size','Source response exceeds the size limit.');
-    if(!res.body?.getReader)throw error('unavailable','This browser cannot read the data safely.');
-    const rd=res.body.getReader(), d=new TextDecoder('utf-8',{fatal:true});let text='',used=0;
-    for(;;){const {done,value}=await rd.read();if(done)break;used+=value.byteLength;if(used>maxBytes){await rd.cancel();throw error('size','Source response exceeds the size limit.');}text+=d.decode(value,{stream:true});}text+=d.decode();
+    const text=await readBoundedText(res,maxBytes);
     if(kind==='text')return text;
     let data;try{data=parseFinancialJson(text)}catch{throw error('format','The source returned invalid JSON.');}
-    if(data?.status==='error'||(data?.code && !Array.isArray(data))){const code=Number(data.code)||400;const until=code===429?retryAt(res.headers.get('Retry-After')):0;if(until)cooldown.set(u.origin,until);throw providerFailure(code,until);}
+    if(data?.status==='error'||(data?.code && !Array.isArray(data))){const code=Number(data.code)||400;const retry=res.headers.get('Retry-After');const until=code===429||(code===503&&retry!==null)?retryAt(retry):0;if(until)cooldown.set(u.origin,{code,until});throw providerFailure(code,until);}
     return data;
   }catch(e){if(e instanceof MarketError)throw e;if(signal?.aborted)throw error('cancelled','Request cancelled.');throw error(timed?'timeout':'network',timed?'The source did not respond in time.':'Cannot reach the source. Check your connection or try again later.');}
   finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
@@ -54,10 +69,18 @@ export function instrument(provider,symbol,name,exchange,mic,country,currency,ty
   const [s,n,x,m,cn,cc,t]=[symbol,name,exchange,mic,country,currency,type].map(v=>cleaner(v));
   if(!['twelve','coinbase','csv'].includes(provider)||!s||s.length>64||(!n&&provider!=='twelve')||!x||!t)return null;
   if(provider==='twelve'&&!m&&!x)return null;
+  if(provider==='coinbase'&&!coinbasePair({provider,symbol:s,exchange:x,mic:m,currency:cc,type:t}))return null;
   const i={provider,symbol:s,name:n,exchange:x,mic:m,country:cn,currency:cc,type:t};
   i.id=JSON.stringify([provider,s,x,m,cc]);return i;
 }
 export function readInstrument(o){if(!o||typeof o!=='object')return null;return instrument(o.provider,o.symbol,o.name,o.exchange,o.mic,o.country,o.currency,o.type);}
+// The currency of a persisted/custom entry is never proof of quote units.
+// Coinbase spot product IDs consist of their exact base and quote currencies.
+function coinbasePair(i){
+  if(i?.provider!=='coinbase'||i.exchange!=='Coinbase Exchange'||i.mic!==''||i.type!=='Crypto spot')return null;
+  const pair=/^([A-Z0-9]{1,32})-([A-Z0-9]{1,32})$/.exec(i.symbol);
+  return pair&&i.currency===pair[2]?{base:pair[1],quote:pair[2]}:null;
+}
 export const defaultCrypto=instrument('coinbase','BTC-USD','Bitcoin / US Dollar','Coinbase Exchange','','','USD','Crypto spot');
 export const equityTypes=/^(?:Common Stock|Preferred Stock|ETF|REIT|American Depositary Receipt|Global Depositary Receipt|Depositary Receipt|Closed-end Fund|Trust|Limited Partnership)$/;
 export function mapTD(o,fallbackType=''){
@@ -67,7 +90,7 @@ export function mapTD(o,fallbackType=''){
 export const TF=Object.freeze({
   '1min':{label:'1m',seconds:60,coinbase:60},'5min':{label:'5m',seconds:300,coinbase:300},'15min':{label:'15m',seconds:900,coinbase:900},'30min':{label:'30m',seconds:1800},'45min':{label:'45m',seconds:2700},'1h':{label:'1h',seconds:3600,coinbase:3600},'2h':{label:'2h',seconds:7200},'4h':{label:'4h',seconds:14400},'6h':{label:'6h',seconds:21600,coinbase:21600},'8h':{label:'8h',seconds:28800},'1day':{label:'1D',seconds:86400,coinbase:86400},'1week':{label:'1W',seconds:604800},'1month':{label:'1M'}
 });
-export const canFrame=(i,f)=>Object.hasOwn(TF,f)&&(i.provider==='twelve'?f!=='6h':i.provider==='coinbase'?!!TF[f].coinbase:false);
+export const canFrame=(i,f)=>!!i&&Object.hasOwn(TF,f)&&(i.provider==='twelve'?f!=='6h':i.provider==='coinbase'?!!TF[f].coinbase:false);
 export function numberOf(v,{positive=false,nonnegative=false}={}){
   if(typeof v!=='number' && (typeof v!=='string'|| !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(v.trim())))return null;
   const n=Number(v);return Number.isFinite(n)&&(!positive||n>0)&&(!nonnegative||n>=0)?n:null;
@@ -97,22 +120,57 @@ export function sameEquity(m,i){
   const eq=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.trim().toUpperCase()===b.trim().toUpperCase();
   return priceable(i)&&m&&eq(m.symbol,i.symbol)&&eq(m.exchange,i.exchange)&&eq(m.mic_code,i.mic)&&m.currency===i.currency&&m.type===i.type;
 }
-export function notFuture(t,dateOnly,now=Date.now()){
-  const cap=dateOnly?Math.floor(now/86400000)*86400000+86400000:now+60000;
-  if(!Number.isSafeInteger(t)||t>cap)throw error('integrity','A bar timestamp exceeds the current provider date or time.');
+const DAY=86400000;
+export const sessionFrame=tf=>['1day','1week','1month'].includes(tf);
+export function marketTimeLimit(dateOnly,now=Date.now(),zone){
+  if(!dateOnly)return now+60000;
+  if(zone!==undefined&&zone!==null){
+    if(typeof zone!=='string'||zone.length>100||!/^[A-Za-z0-9_/+-]+$/.test(zone))throw error('format','Invalid exchange timezone.');
+    try{
+      const parts=new Intl.DateTimeFormat('en-US',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',calendar:'gregory',numberingSystem:'latn'}).formatToParts(now);
+      const n=k=>Number(parts.find(p=>p.type===k).value);
+      return Date.UTC(n('year'),n('month')-1,n('day'));
+    }catch{throw error('format','Unrecognized exchange timezone.');}
+  }
+  // With the timezone genuinely unknown, UTC+14 is the latest calendar date
+  // on Earth. UTC tomorrow is impossible at 00:01 UTC, not always eligible.
+  return Math.floor((now+14*3600000)/DAY)*DAY;
+}
+export function checkMarketTime(t,dateOnly,cap){
+  if(!Number.isSafeInteger(t)||Math.abs(t)>8640000000000000||t>cap)throw error('integrity','A bar timestamp exceeds the current provider date or time.');
+  if(t%(dateOnly?DAY:60000)!==0)throw error('integrity',dateOnly?'A session date is not a UTC-midnight date key.':'The bar did not open on a valid minute boundary.');
   return t;
 }
+export const notFuture=(t,dateOnly,now=Date.now(),zone)=>checkMarketTime(t,dateOnly,marketTimeLimit(dateOnly,now,zone));
 export function parseTD(data,i,tf){
   const meta=data?.meta;
   if(!meta||!Array.isArray(data.values))throw error('format','The provider did not return a time series.');
   const eq=(a,b)=>typeof a==='string' && typeof b==='string'&&a.trim().toUpperCase()===b.trim().toUpperCase();
   if(!sameEquity(meta,i)||!eq(meta.interval,tf))throw error('identity','The source returned a different listing, interval or currency. Its prices were not displayed.');
-  const dateOnly=['1day','1week','1month'].includes(tf),bars=sortBars(data.values.map(r=>validateBar(notFuture(dateUtc(r?.datetime,dateOnly),dateOnly),r?.open,r?.high,r?.low,r?.close,r?.volume)));
+  if(data.values.length>240)throw error('size','The provider exceeded the requested 240 bars.');
+  const dateOnly=sessionFrame(tf),cap=marketTimeLimit(dateOnly,Date.now(),meta.exchange_timezone);
+  const bars=sortBars(data.values.map(r=>validateBar(checkMarketTime(dateUtc(r?.datetime,dateOnly),dateOnly,cap),r?.open,r?.high,r?.low,r?.close,r?.volume)));
   return {bars,dateOnly,currency:cleaner(meta.currency)||i.currency,source:'Twelve Data',timezone:dateOnly?(cleaner(meta.exchange_timezone)||'exchange calendar'):'UTC',fetchedAt:Date.now()};
 }
-export function parseCB(data){
+export function parseCB(data,{granularity,start,end}={}){
   if(!Array.isArray(data))throw error('format','Coinbase returned an invalid candle series.');
-  return {bars:sortBars(data.map(r=>{if(!Array.isArray(r)||r.length<6)throw error('format','Coinbase returned an incomplete candle.');const sec=numberOf(r[0],{positive:true});if(sec===null)throw error('integrity','Invalid venue bar time.');return validateBar(notFuture(sec*1000,false),r[3],r[2],r[1],r[4],r[5]);})),dateOnly:false,source:'Coinbase Exchange',timezone:'UTC',fetchedAt:Date.now()};
+  // The documented time-range limit is 300. The default unbounded endpoint has
+  // historically returned padded windows; only rows in the requested range
+  // count. A source may legitimately omit intervals with no trades.
+  if(data.length>1000)throw error('size','Coinbase returned too many observations.');
+  const bounded=granularity!==undefined;
+  if(bounded&&(![60,300,900,3600,21600,86400].includes(granularity)||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start>end||start%granularity!==0||(end-start)>=300*granularity))throw error('interval','Invalid Coinbase request window.');
+  const bars=[],now=Date.now();
+  for(const r of data){
+    if(!Array.isArray(r)||r.length!==6)throw error('format','Coinbase returned an incomplete candle.');
+    const sec=numberOf(r[0],{positive:true});
+    if(!Number.isSafeInteger(sec)||!Number.isSafeInteger(sec*1000)||sec*1000>now+60000||(bounded&&sec%granularity!==0))throw error('integrity','Invalid venue bar time or interval alignment.');
+    const bar=validateBar(sec*1000,r[3],r[2],r[1],r[4],r[5]);
+    if(bounded&&sec<start)continue; // Coinbase documents pre-start padding.
+    if(bounded&&sec>end)throw error('integrity','Coinbase returned a bar after the requested window.');
+    bars.push(bar);
+  }
+  return {bars:sortBars(bars),dateOnly:false,source:'Coinbase Exchange',timezone:'UTC',fetchedAt:now};
 }
 export async function history(i,tf,key='',signal,fetcher){
   if(!canFrame(i,tf))throw error('interval','This source does not offer that interval.');
@@ -122,8 +180,18 @@ export async function history(i,tf,key='',signal,fetcher){
     const u=new URL('time_series',TD);u.searchParams.set('symbol',i.symbol);u.searchParams.set('exchange',i.exchange);if(i.mic)u.searchParams.set('mic_code',i.mic);u.searchParams.set('interval',tf);u.searchParams.set('type',i.type);u.searchParams.set('adjust','none');u.searchParams.set('dp','8');u.searchParams.set('timezone','UTC');u.searchParams.set('order','asc');u.searchParams.set('outputsize','240');
     return parseTD(await fetchSource(u,{key,signal,fetcher}),i,tf);
   }
-  const u=new URL('products/'+encodeURIComponent(i.symbol)+'/candles',CB);u.searchParams.set('granularity',String(TF[tf].coinbase));
-  const result=parseCB(await fetchSource(u,{signal,fetcher}));result.currency=i.currency;return result;
+  const selected=coinbasePair(i);
+  if(!selected)throw error('identity','This Coinbase spot pair and quote currency do not match.');
+  // Candles themselves contain no symbol or currency. First check the official
+  // exact product record, including whether the venue still lists that pair.
+  const path='products/'+encodeURIComponent(i.symbol),p=await fetchSource(new URL(path,CB),{signal,fetcher,maxBytes:65536});
+  if(p?.id!==i.symbol||p.base_currency!==selected.base||p.quote_currency!==selected.quote)throw error('identity','Coinbase did not verify this product and quote currency.');
+  if(p.status!=='online'||p.trading_disabled!==false)throw error('not_found','Coinbase does not report this pair as available for spot trading.');
+  const granularity=TF[tf].coinbase,end=Math.floor(Date.now()/1000),start=(Math.floor(end/granularity)-239)*granularity;
+  const u=new URL(path+'/candles',CB);
+  u.searchParams.set('granularity',String(granularity));u.searchParams.set('start',new Date(start*1000).toISOString());u.searchParams.set('end',new Date(end*1000).toISOString());
+  const result=parseCB(await fetchSource(u,{signal,fetcher,maxBytes:512*1024}),{granularity,start,end});
+  result.currency=p.quote_currency;return result;
 }
 export function stamp(s,t){return s.dateOnly?new Date(t).toISOString().slice(0,10):new Date(t).toISOString().replace('T',' ').slice(0,19)+' UTC';}
 export function atPrice(v){return v==null?'Not supplied':Number.isFinite(v)?new Intl.NumberFormat(undefined,{maximumSignificantDigits:9}).format(v):'Unavailable';}
