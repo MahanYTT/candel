@@ -109,6 +109,44 @@ impl MarketUi {
         self.quote_error.clear();
     }
 }
+fn counted(n: u64) -> String {
+    let raw = n.to_string();
+    let mut result = String::with_capacity(raw.len() + raw.len() / 3);
+    for (i, c) in raw.chars().enumerate() {
+        if i > 0 && (raw.len() - i).is_multiple_of(3) {
+            result.push(',');
+        }
+        result.push(c);
+    }
+    result
+}
+fn published_activity(
+    session: &candel_feed::PublishedSession,
+    volume_unit: Option<&str>,
+) -> (String, String) {
+    let opening = format!(
+        "Open {} · High {} · Low {}",
+        session.open_decimal.as_deref().unwrap_or("not reported"),
+        session.high_decimal.as_deref().unwrap_or("not reported"),
+        session.low_decimal.as_deref().unwrap_or("not reported")
+    );
+    let volume = match (session.volume, volume_unit) {
+        (Some(v), Some("shares")) => format!("{} shares", counted(v)),
+        (Some(v), Some("fund_units")) => format!("{} fund units", counted(v)),
+        (Some(v), _) => format!("{} (unit not supplied)", counted(v)),
+        (None, _) => "not reported".into(),
+    };
+    (
+        opening,
+        format!(
+            "Volume {volume} · Transactions {}",
+            session
+                .transactions
+                .map(counted)
+                .unwrap_or_else(|| "not reported".into())
+        ),
+    )
+}
 fn timestamp(s: i64) -> String {
     chrono::DateTime::from_timestamp(s, 0)
         .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
@@ -428,8 +466,11 @@ impl Terminal {
         }));
         if let Some(result) = &state.twse {
             let q = result.published();
+            let (prices, activity) = published_activity(&q.session, q.volume_unit());
+            pane = pane.child(muted(format!("Reported session activity · {}", q.currency)));
             pane=pane.child(bold(format!("{} {} · {}",q.close_decimal,q.currency,q.symbol)))
                 .child(muted(format!("Trading session {} (Asia/Taipei) · {}",q.session_date,q.mic_code)))
+                .child(muted(prices)).child(muted(activity))
                 .child(muted(format!("Source snapshot retrieved {}. No minute price or prior close is provided by this source.",timestamp(q.received_at_s))));
         }
         if let Some(NativeClose::Verified(ref verified)) = state.twse {
@@ -526,6 +567,30 @@ impl Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reported_session_keeps_zero_unknown_and_units_separate() {
+        let mut v = candel_feed::PublishedSession {
+            open_decimal: None,
+            high_decimal: Some("12.340".into()),
+            low_decimal: None,
+            volume: Some(0),
+            transactions: None,
+        };
+        let (p, a) = published_activity(&v, Some("shares"));
+        assert_eq!(p, "Open not reported · High 12.340 · Low not reported");
+        assert_eq!(a, "Volume 0 shares · Transactions not reported");
+        v.volume = Some(1_234_567);
+        v.transactions = Some(0);
+        assert_eq!(
+            published_activity(&v, Some("fund_units")).1,
+            "Volume 1,234,567 fund units · Transactions 0"
+        );
+        assert!(published_activity(&v, None).1.contains("unit not supplied"));
+        v.volume = None;
+        assert!(published_activity(&v, Some("shares"))
+            .1
+            .contains("Volume not reported"));
+    }
     #[test]
     fn quote_time_displays_utc_and_never_uses_receipt_as_price_time() {
         assert_eq!(timestamp(0), "1970-01-01 00:00 UTC");

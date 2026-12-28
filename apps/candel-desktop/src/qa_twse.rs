@@ -191,7 +191,7 @@ async fn exercise(handle: WindowId, cx: &mut AsyncApp, verify: bool) -> Result<V
             (false,None)=>None,
             _=>return Err("Listing verification provenance or original record is inconsistent.".to_owned()),
         };
-        Ok(json!({"listing_verification":reference,"provider":"Taiwan Stock Exchange","dataset":candel_feed::TWSE_DATASET_URL,"access":"keyless public published close, one verified XTAI listing","listing":q.symbol.to_string(),"currency":q.currency,"session_date":q.session_date,"source_close":q.close_decimal,"snapshot_received_at_s":q.received_at_s,"reference_checked_at_s":q.reference_checked_at_s,"historical_chart_loaded":false,"live_quote":false}))
+        Ok(json!({"listing_verification":reference,"provider":"Taiwan Stock Exchange","dataset":candel_feed::TWSE_DATASET_URL,"access":"keyless public published close, one verified XTAI listing","listing":q.symbol.to_string(),"currency":q.currency,"session_date":q.session_date,"source_close":q.close_decimal,"session_open":q.session.open_decimal,"session_high":q.session.high_decimal,"session_low":q.session.low_decimal,"reported_volume":q.session.volume,"volume_unit":q.volume_unit(),"transactions":q.session.transactions,"snapshot_received_at_s":q.received_at_s,"reference_checked_at_s":q.reference_checked_at_s,"historical_chart_loaded":false,"live_quote":false}))
     }).map_err(|_|"Could not verify exchange close.")??;
     qa::capture(
         handle,
