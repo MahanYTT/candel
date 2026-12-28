@@ -1,7 +1,7 @@
 // Copyright (C) 2026 MahanYTT, AGPL-3.0-or-later.
 use super::*;
 use crate::{
-    chart::{price, stamp},
+    chart::price,
     plot::{DOWN, UP},
 };
 use crate::{
@@ -125,7 +125,7 @@ impl Terminal {
             let _=entity.update(cx,|this,cx|{
                 if this.directory.finish(id){
                     this.search_note=match result{
-                        Ok(count)=>{this.imported_directory=true;this.invalidate_catalog(cx);format!("Imported {count} listings for this session. Search by company or ticker.")},
+                        Ok(count)=>{this.imported_directory=true;this.file_browse_mode();this.invalidate_catalog(cx);format!("Imported {count} listings for this session. Search by company or ticker.")},
                         Err(err)=>err
                     };cx.notify();
                 }
@@ -173,6 +173,7 @@ impl Terminal {
                 }
                 if outcome.is_ok() {
                     this.imported_directory = false;
+                    this.file_browse_mode();
                     this.invalidate_catalog(cx);
                     this.search_note =
                         "Using online directories. Search by name, ticker or EXCHANGE:TICKER."
@@ -697,9 +698,16 @@ impl Terminal {
         let key = event.keystroke.key.as_str();
         let m = &event.keystroke.modifiers;
         let jump_focused = self.browse.jump.read(cx).focus_handle(cx).is_focused(w);
+        let issuer_focused = self
+            .browse
+            .issuer_query
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(w);
         let typing = self.composer.read(cx).focus_handle(cx).is_focused(w)
             || self.search.read(cx).focus_handle(cx).is_focused(w)
-            || jump_focused;
+            || jump_focused
+            || issuer_focused;
         if key == "tab" && !m.control && !m.platform && !m.alt {
             // Search and credentials occlude the rest of the desk. Keyboard
             // focus must stay in the same modal just like pointer input.
@@ -811,7 +819,9 @@ impl Terminal {
             }
             cx.stop_propagation();
         } else if key == "enter" {
-            if jump_focused && !self.results_open {
+            if issuer_focused && !self.results_open {
+                self.filter_taiwan_issuers(cx);
+            } else if jump_focused && !self.results_open {
                 self.jump_catalog_page(w, cx);
             } else if self.search.read(cx).focus_handle(cx).is_focused(w) {
                 let query = self.search.read(cx).content.trim();
@@ -1626,7 +1636,7 @@ impl Terminal {
                                     .on_click(cx.listener(move|s,_,w,cx|{s.root_focus.focus(w,cx);s.desk.objects=if selected{None}else{Some(i)};cx.notify();})))
                                 .child(tab(("remove-object",i),"Remove",false).on_click(cx.listener(move|s,_,_,cx|s.draw(Action::Remove(i),cx)))))
                             .when(selected,|e|e.child(row().gap_2().children([0xf59e0b,0x38bdf8,UP,DOWN,0xa78bfa,ACCENT].into_iter().enumerate().map(|(j,color)|
-                                div().id(("recolor",i*6+j)).size(px(21.)).rounded_full().bg(rgb(color)).cursor_pointer()
+                                keyboard_control(div().id(("recolor",i*6+j)),format!("Recolor {} {}",study.action.label(),["amber","blue","green","red","violet","periwinkle"][j])).size(px(21.)).rounded_full().bg(rgb(color)).cursor_pointer()
                                     .on_click(cx.listener(move|s,_,_,cx|{if let Some(c)=&mut s.chart{c.recolor(i,color);}cx.notify();}))))))
                     }));
             }
@@ -1778,9 +1788,11 @@ impl Terminal {
         class: &str,
         verified: Option<&SearchHit>,
     ) -> Stateful<Div> {
-        let matching = verified
-            .zip(self.listing.as_ref())
-            .is_some_and(|(a, b)| crate::watchlist::same_listing(a, b));
+        let matching = verified.zip(self.listing.as_ref()).is_some_and(|(a, b)| {
+            crate::watchlist::same_listing(a, b)
+                && a.reference_provider == b.reference_provider
+                && Self::history_allowed(a)
+        });
         let active = self
             .chart
             .as_ref()
@@ -1790,26 +1802,34 @@ impl Terminal {
         } else {
             symbol.exchange.clone()
         };
-        let last = active.map(|c| price(c.latest().close.to_f64()));
-        let tone = active
-            .map(|c| {
-                if c.latest().close.to_f64() >= c.latest().open.to_f64() {
-                    UP
-                } else {
-                    DOWN
-                }
-            })
+        let report = active
+            .map(|c| (c.latest().open, c.latest().close))
+            .or_else(|| {
+                self.price_history
+                    .as_ref()
+                    .filter(|p| matching && &p.data.symbol == symbol)
+                    .and_then(|p| p.data.bars.last())
+                    .map(|b| (b.open, b.close))
+            });
+        let last = report.map(|(_, close)| chart::exact(close.raw(), 2));
+        let tone = report
+            .map(|(open, close)| if close >= open { UP } else { DOWN })
             .unwrap_or(DIM);
         keyboard_control(
             row().id(id),
-            format!("{hint} {symbol}, {name}, {venue}, {class}"),
+            format!(
+                "{hint} {symbol}, {name}, {venue}, {class}{}",
+                last.as_ref()
+                    .map(|p| format!(", displayed historical close {p}"))
+                    .unwrap_or_default()
+            ),
         )
         .px_3()
         .h(px(42.))
         .flex_shrink_0()
         .gap(px(5.))
         .cursor_pointer()
-        .bg(rgb(if active.is_some() { 0x1b1d26 } else { PANEL }))
+        .bg(rgb(if report.is_some() { 0x1b1d26 } else { PANEL }))
         .hover(|e| e.bg(rgb(0x1d1d1e)))
         .child(
             col()
@@ -1996,7 +2016,8 @@ impl Terminal {
         if key == Drawer::Data {
             content=content.child(row().gap_2().flex_wrap().child(button("data-csv","OHLCV CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
                 .child(button("data-sec","Import listing file",false).on_click(cx.listener(|s,_,_,cx|s.open_directory_file(cx))))
-                .when(self.listing.is_some()||self.local_path.is_some(),|e|e.child(button("data-reload","Reload",false).on_click(cx.listener(|s,_,_,cx|s.load(s.timeframe,cx))))))
+                .when(self.listing.as_ref().is_some_and(Self::history_allowed)||self.local_path.is_some(),|e|e.child(button("data-reload","Reload history",false).on_click(cx.listener(|s,_,_,cx|s.load(s.timeframe,cx)))))
+                .when(self.listing.as_ref().is_some_and(|h|!Self::history_allowed(h)),|e|e.child(button("data-find-priced","Find priced listing",false).on_click(cx.listener(|s,_,w,cx|s.find_reference_pricing(w,cx))))))
                 .child(self.interval_picker(cx))
                 .child(button("drawer-market-access","Market data access",false).on_click(cx.listener(|s,_,w,cx|s.open_market_access(w,cx))))
                 .child(muted("CSV: session dates or exact timestamped OHLCV observations, as supplied. SEC JSON and NasdaqTrader symbol TXT contain directory records, not prices. Provider data coverage varies by venue."))
