@@ -27,6 +27,26 @@ pub const TWSE_DATASET_URL: &str = "https://data.gov.tw/en/datasets/11549";
 pub const TWSE_LICENSE_URL: &str = "https://data.gov.tw/en/license";
 pub const TWSE_ATTRIBUTION:&str="Taiwan Stock Exchange Corporation, Daily Trading Information of Listed Stocks; Taiwan Government Open Data Platform dataset 11549, Open Government Data License v1.0.";
 
+/// A named security actually present in the official dated publication. This
+/// reference supplies neither trading unit nor security class; values in another
+/// currency/class are not interchangeable. No price is exported on this type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TwsePublishedListing {
+    pub code: String,
+    pub name: String,
+    pub session_date: String,
+    /// The source also has a validated OHLC row with trades for this date.
+    /// This is not a promise of price access or proof of its trading currency.
+    pub has_published_close: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TwsePublishedDirectory {
+    pub rows: Vec<TwsePublishedListing>,
+    /// Original retrieval time, including on an in-memory cache hit.
+    pub received_at_s: i64,
+}
+
 #[derive(Debug, Clone)]
 pub struct PublishedClose {
     pub symbol: Symbol,
@@ -103,6 +123,7 @@ impl Inner {
 struct Snapshot {
     retrieved: i64,
     rows: HashMap<String, Row>,
+    directory: Vec<TwsePublishedListing>,
 }
 #[derive(Debug)]
 enum Row {
@@ -179,6 +200,7 @@ fn roc_date(s: &str, as_of: NaiveDate) -> Option<NaiveDate> {
 struct WireRow {
     date: Option<String>,
     code: Option<String>,
+    name: Option<String>,
     opening_price: Option<String>,
     highest_price: Option<String>,
     lowest_price: Option<String>,
@@ -235,19 +257,52 @@ fn parse_snapshot(raw: &[u8], retrieved: i64) -> Result<Snapshot, FeedError> {
         .and_then(|d| FixedOffset::east_opt(8 * 3600).map(|z| d.with_timezone(&z).date_naive()))
         .ok_or_else(|| malformed("invalid exchange snapshot retrieval time"))?;
     let mut rows = HashMap::with_capacity(values.len().min(3000));
+    let mut refs: HashMap<String, TwsePublishedListing> = HashMap::new();
     for mut item in values {
-        let Some(id) = item.code.take().filter(|s| numeric_id(s)) else {
+        // The dated publication covers additional product codes (e.g. dual-
+        // currency and active ETFs). They are references, not presumed TWD.
+        let Some(id) = item.code.take().filter(|s| {
+            !s.is_empty()
+                && s.len() <= 32
+                && s.bytes()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        }) else {
             continue;
         };
+        let name = item
+            .name
+            .take()
+            .filter(|s| !s.trim().is_empty() && s.len() <= 384 && !s.chars().any(char::is_control));
+        let date = item.date.as_deref().and_then(|d| roc_date(d, today));
+        if rows.contains_key(&id) {
+            rows.insert(id.clone(), Row::Ambiguous);
+            refs.remove(&id);
+            continue;
+        }
         let result = decode_row(item, today);
-        rows.entry(id)
-            .and_modify(|r| *r = Row::Ambiguous)
-            .or_insert(result);
+        if let (Some(name), Some(date)) = (name, date) {
+            refs.insert(
+                id.clone(),
+                TwsePublishedListing {
+                    code: id.clone(),
+                    name,
+                    session_date: date.to_string(),
+                    has_published_close: matches!(result, Row::Close { .. }),
+                },
+            );
+        }
+        rows.insert(id, result);
     }
     if rows.is_empty() {
         return Err(malformed("no recognizable instruments in TWSE snapshot"));
     }
-    Ok(Snapshot { retrieved, rows })
+    let mut directory: Vec<_> = refs.into_values().collect();
+    directory.sort_unstable_by(|a, b| a.code.cmp(&b.code));
+    Ok(Snapshot {
+        retrieved,
+        rows,
+        directory,
+    })
 }
 fn extract(
     hit: &SearchHit,
@@ -276,17 +331,52 @@ fn extract(
     }
 }
 impl TwseFeed {
+    fn source(&self) -> Result<&Inner, FeedError> {
+        self.inner
+            .get_or_init(Inner::build)
+            .as_ref()
+            .map_err(|_| FeedError::Unavailable(EXCHANGE))
+    }
+
+    /// The same official publication used for eligible closes, including
+    /// instruments not covered by the commercial vendor. Never requests a
+    /// commercial reference or sends an API key to discover these entries.
+    pub async fn published_directory(&self) -> Result<TwsePublishedDirectory, FeedError> {
+        let snapshot = self.snapshot().await?;
+        if snapshot.directory.is_empty() {
+            return Err(malformed(
+                "no named and dated instruments in TWSE publication",
+            ));
+        }
+        Ok(TwsePublishedDirectory {
+            rows: snapshot.directory.clone(),
+            received_at_s: snapshot.retrieved,
+        })
+    }
+
+    async fn snapshot(&self) -> Result<Arc<Snapshot>, FeedError> {
+        let f = self.source()?;
+        // Cloned feeds and both consumers share one TTL and one HTTP request.
+        let mut slot = f
+            .snapshot
+            .try_lock()
+            .map_err(|_| FeedError::Busy(EXCHANGE))?;
+        if let Some((_, s)) = slot.as_ref().filter(|(t, _)| t.elapsed() < TTL) {
+            return Ok(s.clone());
+        }
+        let raw = f.market.get(f.client.get(DAY_ALL), 2 * 1024 * 1024).await?;
+        let result = Arc::new(parse_snapshot(&raw, crate::quote::unix_now()?)?);
+        *slot = Some((Instant::now(), result.clone()));
+        Ok(result)
+    }
+
     pub async fn fetch_close(&self, hit: &SearchHit) -> Result<PublishedClose, FeedError> {
         if !twse_eligibility(hit) {
             return Err(FeedError::InvalidQuery(
                 "choose an eligible numeric TWSE/XTAI TWD common stock or ETF",
             ));
         }
-        let f = self
-            .inner
-            .get_or_init(Inner::build)
-            .as_ref()
-            .map_err(|_| FeedError::Unavailable(EXCHANGE))?;
+        let f = self.source()?;
         let url = if hit.kind == "ETF" {
             TD_ETFS
         } else {
@@ -301,21 +391,7 @@ impl TwseFeed {
         let raw = f.reference.get(req, 128 * 1024).await?;
         let id = validate_reference(&raw, hit)?;
         let checked = crate::quote::unix_now()?;
-        let snapshot = {
-            // Single flight; don't queue unbounded repeated user clicks.
-            let mut slot = f
-                .snapshot
-                .try_lock()
-                .map_err(|_| FeedError::Busy(EXCHANGE))?;
-            if let Some((_, s)) = slot.as_ref().filter(|(t, _)| t.elapsed() < TTL) {
-                s.clone()
-            } else {
-                let raw = f.market.get(f.client.get(DAY_ALL), 2 * 1024 * 1024).await?;
-                let result = Arc::new(parse_snapshot(&raw, crate::quote::unix_now()?)?);
-                *slot = Some((Instant::now(), result.clone()));
-                result
-            }
-        };
+        let snapshot = self.snapshot().await?;
         extract(hit, &id, &snapshot, checked)
     }
 }
@@ -397,6 +473,53 @@ mod tests {
         no.as_object_mut().unwrap().remove("Date");
         assert!(deliver(vec![no]).is_err());
     }
+    #[test]
+    fn published_directory_is_exact_stable_and_not_a_price_or_currency_catalogue() {
+        let refs = [
+            ("1623", "actual source name fixture", "1130102", "220"),
+            ("00635U", "currency unknown", "1130102", "900"),
+            ("1699", "no actual trades", "1130102", "0"),
+            ("3190", "ambiguous first", "1130102", "900"),
+            ("3190", "second", "1130102", "480"),
+            ("4195", "future reference", "1130110", "2"),
+            ("ABC!", "invalid code", "1130102", "7"),
+            ("1122", "", "1130102", "3"),
+        ];
+        let rows: Vec<_> = refs
+            .iter()
+            .map(|(id, name, date, qty)| {
+                let mut r = price();
+                r["Code"] = json!(id);
+                r["Name"] = json!(name);
+                r["Date"] = json!(date);
+                r["TradeVolume"] = json!(qty);
+                r
+            })
+            .collect();
+        let data = parse_snapshot(&serde_json::to_vec(&rows).unwrap(), CHECKED).unwrap();
+        let projected: Vec<_> = data
+            .directory
+            .iter()
+            .map(|r| {
+                (
+                    r.code.as_str(),
+                    r.session_date.as_str(),
+                    r.has_published_close,
+                )
+            })
+            .collect();
+        assert_eq!(
+            projected,
+            [
+                ("00635U", "2024-01-02", true),
+                ("1623", "2024-01-02", true),
+                ("1699", "2024-01-02", false)
+            ]
+        );
+        assert!(matches!(data.rows.get("3190"), Some(Row::Ambiguous)));
+        assert_eq!(data.directory[1].name, "actual source name fixture");
+    }
+
     #[test]
     fn underlying_unit_exchange_and_instrument_kind_are_not_accessible_by_guessing_an_identifier() {
         let h = hit();

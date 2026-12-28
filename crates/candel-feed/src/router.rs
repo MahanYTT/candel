@@ -278,6 +278,14 @@ impl MarketRouter {
         self.stocks.quote(hit).await
     }
 
+    /// Optional source: all unambiguous named, dated entries on the official
+    /// publication. No commercial ticker coverage, exchange status or units inferred.
+    pub async fn twse_published_directory(
+        &self,
+    ) -> Result<crate::TwsePublishedDirectory, FeedError> {
+        self.twse.published_directory().await
+    }
+
     /// Optional source selected by the user. An official, latest-published TWSE
     /// close is not an entitlement to Twelve Data history or a live quote.
     pub async fn fetch_twse_close(

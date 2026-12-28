@@ -35,7 +35,7 @@ pub use search::{
 };
 pub use stocks::{StockHistoryIdentity, StockKeySource, StocksFeed};
 pub use twse::{
-    twse_eligibility, PublishedClose, TwseFeed, TWSE_ATTRIBUTION, TWSE_DATASET_URL,
-    TWSE_LICENSE_URL,
+    twse_eligibility, PublishedClose, TwseFeed, TwsePublishedDirectory, TwsePublishedListing,
+    TWSE_ATTRIBUTION, TWSE_DATASET_URL, TWSE_LICENSE_URL,
 };
 pub use validated::parse_ohlcv_fields;
