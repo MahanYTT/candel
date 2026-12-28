@@ -119,144 +119,46 @@ impl QuantHubPackage {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QuantHubRegistry {
     packages: Vec<QuantHubPackage>,
 }
 
-impl Default for QuantHubRegistry {
-    fn default() -> Self {
-        Self::seeded()
-    }
-}
-
 impl QuantHubRegistry {
+    /// Compatibility with older callers. A fresh registry has no submitted
+    /// strategies, performance metrics, verified authors, or published trades.
     pub fn seeded() -> Self {
-        let packages = vec![
-            QuantHubPackage::new_signed(
-                "kalman-vwap-regime-v3",
-                "Kalman Trend + Session VWAP Institutional Breakout",
-                "candel-quant-core",
-                "3.0.0",
-                QuantHubKind::CandelStrategy,
-                "Combines fast/slow exponential smoothing with RSI momentum confirmation to ride high-ADX institutional session expansions.",
-                vec!["Momentum".into(), "Equities".into(), "Crypto".into()],
-                r##"// Open Quant Hub: Kalman-Inspired EMA 8/24 + RSI Regime Breakout
-let fast = ema(close, 8)
-let slow = ema(close, 24)
-let mom = rsi(close, 14)
-
-plot(fast, "Fast Regime 8", "#22d3ee")
-plot(slow, "Anchor EMA 24", "#b4c5ff")
-
-let bull = crossover(fast, slow) and mom > 48
-let bear = crossunder(fast, slow) and mom < 52
-
-signal_long(bull, "Hub: Bullish Regime Expansion")
-signal_short(bear, "Hub: Bearish Regime Breakdown")"##,
-                TearSheetBadge {
-                    oos_sharpe: 1.92,
-                    oos_return_pct: 34.8,
-                    max_drawdown_pct: 5.4,
-                    win_rate_pct: 61.5,
-                    deflated_sharpe_pct: 89.4,
-                    dataset_tag: "NVDA+BTC-15m-2025Q4..2026Q4".into(),
-                },
-            ),
-            QuantHubPackage::new_signed(
-                "ict-liquidity-sweep-fvg",
-                "Liquidity Sweep & Mean-Reversion Absorption",
-                "mahanytt-labs",
-                "2.4.0",
-                QuantHubKind::OrderflowSystem,
-                "Fades 20-bar stop-hunt extremes when RSI compresses into exhaustion while defending the 50-bar institutional baseline.",
-                vec!["Orderflow".into(), "Mean-Reversion".into()],
-                r##"// Open Quant Hub: Stop-Hunt Sweep & Institutional Absorption
-let r = rsi(close, 10)
-let anchor = ema(close, 50)
-let lo20 = lowest(low, 20)
-let hi20 = highest(high, 20)
-
-plot(anchor, "Institutional Baseline 50", "#14b897")
-plot(hi20, "20-Bar Liquidity Pool High", "#f43f5e")
-plot(lo20, "20-Bar Liquidity Pool Low", "#38bdf8")
-
-signal_long(r < 33 and close > anchor * 0.965, "Hub: Bid Absorption Sweep Long")
-signal_short(r > 67 and close < anchor * 1.035, "Hub: Ask Exhaustion Sweep Short")"##,
-                TearSheetBadge {
-                    oos_sharpe: 1.76,
-                    oos_return_pct: 26.4,
-                    max_drawdown_pct: 4.1,
-                    win_rate_pct: 66.2,
-                    deflated_sharpe_pct: 84.1,
-                    dataset_tag: "SPY+ETH-15m-PurgedCPCV6".into(),
-                },
-            ),
-            QuantHubPackage::new_signed(
-                "pine-v5-bollinger-squeeze",
-                "Pine v5 Volatility Squeeze & Band Reclaim",
-                "open-pine-collective",
-                "1.5.2",
-                QuantHubKind::PineV5Strategy,
-                "Native TradingView Pine Script v5 strategy ready for 1-click Candel transpilation and 500-path Monte Carlo validation.",
-                vec!["Pine v5".into(), "Volatility".into()],
-                r##"//@version=5
-strategy("Open Quant Hub: Pine v5 Volatility Reclaim", overlay=true)
-len = input.int(20, "Bollinger Length")
-mult = input.float(2.0, "StdDev Multiplier")
-[basis, upper, lower] = ta.bb(close, len, mult)
-r = ta.rsi(close, 14)
-
-plot(basis, title="Squeeze Basis", color=color.amber)
-plot(upper, title="Upper 2SD", color=color.aqua)
-plot(lower, title="Lower 2SD", color=color.purple)
-
-if ta.crossover(close, lower) and r < 44
-    strategy.entry("BB Reclaim Long", strategy.long)
-if ta.crossunder(close, upper) and r > 56
-    strategy.entry("BB Fade Short", strategy.short)"##,
-                TearSheetBadge {
-                    oos_sharpe: 1.64,
-                    oos_return_pct: 21.9,
-                    max_drawdown_pct: 4.8,
-                    win_rate_pct: 59.8,
-                    deflated_sharpe_pct: 79.6,
-                    dataset_tag: "QQQ+SOL-1H-CPCV6".into(),
-                },
-            ),
-            QuantHubPackage::new_signed(
-                "asymmetric-turtle-donchian-20-10",
-                "Asymmetric Turtle 20/10 Breakout Trend Follower",
-                "candel-quant-core",
-                "3.0.0",
-                QuantHubKind::CandelStrategy,
-                "Classic asymmetric 20-bar entry / 10-bar trailing channel breakout tuned for fat-tailed crypto and semiconductor trends.",
-                vec!["Trend".into(), "Breakout".into(), "Portfolio".into()],
-                r##"// Open Quant Hub: Asymmetric Donchian 20/10 Trend Engine
-let entry_hi = highest(high, 20)
-let exit_lo = lowest(low, 10)
-
-plot(entry_hi, "Entry Channel 20", "#14b897")
-plot(exit_lo, "Trailing Stop 10", "#f59e0b")
-
-signal_long(close > entry_hi[1], "Hub: 20-Bar Asymmetric Breakout")
-signal_short(close < exit_lo[1], "Hub: 10-Bar Trailing Exit / Flip")"##,
-                TearSheetBadge {
-                    oos_sharpe: 2.08,
-                    oos_return_pct: 47.2,
-                    max_drawdown_pct: 7.3,
-                    win_rate_pct: 52.4,
-                    deflated_sharpe_pct: 92.8,
-                    dataset_tag: "BTC+SOL+NVDA-4H-WalkForward".into(),
-                },
-            ),
-        ];
-        Self { packages }
+        Self::default()
     }
-
+    // Older builds persisted four bundled examples with hardcoded performance
+    // and authors. Preserve the file, but never present those exact defaults as
+    // user publications. An independently edited/re-issued manifest survives.
+    fn legacy_example(p: &QuantHubPackage) -> bool {
+        matches!(
+            (p.id.as_str(), p.author.as_str(), p.sha256_hash.as_str()),
+            (
+                "kalman-vwap-regime-v3",
+                "candel-quant-core",
+                "b5f2517f9319a1dfa3b676293c09ccb452fbfb305cfb24fa7f49b5e131e359c3"
+            ) | (
+                "ict-liquidity-sweep-fvg",
+                "mahanytt-labs",
+                "070196b81bc54cb0c8f94db873ac540dfbf6db36f741b8ecf135409ff6c1179b"
+            ) | (
+                "pine-v5-bollinger-squeeze",
+                "open-pine-collective",
+                "e859be016b6324300b273cc56fac1d63d210e009ed238c60dcda3d467020568e"
+            ) | (
+                "asymmetric-turtle-donchian-20-10",
+                "candel-quant-core",
+                "196129ad0be703adeacdd6288b1f8879a3292be3101fd34da125d572b197dcfb"
+            )
+        )
+    }
     pub fn list(&self) -> Vec<QuantHubPackage> {
         self.packages
             .iter()
+            .filter(|p| !Self::legacy_example(p))
             .cloned()
             .map(|mut p| {
                 p.verified = p.verify_integrity();
@@ -265,10 +167,38 @@ signal_short(close < exit_lo[1], "Hub: 10-Bar Trailing Exit / Flip")"##,
             .collect()
     }
 
-    pub fn publish(&mut self, pkg: QuantHubPackage) -> Result<QuantHubPackage, String> {
+    pub fn publish(&mut self, mut pkg: QuantHubPackage) -> Result<QuantHubPackage, String> {
+        if Self::legacy_example(&pkg) {
+            return Err(
+                "Older demonstration packages cannot be published as measured results".into(),
+            );
+        }
+        let named = |s: &str, max: usize| {
+            !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control)
+        };
+        if !named(&pkg.id, 128)
+            || !named(&pkg.title, 300)
+            || !named(&pkg.author, 160)
+            || !named(&pkg.version, 80)
+            || !named(&pkg.tear_sheet.dataset_tag, 300)
+            || pkg.description.len() > 4_096
+            || pkg.source_code.trim().is_empty()
+            || pkg.source_code.len() > 256 * 1024
+            || pkg.tags.len() > 32
+            || !pkg.tags.iter().all(|s| named(s, 128))
+            || !pkg.tear_sheet.oos_sharpe.is_finite()
+            || !pkg.tear_sheet.oos_return_pct.is_finite()
+            || !pkg.tear_sheet.max_drawdown_pct.is_finite()
+            || !(0.0..=100.0).contains(&pkg.tear_sheet.win_rate_pct)
+            || !(0.0..=100.0).contains(&pkg.tear_sheet.deflated_sharpe_pct)
+        {
+            return Err("Invalid or incomplete package metadata".into());
+        }
         if !pkg.verify_integrity() {
             return Err("SHA-256 manifest verification failed".to_string());
         }
+        // This bit denotes checksum verification only, never authorship or measured performance.
+        pkg.verified = true;
         self.packages.retain(|p| p.id != pkg.id);
         self.packages.insert(0, pkg.clone());
         Ok(pkg)
@@ -281,12 +211,31 @@ mod tests {
 
     #[test]
     fn quant_hub_verifies_sha256_manifests_and_detects_tampered_scripts() {
-        let mut reg = QuantHubRegistry::seeded();
-        let list = reg.list();
-        assert_eq!(list.len(), 4);
-        assert!(list.iter().all(|p| p.verify_integrity() && p.verified));
-
-        let mut tampered = list[0].clone();
+        let mut reg = QuantHubRegistry::default();
+        assert!(reg.list().is_empty());
+        assert!(QuantHubRegistry::seeded().list().is_empty());
+        let fixture = QuantHubPackage::new_signed(
+            "unit",
+            "Test package",
+            "test",
+            "1",
+            QuantHubKind::CandelStrategy,
+            "Test-only manifest",
+            vec![],
+            "plot(close)",
+            TearSheetBadge {
+                oos_sharpe: 0.,
+                oos_return_pct: 0.,
+                max_drawdown_pct: 0.,
+                win_rate_pct: 0.,
+                deflated_sharpe_pct: 0.,
+                dataset_tag: "unit test".into(),
+            },
+        );
+        let saved = reg.publish(fixture).unwrap();
+        assert!(saved.verify_integrity());
+        assert_eq!(reg.list().len(), 1);
+        let mut tampered = saved;
         tampered.source_code.push_str("\n// injected");
         assert!(!tampered.verify_integrity());
         assert!(reg.publish(tampered).is_err());

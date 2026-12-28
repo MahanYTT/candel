@@ -2,6 +2,7 @@
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
 pub mod aggregator;
+pub mod atomic_file;
 pub mod gaps;
 pub mod local_store;
 
