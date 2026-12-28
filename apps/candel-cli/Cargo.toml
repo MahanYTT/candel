@@ -6,21 +6,36 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Command-line quant runner, .wasm plugin SDK scaffolder & native stdio MCP server for Candel (candel.app)."
+description = "Inspect supplied OHLCV data, backtest a strategy, and verify Candel indicator plugins."
+default-run = "candel"
+autobins = false
 
 [[bin]]
 name = "candel"
 path = "src/main.rs"
 
+# The old educational lab is not a market-data source or part of distribution binaries.
+[[bin]]
+name = "candel-simulation-lab"
+path = "src/lab/main.rs"
+required-features = ["simulation-lab"]
+
+[features]
+simulation-lab = [
+    "dep:candel-alpha", "dep:candel-exec", "dep:candel-fix", "dep:candel-lake",
+    "dep:candel-macro", "dep:candel-options",
+]
+
 [dependencies]
-candel-alpha = { path = "../../crates/candel-alpha" }
+candel-alpha = { path = "../../crates/candel-alpha", optional = true }
 candel-backtest = { path = "../../crates/candel-backtest" }
 candel-core = { path = "../../crates/candel-core" }
-candel-exec = { path = "../../crates/candel-exec" }
-candel-fix = { path = "../../crates/candel-fix" }
-candel-lake = { path = "../../crates/candel-lake" }
-candel-macro = { path = "../../crates/candel-macro" }
-candel-options = { path = "../../crates/candel-options" }
+candel-exec = { path = "../../crates/candel-exec", optional = true }
+candel-feed = { path = "../../crates/candel-feed" }
+candel-fix = { path = "../../crates/candel-fix", optional = true }
+candel-lake = { path = "../../crates/candel-lake", optional = true }
+candel-macro = { path = "../../crates/candel-macro", optional = true }
+candel-options = { path = "../../crates/candel-options", optional = true }
 candel-script = { path = "../../crates/candel-script" }
 candel-wasm = { path = "../../crates/candel-wasm" }
 serde.workspace = true

@@ -103,6 +103,18 @@ pub fn scaffold_wasm_plugin(
     };
     let src_dir = root_dir.join("src");
 
+    // Never replace a manifest or sources in an existing project.
+    if root_dir.exists()
+        && fs::read_dir(&root_dir)
+            .map_err(|e| e.to_string())?
+            .next()
+            .is_some()
+    {
+        return Err(format!(
+            "Plugin directory '{}' already exists and is not empty.",
+            root_dir.display()
+        ));
+    }
     fs::create_dir_all(&src_dir).map_err(|e| {
         format!(
             "failed to create plugin directory '{}': {e}",
@@ -206,9 +218,17 @@ pub extern "C" fn on_bar(open: f64, high: f64, low: f64, close: f64, _volume: f6
 "#
     );
 
-    fs::write(&cargo_toml_path, cargo_toml)
+    let write_new = |path: &Path, text: &str| -> std::io::Result<()> {
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?
+            .write_all(text.as_bytes())
+    };
+    write_new(&cargo_toml_path, &cargo_toml)
         .map_err(|e| format!("failed to write '{}': {e}", cargo_toml_path.display()))?;
-    fs::write(&lib_rs_path, lib_rs)
+    write_new(&lib_rs_path, &lib_rs)
         .map_err(|e| format!("failed to write '{}': {e}", lib_rs_path.display()))?;
 
     Ok(WasmInitReport {
@@ -317,7 +337,7 @@ pub fn verify_wasm_bytes(
         last_output,
         min_output,
         max_output,
-        verified: finite_output_count > 0,
+        verified: finite_output_count == eval_bars,
     })
 }
 
@@ -328,7 +348,13 @@ pub fn verify_wasm_target(
     bars: usize,
     fuel_limit_per_bar: u64,
 ) -> Result<WasmVerifyReport, String> {
-    let eval_bars = if bars == 0 { DEFAULT_VERIFY_BARS } else { bars };
+    if !(1..=10_000).contains(&bars) || !(1..=1_000_000).contains(&fuel_limit_per_bar) {
+        return Err("Use 1..=10000 verification bars and 1..=1000000 fuel per bar.".into());
+    }
+    if builtin && wasm_path.is_some() {
+        return Err("Choose --builtin or one explicit module, not both.".into());
+    }
+    let eval_bars = bars;
     let fuel_cap = if fuel_limit_per_bar == 0 {
         DEFAULT_FUEL_LIMIT_PER_BAR
     } else {
@@ -365,7 +391,21 @@ pub fn verify_wasm_target(
         "provide a `<path.wasm>` file or pass `--builtin` to verify Candel's 3 seeded `.wasm` plugins"
             .to_string()
     })?;
-    let bytes = fs::read(path).map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
+    use std::io::Read;
+    let file =
+        fs::File::open(path).map_err(|e| format!("Cannot read '{}': {e}", path.display()))?;
+    let limit = 8 * 1024 * 1024;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > limit {
+        return Err("Expected a regular WASM file up to 8 MiB.".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err("WASM file exceeds 8 MiB.".into());
+    }
     let plugin_name = path
         .file_stem()
         .and_then(|s| s.to_str())

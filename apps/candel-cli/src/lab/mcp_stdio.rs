@@ -72,8 +72,8 @@ pub fn mcp_tool_definitions() -> Value {
                     "properties": {
                         "symbol": {
                             "type": "string",
-                            "description": "Canonical exchange:ticker instrument (e.g. NASDAQ:NVDA, BINANCE:BTCUSDT).",
-                            "default": "NASDAQ:NVDA"
+                            "description": "Canonical exchange:ticker instrument (e.g. SIM:EQUITY, SIM:BTC_TEST).",
+                            "default": "SIM:EQUITY"
                         },
                         "script": {
                             "type": "string",
@@ -111,8 +111,8 @@ pub fn mcp_tool_definitions() -> Value {
                     "properties": {
                         "symbol": {
                             "type": "string",
-                            "description": "Instrument identifier (e.g. NASDAQ:NVDA, BINANCE:BTCUSDT).",
-                            "default": "NASDAQ:NVDA"
+                            "description": "Instrument identifier (e.g. SIM:EQUITY, SIM:BTC_TEST).",
+                            "default": "SIM:EQUITY"
                         },
                         "generations": {
                             "type": "integer",
@@ -149,7 +149,7 @@ pub fn mcp_tool_definitions() -> Value {
                         "symbol": {
                             "type": "string",
                             "description": "Target equity or crypto instrument (routes across NASDAQ/Arca/BZX/IEX or Binance/Bybit/Coinbase/Hyperliquid/OKX).",
-                            "default": "NASDAQ:NVDA"
+                            "default": "SIM:EQUITY"
                         },
                         "algo": {
                             "type": "string",
@@ -202,7 +202,7 @@ pub fn mcp_tool_definitions() -> Value {
                         "symbol": {
                             "type": "string",
                             "description": "Underlying equity or crypto symbol.",
-                            "default": "NASDAQ:NVDA"
+                            "default": "SIM:EQUITY"
                         },
                         "preset": {
                             "type": "string",
@@ -240,7 +240,7 @@ pub fn mcp_tool_definitions() -> Value {
                         "symbol": {
                             "type": "string",
                             "description": "Equity (SEC EDGAR 10-Q/8-K/13F/Form 4) or crypto (Hyperliquid/CEX+DEX OI) symbol.",
-                            "default": "NASDAQ:NVDA"
+                            "default": "SIM:EQUITY"
                         },
                         "curve_shock_bps": {
                             "type": "number",
@@ -274,7 +274,7 @@ pub fn mcp_tool_definitions() -> Value {
                         "symbol": {
                             "type": "string",
                             "description": "Instrument routed through the Prop CRO mesh and FIX 4.4 ECN.",
-                            "default": "NASDAQ:NVDA"
+                            "default": "SIM:EQUITY"
                         },
                         "order_side": {
                             "type": "string",
@@ -327,7 +327,7 @@ pub fn mcp_tool_definitions() -> Value {
                         "symbol": {
                             "type": "string",
                             "description": "Instrument for L3 MBO synthesis and 3D parameter sweep.",
-                            "default": "BINANCE:BTCUSDT"
+                            "default": "SIM:BTC_TEST"
                         },
                         "bars": {
                             "type": "integer",
@@ -360,6 +360,12 @@ enum ToolDispatchOutcome {
 }
 
 fn dispatch_mcp_tool(tool_name: &str, args: &Value) -> ToolDispatchOutcome {
+    if args
+        .get("symbol")
+        .is_some_and(|s| !s.as_str().is_some_and(|v| v.starts_with("SIM:")))
+    {
+        return ToolDispatchOutcome::DomainError("Research symbol must start with SIM:.".into());
+    }
     let str_arg = |key: &str, default: &str| -> String {
         args.get(key)
             .and_then(Value::as_str)
@@ -378,7 +384,7 @@ fn dispatch_mcp_tool(tool_name: &str, args: &Value) -> ToolDispatchOutcome {
     match tool_name {
         "candel_backtest_strategy" => {
             let opts = BacktestCliOptions {
-                symbol: str_arg("symbol", "NASDAQ:NVDA"),
+                symbol: str_arg("symbol", "SIM:EQUITY"),
                 script_source: args
                     .get("script")
                     .and_then(Value::as_str)
@@ -403,7 +409,7 @@ fn dispatch_mcp_tool(tool_name: &str, args: &Value) -> ToolDispatchOutcome {
             }
         }
         "candel_discover_alpha_hmm" => {
-            let sym = str_arg("symbol", "NASDAQ:NVDA");
+            let sym = str_arg("symbol", "SIM:EQUITY");
             let gens = usize_arg("generations", 4);
             let max_pbo = f64_arg("max_pbo_pct", 25.0);
             let stress = f64_arg("spread_stress_mult", 3.0);
@@ -417,7 +423,7 @@ fn dispatch_mcp_tool(tool_name: &str, args: &Value) -> ToolDispatchOutcome {
             }
         }
         "candel_simulate_algo_sor" => {
-            let sym = str_arg("symbol", "NASDAQ:NVDA");
+            let sym = str_arg("symbol", "SIM:EQUITY");
             let algo = match parse_exec_algo(&str_arg("algo", "almgren_chriss")) {
                 Ok(a) => a,
                 Err(e) => return ToolDispatchOutcome::DomainError(e),
@@ -441,7 +447,7 @@ fn dispatch_mcp_tool(tool_name: &str, args: &Value) -> ToolDispatchOutcome {
             }
         }
         "candel_calibrate_options_3d" => {
-            let sym = str_arg("symbol", "NASDAQ:NVDA");
+            let sym = str_arg("symbol", "SIM:EQUITY");
             let preset = str_arg("preset", "iron_condor");
             let rfr = f64_arg("risk_free_rate", 0.045);
             let bars = usize_arg("bars", 180);
@@ -454,7 +460,7 @@ fn dispatch_mcp_tool(tool_name: &str, args: &Value) -> ToolDispatchOutcome {
             }
         }
         "candel_macro_temporal_rag" => {
-            let sym = str_arg("symbol", "NASDAQ:NVDA");
+            let sym = str_arg("symbol", "SIM:EQUITY");
             let shock = f64_arg("curve_shock_bps", 0.0);
             let pin_bar = args
                 .get("query_bar_index")
@@ -471,7 +477,7 @@ fn dispatch_mcp_tool(tool_name: &str, args: &Value) -> ToolDispatchOutcome {
             }
         }
         "candel_fix44_prop_cro" => {
-            let sym = str_arg("symbol", "NASDAQ:NVDA");
+            let sym = str_arg("symbol", "SIM:EQUITY");
             let side = str_arg("order_side", "buy");
             let qty = f64_arg("order_qty", 500.0);
             let limit_price = args.get("limit_price").and_then(Value::as_f64);
@@ -503,7 +509,7 @@ fn dispatch_mcp_tool(tool_name: &str, args: &Value) -> ToolDispatchOutcome {
             }
         }
         "candel_lake_benchmark" => {
-            let sym = str_arg("symbol", "BINANCE:BTCUSDT");
+            let sym = str_arg("symbol", "SIM:BTC_TEST");
             let bars = usize_arg("bars", 240);
             let events_per_bar = usize_arg("events_per_bar", 32);
             let wg = usize_arg("workgroup_size", 64) as u32;
@@ -590,7 +596,15 @@ pub fn handle_mcp_line(line: &str) -> Option<String> {
                 .unwrap_or_else(|| json!({}));
 
             match dispatch_mcp_tool(tool_name, &arguments) {
-                ToolDispatchOutcome::Success(payload) => {
+                ToolDispatchOutcome::Success(mut payload) => {
+                    if payload.is_object() {
+                        payload["provenance"] = json!({"source":"synthetic_research_fixture","real_orders":false,"live_market_data":false,"real_hardware_attestation":false});
+                        if let Some(h) = payload.get_mut("enclave") {
+                            if h.is_object() {
+                                h["verified"] = Value::Bool(false);
+                            }
+                        }
+                    }
                     let pretty = serde_json::to_string_pretty(&payload)
                         .unwrap_or_else(|_| payload.to_string());
                     Some(JsonRpcResponse::ok(

@@ -32,25 +32,8 @@ use candel_script::{transpile_pine_v5, SandboxLimits, DEFAULT_EMA_CROSS_SCRIPT};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::BufReader, path::Path};
 
-pub fn default_price_for_symbol(symbol: &str) -> f64 {
-    let upper = symbol.to_ascii_uppercase();
-    if upper.contains("BTC") {
-        96_500.0
-    } else if upper.contains("ETH") {
-        3_450.0
-    } else if upper.contains("SOL") {
-        195.0
-    } else if upper.contains("SPY") {
-        585.0
-    } else if upper.contains("AAPL") {
-        228.0
-    } else {
-        142.50
-    }
-}
-
 pub fn load_or_generate_candles(
-    symbol: &str,
+    _symbol: &str,
     bars: usize,
     step_secs: i64,
     csv_path: Option<&Path>,
@@ -69,11 +52,7 @@ pub fn load_or_generate_candles(
     }
 
     let count = bars.max(24);
-    Ok(generate_synthetic_candles(
-        count,
-        default_price_for_symbol(symbol),
-        step_secs.max(1),
-    ))
+    Ok(generate_synthetic_candles(count, 100.0, step_secs.max(1)))
 }
 
 pub fn parse_exec_algo(raw: &str) -> Result<ExecAlgoKind, String> {
@@ -131,7 +110,7 @@ pub fn run_headless_backtest(opts: &BacktestCliOptions) -> Result<BacktestCliRep
     }
 
     let symbol = if opts.symbol.trim().is_empty() {
-        "NASDAQ:NVDA".to_string()
+        "SIM:EQUITY".to_string()
     } else {
         opts.symbol.trim().to_string()
     };
@@ -245,7 +224,7 @@ pub fn run_headless_alpha(
     bars: usize,
 ) -> Result<AlphaSuiteReport, String> {
     let sym = if symbol.trim().is_empty() {
-        "NASDAQ:NVDA"
+        "SIM:EQUITY"
     } else {
         symbol.trim()
     };
@@ -302,7 +281,7 @@ pub fn run_headless_exec(
     bars: usize,
 ) -> Result<ExecSimulationReport, String> {
     let sym = if symbol.trim().is_empty() {
-        "NASDAQ:NVDA"
+        "SIM:EQUITY"
     } else {
         symbol.trim()
     };
@@ -368,7 +347,7 @@ pub fn run_headless_options(
     bars: usize,
 ) -> Result<OptionsCliReport, String> {
     let sym = if symbol.trim().is_empty() {
-        "NASDAQ:NVDA"
+        "SIM:EQUITY"
     } else {
         symbol.trim()
     };
@@ -437,7 +416,7 @@ pub fn run_headless_macro(
     bars: usize,
 ) -> Result<MacroSuiteReport, String> {
     let sym = if symbol.trim().is_empty() {
-        "NASDAQ:NVDA"
+        "SIM:EQUITY"
     } else {
         symbol.trim()
     };
@@ -466,7 +445,7 @@ pub fn format_macro_text(rep: &MacroSuiteReport) -> String {
         .find(|t| t.tenor_label == "10Y")
         .map_or(0.0, |t| t.shocked_yield_pct);
     format!(
-        "Candel Svensson NSS Yield Curve & Zero-Lookahead Temporal RAG — {}\n  Sovereign Curve : UST 2Y {:.2}% | UST 10Y {:.2}% | 2s10s {:+.1} bps | 3m10y {:+.1} bps\n  Fed Liquidity   : Net ${:.2}T (30D {:+.2}%) | Regime: {}\n  Temporal RAG    : Pinned Bar #{} ({:+.2}%, {:.2}σ) | Masked {} future docs | {} verified citations\n  Causal Synthesis: {}",
+        "Candel Svensson NSS Yield Curve & Zero-Lookahead Temporal RAG — {}\n  Sovereign Curve : UST 2Y {:.2}% | UST 10Y {:.2}% | 2s10s {:+.1} bps | 3m10y {:+.1} bps\n  Fed Liquidity   : Net ${:.2}T (30D {:+.2}%) | Regime: {}\n  Temporal RAG    : Pinned Bar #{} ({:+.2}%, {:.2}σ) | Masked {} future docs | {} generated fixture citations\n  Causal Synthesis: {}",
         rep.symbol,
         y2,
         y10,
@@ -497,7 +476,7 @@ pub fn run_headless_fix(
     bars: usize,
 ) -> Result<FixGatewayReport, String> {
     let sym = if symbol.trim().is_empty() {
-        "NASDAQ:NVDA"
+        "SIM:EQUITY"
     } else {
         symbol.trim()
     };
@@ -541,14 +520,14 @@ pub fn format_fix_text(rep: &FixGatewayReport) -> String {
         .map(|c| c.spread_saved_usd)
         .sum();
     format!(
-        "Candel FIX 4.4 Wire Session, Hardware Enclave & Prop CRO Mesh — {}\n  FIX Session : {} ({}) | {} verified Tag-10 frames\n  Enclave     : {} | Key {} | Verified={}\n  Prop CRO    : Netting {:.1}% | 99% VaR ${:.0} | 99% CVaR ${:.0} | Crossed {:.0} sh (${:.2} saved)",
+        "Candel FIX 4.4 Wire Session, Hardware Enclave & Prop CRO Mesh — {}\n  FIX Session : {} ({}) | {} verified Tag-10 frames\n  Enclave fixture: {} | Generated identifier {} | Real hardware attestation={}\n  Prop CRO    : Netting {:.1}% | 99% VaR ${:.0} | 99% CVaR ${:.0} | Crossed {:.0} sh (${:.2} saved)",
         rep.symbol,
         rep.fix_version,
         rep.session_status,
         rep.wire_blotter.len(),
         rep.enclave.provider_label,
         rep.enclave.key_fingerprint_hex,
-        rep.enclave.verified,
+        false,
         cro.netting_efficiency_pct,
         cro.firm_var_99_usd,
         cro.firm_cvar_99_usd,
@@ -572,7 +551,7 @@ pub fn run_headless_lake_benchmark(
     workgroup_size: u32,
 ) -> Result<LakeBenchmarkCliReport, String> {
     let sym = if symbol.trim().is_empty() {
-        "BINANCE:BTCUSDT"
+        "SIM:BTC_TEST"
     } else {
         symbol.trim()
     };

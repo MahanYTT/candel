@@ -917,6 +917,7 @@ dependencies = [
  "candel-backtest",
  "candel-core",
  "candel-exec",
+ "candel-feed",
  "candel-fix",
  "candel-lake",
  "candel-macro",
