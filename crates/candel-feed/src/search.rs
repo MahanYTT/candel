@@ -222,6 +222,10 @@ impl Query {
         })
     }
 
+    pub fn exact_key(&self) -> Option<&str> {
+        self.exchange.as_ref().map(|_| self.ticker_key.as_str())
+    }
+
     pub fn matches_exchange(&self, venue: &str, mic: &str) -> bool {
         self.exchange.as_deref().is_none_or(|ex| {
             ex.eq_ignore_ascii_case(venue) || ex.eq_ignore_ascii_case(mic)
@@ -266,7 +270,8 @@ impl Query {
 pub(crate) fn equity_kind(kind: &str) -> bool {
     matches!(
         kind,
-        "Common Stock"
+        "Stock"
+            | "Common Stock"
             | "ETF"
             | "Preferred Stock"
             | "REIT"

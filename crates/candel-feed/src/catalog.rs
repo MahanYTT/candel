@@ -240,6 +240,12 @@ impl Catalog {
                 "directory contains no identifiable stock or ETF records",
             ));
         }
+        // A venue-qualified ticker need only inspect its equal-key range.
+        // Alias punctuation changes the search key, never the listing ID.
+        let arena = &result.text;
+        result
+            .rows
+            .sort_by(|a, b| a.key.get(arena).cmp(b.key.get(arena)));
         result.text.shrink_to_fit();
         result.rows.shrink_to_fit();
         Ok(result)
@@ -248,7 +254,14 @@ impl Catalog {
         self.rows.len()
     }
     fn add_matches<'a>(&'a self, query: &Query, hits: &mut Vec<Match<'a>>) -> usize {
-        for row in &self.rows {
+        let candidates = if let Some(key) = query.exact_key() {
+            let from = self.rows.partition_point(|r| r.key.get(&self.text) < key);
+            let count = self.rows[from..].partition_point(|r| r.key.get(&self.text) == key);
+            &self.rows[from..from + count]
+        } else {
+            self.rows.as_slice()
+        };
+        for row in candidates {
             let market = &self.markets[row.market as usize];
             if !query.matches_exchange(&market.venue, &market.mic) {
                 continue;
