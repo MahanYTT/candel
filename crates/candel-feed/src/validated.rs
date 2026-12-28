@@ -13,24 +13,43 @@ pub(crate) fn malformed(reason: &str) -> FeedError {
 /// UTC for intraday bars. Daily/weekly/monthly timestamps are sortable date keys:
 /// 00:00 on the provider's session date, not the exchange open or last trade.
 pub(crate) fn timestamp(value: &str, session_date: bool) -> Result<i64, FeedError> {
+    let nanos = timestamp_shape(value, session_date)?;
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    let latest = (now + chrono::TimeDelta::seconds(if session_date { 14 * 3600 } else { 60 }))
+        .timestamp_nanos_opt()
+        .ok_or_else(|| malformed("clock outside supported range"))?;
+    if nanos > latest {
+        return Err(malformed("future bar timestamp"));
+    }
+    Ok(nanos)
+}
+
+/// Parse the provider's civil session label or UTC instant, without guessing a
+/// timezone or reading the system clock once for every bar in a response.
+pub(crate) fn timestamp_shape(value: &str, session_date: bool) -> Result<i64, FeedError> {
     let bad = || malformed("invalid bar date or time");
-    let date_time = if session_date && value.len() == 10 {
-        NaiveDate::parse_from_str(value, "%Y-%m-%d")
-            .map_err(|_| bad())?
-            .and_hms_opt(0, 0, 0)
-            .ok_or_else(bad)?
+    let d = if session_date && value.len() == 10 {
+        let d = NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| bad())?;
+        if d.to_string() != value {
+            return Err(bad());
+        }
+        d.and_hms_opt(0, 0, 0).ok_or_else(bad)?
     } else if !session_date && value.len() == 19 {
-        NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S").map_err(|_| bad())?
+        let sep = value.as_bytes()[10];
+        let fmt = if sep == b'T' {
+            "%Y-%m-%dT%H:%M:%S"
+        } else {
+            "%Y-%m-%d %H:%M:%S"
+        };
+        let d = NaiveDateTime::parse_from_str(value, fmt).map_err(|_| bad())?;
+        if d.format(fmt).to_string() != value {
+            return Err(bad());
+        }
+        d
     } else {
         return Err(bad());
     };
-    let instant = date_time.and_utc();
-    let now = DateTime::<Utc>::from(SystemTime::now());
-    // Exchange-local dates can already be tomorrow in UTC+14.
-    if instant > now + chrono::TimeDelta::seconds(if session_date { 14 * 3600 } else { 60 }) {
-        return Err(malformed("future bar timestamp"));
-    }
-    instant.timestamp_nanos_opt().ok_or_else(bad)
+    d.and_utc().timestamp_nanos_opt().ok_or_else(bad)
 }
 
 /// Parse an exact nonnegative base-10 amount at Candel's fixed-point scale.

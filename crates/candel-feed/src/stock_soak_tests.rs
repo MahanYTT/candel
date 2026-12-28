@@ -168,21 +168,30 @@ async fn step(feed: &StocksFeed, hit: &SearchHit, c: Case) {
         c,
         Case::History | Case::BadBar | Case::Duplicate | Case::MissingVolume
     ) {
-        let series = feed
-            .verified_history(&hit.symbol, Some(hit), Timeframe::Days(1), 5)
+        let data = feed
+            .observed_history(&hit.symbol, Some(hit), Timeframe::Days(1), 5)
             .await;
-        if c == Case::History {
-            let (s, m) = series.unwrap();
-            assert_eq!(s.candles.len(), 2);
-            assert!(!s.is_live_source);
-            assert_eq!(m.mic_code, "XTSE");
-            assert_eq!(m.instrument_type, "Common Stock");
-            assert_eq!(m.exchange_timezone.as_deref(), Some("America/Toronto"));
-        } else {
-            assert!(
-                matches!(series, Err(FeedError::MalformedPayload(_))),
-                "{c:?}"
-            );
+        match c {
+            Case::History => {
+                let observed = data.unwrap();
+                let m = &observed.identity;
+                assert_eq!(m.mic_code, "XTSE");
+                assert_eq!(m.instrument_type, "Common Stock");
+                assert_eq!(m.exchange_timezone.as_deref(), Some("America/Toronto"));
+                let s = observed.into_ohlcv().unwrap();
+                assert_eq!(s.candles.len(), 2);
+                assert!(!s.is_live_source);
+            }
+            Case::MissingVolume => {
+                let observed = data.unwrap();
+                assert_eq!(observed.missing_volumes(), 1);
+                assert!(observed.bars[1].volume.is_none());
+                assert!(matches!(
+                    observed.into_ohlcv(),
+                    Err(FeedError::MissingVolume)
+                ));
+            }
+            _ => assert!(matches!(data, Err(FeedError::MalformedPayload(_))), "{c:?}"),
         }
     } else {
         let q = feed.quote(hit).await;
@@ -228,6 +237,59 @@ async fn wire_contract_matrix_via_real_quote_and_history_entrypoints() {
         step(&feed, &hit, c).await;
     }
     assert_eq!(count.load(Ordering::SeqCst), CASES.len());
+    server.abort();
+}
+
+#[tokio::test]
+async fn router_selects_ohlcv_or_price_only_with_one_request_per_selection() {
+    use crate::{ListingHistory, MarketRouter};
+    let (feed, state, count, server) = fixture().await;
+    let router = MarketRouter {
+        stocks: feed,
+        ..MarketRouter::default()
+    };
+    let h = listing();
+    let tf = Timeframe::Days(1);
+    let ListingHistory::Ohlcv(s) = router.fetch_listing_history(&h, tf, 2).await.unwrap() else {
+        panic!("complete measured volume must remain canonical OHLCV")
+    };
+    assert_eq!(s.candles.len(), 2);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    state.store(
+        CASES
+            .iter()
+            .position(|v| *v == Case::MissingVolume)
+            .unwrap(),
+        Ordering::SeqCst,
+    );
+    let ListingHistory::PriceOnly(s) = router.fetch_listing_history(&h, tf, 2).await.unwrap()
+    else {
+        panic!("missing volume must never become zero")
+    };
+    assert_eq!(s.symbol, h.symbol);
+    assert_eq!(s.identity.currency, "CAD");
+    assert_eq!(s.missing_volumes(), 1);
+    assert!(s
+        .source_label()
+        .contains("TSX XTSE | CAD | session 2024-01-02 to session 2024-01-03"));
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    let mut unqualified = h.clone();
+    unqualified.currency = None;
+    assert!(matches!(
+        router.fetch_listing_history(&unqualified, tf, 2).await,
+        Err(FeedError::InvalidQuery(_))
+    ));
+    assert!(matches!(
+        router.fetch_stock_quote(&unqualified).await,
+        Err(FeedError::InvalidQuery(_))
+    ));
+    let mut regulatory = h;
+    regulatory.kind = "SEC directory".to_owned();
+    assert!(matches!(
+        router.fetch_stock_quote(&regulatory).await,
+        Err(FeedError::InvalidQuery(_))
+    ));
+    assert_eq!(count.load(Ordering::SeqCst), 2);
     server.abort();
 }
 

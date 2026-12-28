@@ -15,6 +15,8 @@ pub enum FeedError {
         "Stock prices need TWELVE_DATA_API_KEY and access to this listing. Discovery does not include prices."
     )]
     MissingKey,
+    #[error("The provider returned prices without reported volume. The OHLCV chart and volume-based tools require measured volume; use a price-only view.")]
+    MissingVolume,
     #[error("Credentials changed while the request was in progress. No data loaded.")]
     CredentialsChanged,
     #[error("{0}: authentication failed. Check your API key.")]

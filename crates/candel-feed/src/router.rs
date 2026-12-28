@@ -283,6 +283,26 @@ impl MarketRouter {
         self.twse.fetch_close(hit).await
     }
 
+    /// One request for selected equity history. If a volume was not published,
+    /// return the specific price-only data instead of a zero-filled Candle.
+    pub async fn fetch_listing_history(
+        &self,
+        hit: &SearchHit,
+        tf: Timeframe,
+        limit: usize,
+    ) -> Result<crate::ListingHistory, FeedError> {
+        if classify_symbol(&hit.symbol).is_equity() {
+            self.stocks
+                .observed_history(&hit.symbol, Some(hit), tf, limit)
+                .await?
+                .into_listing()
+        } else {
+            self.fetch_listing(hit, tf, limit)
+                .await
+                .map(crate::ListingHistory::Ohlcv)
+        }
+    }
+
     pub async fn fetch_listing(
         &self,
         hit: &SearchHit,

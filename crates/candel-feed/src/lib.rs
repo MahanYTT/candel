@@ -8,6 +8,7 @@ pub mod coinbase;
 pub mod csv;
 pub mod event;
 pub mod ohlcv_csv;
+mod observed;
 mod public_access;
 mod quote;
 pub mod router;
@@ -21,6 +22,7 @@ pub use coinbase::CoinbaseFeed;
 pub use csv::{parse_daily_csv, read_daily_csv};
 pub use event::{FeedError, FeedEvent};
 pub use ohlcv_csv::{parse_ohlcv_csv, read_ohlcv_csv, ImportedOhlcv, OhlcvTimeBasis};
+pub use observed::{ListingHistory, ObservedStockBar, ObservedStockHistory};
 pub use quote::StockQuote;
 pub use router::{
     builtin_watchlist, classify_symbol, parse_user_symbol, supports_timeframe, AssetClass,

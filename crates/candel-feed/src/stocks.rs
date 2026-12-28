@@ -10,8 +10,8 @@ use crate::{
         currency_code, equity_kind, valid_exchange, valid_mic, valid_ticker, Directory, Query,
         SearchResults,
     },
-    validated::{as_of, chronological, malformed, parse_row},
-    AssetClass, FeedError, LoadedSeries, SearchHit,
+    validated::malformed,
+    FeedError, LoadedSeries, ObservedStockHistory, SearchHit,
 };
 use candel_core::{Symbol, Timeframe};
 use reqwest::{
@@ -477,14 +477,7 @@ impl StocksFeed {
     /// extra request/credit for each chart reload, and never query another venue.
     pub async fn quote(&self, hit: &SearchHit) -> Result<crate::StockQuote, FeedError> {
         let symbol = &hit.symbol;
-        if !valid_ticker(&symbol.ticker)
-            || !valid_exchange(&symbol.exchange)
-            || !(hit.kind == "SEC directory" || equity_kind(&hit.kind))
-        {
-            return Err(FeedError::InvalidQuery(
-                "choose a valid stock or ETF listing",
-            ));
-        }
+        require_selected_price_listing(symbol, hit)?;
         let (auth, revision) = self.prices.header()?;
         let mut req = self
             .client
@@ -548,15 +541,35 @@ impl StocksFeed {
         tf: Timeframe,
         limit: usize,
     ) -> Result<(LoadedSeries, StockHistoryIdentity), FeedError> {
-        if !valid_ticker(&symbol.ticker) || !valid_exchange(&symbol.exchange) || limit == 0 {
+        let observed = self.observed_history(symbol, hit, tf, limit).await?;
+        let identity = observed.identity.clone();
+        Ok((observed.into_ohlcv()?, identity))
+    }
+
+    /// One provider request. Preserve legitimately unreported volumes without
+    /// replacing them by zero, creating candles or spending another credit.
+    pub async fn observed_history(
+        &self,
+        symbol: &Symbol,
+        hit: Option<&SearchHit>,
+        tf: Timeframe,
+        limit: usize,
+    ) -> Result<ObservedStockHistory, FeedError> {
+        if !valid_ticker(&symbol.ticker)
+            || !valid_exchange(&symbol.exchange)
+            || !(1..=5000).contains(&limit)
+        {
             return Err(FeedError::InvalidQuery(
-                "select a valid listing and positive history length",
+                "select a valid listing and 1 to 5000 intervals",
             ));
         }
         let interval = interval(tf)?;
+        if let Some(hit) = hit {
+            require_selected_price_listing(symbol, hit)?;
+        }
         let (auth, revision) = self.prices.header()?;
         let venue = venue_parameter(symbol, hit);
-        let size = limit.min(5000).to_string();
+        let size = limit.to_string();
         let mut req = self
             .client
             .get(self.price_endpoint(TD_SERIES))
@@ -576,7 +589,7 @@ impl StocksFeed {
         let body = self
             .price_payload(req, 4 * 1024 * 1024, false, revision)
             .await?;
-        parse_verified_history(body, symbol, hit, tf, limit.min(5000))
+        crate::observed::parse(body, symbol, hit, tf, limit, crate::quote::unix_now()?)
     }
 }
 
@@ -598,6 +611,22 @@ fn venue_parameter(symbol: &Symbol, hit: Option<&SearchHit>) -> &'static str {
     } else {
         "exchange"
     }
+}
+
+/// A regulator, exchange bulletin or a partly identified manual row is useful
+/// for discovery. It does not authorize assuming a vendor venue, unit or class.
+/// Apply this before loading credentials, issuing any request, or using credits.
+fn require_selected_price_listing(symbol: &Symbol, hit: &SearchHit) -> Result<(), FeedError> {
+    if hit.symbol != *symbol
+        || !valid_ticker(&symbol.ticker)
+        || !valid_mic(&symbol.exchange)
+        || !valid_exchange(&hit.exchange_name)
+        || !equity_kind(&hit.kind)
+        || !hit.currency.as_deref().is_some_and(currency_code)
+    {
+        return Err(FeedError::InvalidQuery("choose an exact Twelve Data stock or ETF listing with verified venue and trading unit; a reference-only result is not price coverage"));
+    }
+    Ok(())
 }
 
 /// Fail closed on partial/mismatched identities. A provider MIC and currency
@@ -666,88 +695,7 @@ fn parse_history(
     tf: Timeframe,
     limit: usize,
 ) -> Result<LoadedSeries, FeedError> {
-    parse_verified_history(body, symbol, hit, tf, limit).map(|(s, _)| s)
-}
-fn parse_verified_history(
-    body: serde_json::Value,
-    symbol: &Symbol,
-    hit: Option<&SearchHit>,
-    tf: Timeframe,
-    limit: usize,
-) -> Result<(LoadedSeries, StockHistoryIdentity), FeedError> {
-    #[derive(Deserialize)]
-    struct Series {
-        meta: StockHistoryIdentity,
-        values: Vec<Bar>,
-    }
-    #[derive(Deserialize)]
-    struct Bar {
-        datetime: String,
-        open: String,
-        high: String,
-        low: String,
-        close: String,
-        volume: String,
-    }
-    let Series { meta, values } =
-        serde_json::from_value(body).map_err(|_| malformed("missing stock metadata or OHLCV"))?;
-    if !same_listing(
-        symbol,
-        hit,
-        &meta.symbol,
-        &meta.exchange,
-        &meta.mic_code,
-        &meta.currency,
-        Some(&meta.instrument_type),
-    ) || meta.interval != interval(tf)?
-    {
-        return Err(FeedError::IdentityMismatch(TD));
-    }
-    if values.len() > 5_000
-        || meta.exchange_timezone.as_ref().is_some_and(|zone| {
-            zone.is_empty()
-                || zone.len() > 100
-                || !zone
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"/_-+".contains(&b))
-        })
-    {
-        return Err(malformed("invalid history size or exchange timezone"));
-    }
-    let daily = matches!(
-        tf,
-        Timeframe::Days(_) | Timeframe::Weeks(_) | Timeframe::Months(_)
-    );
-    let mut bars = Vec::with_capacity(values.len());
-    for row in values {
-        bars.push(parse_row(
-            &row.datetime,
-            daily,
-            [&row.open, &row.high, &row.low, &row.close, &row.volume],
-        )?);
-    }
-    chronological(&mut bars, TD)?;
-    if bars.len() > limit {
-        bars.drain(..bars.len() - limit);
-    }
-    let series = LoadedSeries {
-        symbol: symbol.clone(),
-        asset_class: if meta.instrument_type == "ETF" {
-            AssetClass::Etf
-        } else {
-            AssetClass::Stock
-        },
-        source_label: format!(
-            "Twelve Data · {} {} · {} · {} · may be delayed",
-            meta.exchange,
-            meta.mic_code,
-            meta.currency,
-            as_of(&bars, daily)?
-        ),
-        candles: bars,
-        is_live_source: false,
-    };
-    Ok((series, meta))
+    crate::observed::parse(body, symbol, hit, tf, limit, crate::quote::unix_now()?)?.into_ohlcv()
 }
 
 #[cfg(test)]
