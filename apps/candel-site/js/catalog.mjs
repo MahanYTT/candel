@@ -2,9 +2,10 @@
 import {TD, CB, MarketError, fetchSource, providerFailure, retryAt, instrument, textField} from './market.mjs';
 
 // Source exchange suffixes are input notation only. A matching provider row
-// must still confirm the listing. Never strip leading zeros or synthesize an ID.
+// must still confirm the listing. Alternate HKEX numeric notation is strict,
+// exchange-qualified and non-ambiguous; never rewrite a returned listing ID.
 const suffixes=Object.freeze({
-  AS:'XAMS',PA:'XPAR',BR:'XBRU',LS:'XLIS',L:'XLON',DE:'XETR',F:'XFRA',MI:'XMIL',
+  AS:'XAMS',PA:'XPAR',BR:'XBRU',LS:'XLIS',L:'LSE',DE:'XETR',F:'XFRA',MI:'XMIL',
   ST:'XSTO',CO:'XCSE',HE:'XHEL',OL:'XOSL',SW:'XSWX',VI:'XWBO',TO:'XTSE',V:'XTSX',
   AX:'XASX',HK:'XHKG',T:'XJPX',TW:'XTAI',TWO:'ROCO',KS:'XKRX',KQ:'XKOS',
   BO:'XBOM',NS:'XNSE',SI:'XSES',SS:'XSHG',SZ:'XSHE',SA:'BVMF'
@@ -25,7 +26,7 @@ const upperTicker=s=>/[a-z]/.test(s)?s.toUpperCase():s;
 export function parseQuery(raw){
   const q=textField(raw,256);
   if(!q||!validText(q))throw new MarketError('query','Enter a company name, ticker or EXCHANGE:TICKER.');
-  let term=q,venue='';
+  let term=q,venue='',suffix='';
   if(q.includes(':')){
     const parts=q.split(':');if(parts.length!==2)throw new MarketError('query','Use EXCHANGE:TICKER.');
     venue=parts[0].trim().toUpperCase();term=parts[1].trim();
@@ -41,13 +42,19 @@ export function parseQuery(raw){
     } else {
       const dot=q.lastIndexOf('.');
       if(dot>0 && validTicker(q.slice(0,dot)) && Object.hasOwn(suffixes,q.slice(dot+1).toUpperCase())){
-        term=q.slice(0,dot);venue=suffixes[q.slice(dot+1).toUpperCase()];
+        suffix=q.slice(dot+1).toUpperCase();term=q.slice(0,dot);venue=suffixes[suffix];
       }
     }
   }
   const folded=nameKey(term);if(!folded)throw new MarketError('query','Enter a company name or ticker.');
-  return {term,venue,folded,upper:upperTicker(term),ticker:tickerKey(term),terms:canon(term).split(/[^\p{L}\p{N}]+/gu).filter(s=>s.length>=2)};
+  return {term,venue,suffix,folded,upper:upperTicker(term),ticker:tickerKey(term),terms:canon(term).split(/[^\p{L}\p{N}]+/gu).filter(s=>s.length>=2)};
 }
+
+// These exact source venues are sometimes the only venue reported even when
+// the input denotes a narrower market. Never return the first parent match
+// pretending it is the requested segment.
+const segments={KQ:['KOSDAQ','XKRX',true],TWO:['Taipei Exchange','XTAI',true],KS:['KOSPI','XKRX',false],TW:['Taiwan Stock Exchange','XTAI',false]};
+const hkSig=(term,venue)=>['XHKG','HKEX'].includes(venue)&&/^\d{1,5}$/.test(term)?term.replace(/^0+/,''):'';
 
 // Parse one physical document incrementally: no second 225k-row copy while
 // transforming a directory. RFC-style quoting, escaped quotes and embedded
@@ -161,7 +168,8 @@ export function prepareDirectory(groups){
     i=j;
   }
   all.length=write;
-  return {[tag]:true,all,stocks,etfs,unidentified:unknown,conflicts:bad,skipped,duplicates,rawRows,last:null};
+  const kinds=new Set(groups.map(g=>g.kind));
+  return {[tag]:true,all,stocks,etfs,complete:kinds.has('stocks')&&kinds.has('etf'),unidentified:unknown,conflicts:bad,skipped,duplicates,rawRows,last:null};
 }
 const prepared=groups=>groups?.[tag]?groups:prepareDirectory(groups);
 function rank(row,q){
@@ -189,15 +197,44 @@ export function browseDirectory(groups,filter='all',page=0,pageSize=30){
 }
 export function searchDirectory(groups,raw,page=0,pageSize=30,filter='all'){
   const v=prepared(groups),q=parseQuery(raw);filter=validFilter(filter);
-  const key=JSON.stringify([q.term.toLowerCase(),q.venue,filter]);
+  const key=JSON.stringify([q.term.toLowerCase(),q.venue,q.suffix,filter]);
   let last=v.last;
   if(last?.key!==key){
     const tiers=Array.from({length:7},()=>[]);
     for(const row of v[filter]){const n=rank(row,q);if(n>=0)tiers[n].push(row);}
-    const unresolved=[...v.unidentified,...v.conflicts].filter(r=>keepKind(r,filter)&&rank(r,q)>=0).length;
-    last=v.last={key,rows:tiers.flat(),unresolved};
+    const rejected=[...v.unidentified,...v.conflicts];
+    let unresolved=rejected.filter(r=>keepKind(r,filter)&&rank(r,q)>=0).length;
+    let rows=tiers.flat(),warning=null;
+    const significant=hkSig(q.term,q.venue);
+    if(significant&&!rows.length&&!unresolved){
+      // Check across BOTH kinds even for a filtered tab. Another spelling
+      // belonging to an ETF is still not the same stock.
+      const eq=r=>r[M]==='XHKG'&&hkSig(r[S],'XHKG')===significant;
+      const candidates=v.all.filter(eq),spellings=new Set(candidates.map(r=>r[S]));
+      const uncertain=rejected.filter(eq).length;
+      if(spellings.size===1&&!uncertain&&v.complete){
+        const spelling=candidates[0][S];
+        rows=candidates.filter(r=>keepKind(r,filter));
+        if(rows.length)warning='HKEX code '+q.term+' is written '+spelling+' in this directory. The listing keeps its source spelling.';
+      } else if(spellings.size>1||uncertain){
+        warning='This HKEX code has ambiguous zero-padded spellings. Search the exact code as written by the source.';
+        unresolved+=uncertain;
+      } else if(spellings.size===1){
+        warning='Only part of the directory is available. To inspect the separately confirmed spelling, search XHKG:'+candidates[0][S]+'.';
+      }
+    }
+    const segment=segments[q.suffix];
+    if(segment){
+      const [label,reported,narrower]=segment;
+      if(narrower&&!rows.length&&v[filter].some(r=>r[M]===reported&&r[UP]===q.upper)){
+        warning='The source reports '+reported+':'+q.term+', but does not confirm '+label+'. Search that exact reported listing separately.';
+      }else if(!narrower&&rows.length){
+        warning='These records use the source\'s '+reported+' venue. Its data does not independently confirm the '+label+' segment.';
+      }
+    }
+    last=v.last={key,rows,unresolved,warning};
   }
-  return pageOf(last.rows,page,pageSize,{duplicates:v.duplicates,unresolved:last.unresolved});
+  return pageOf(last.rows,page,pageSize,{duplicates:v.duplicates,unresolved:last.unresolved,warning:last.warning});
 }
 function quickRows(data,venue='',exact=''){
   if(!Array.isArray(data?.data))throw new MarketError('format','The listing source did not return results.');
@@ -221,10 +258,20 @@ function quickRows(data,venue='',exact=''){
 }
 export function parseSuggestions(data,venue=''){return quickRows(data,venue.toUpperCase()).items;}
 export async function suggestions(raw,{signal,fetcher}={}){
-  const {term,venue}=parseQuery(raw),u=new URL('symbol_search',TD);
+  const {term,venue,suffix}=parseQuery(raw),u=new URL('symbol_search',TD);
   u.searchParams.set('symbol',term);u.searchParams.set('outputsize','120');
   const data=await fetchSource(u,{signal,fetcher});
-  return {...quickRows(data,venue,venue?term:''),capped:data.data.length>=120};
+  const found=quickRows(data,venue,venue?term:'');let warning=null;
+  const segment=segments[suffix];
+  if(segment){
+    const [label,reported,narrower]=segment;
+    if(narrower&&!found.items.length&&data.data.some(o=>o&&typeof o.symbol==='string'&&upperTicker(o.symbol)===upperTicker(term)&&o.mic_code===reported))
+      warning='The source reports '+reported+':'+term+', but does not confirm '+label+'. Search that exact reported listing separately.';
+    else if(!narrower&&found.items.length)
+      warning='These records use the reported '+reported+' venue; the '+label+' segment is not independently confirmed.';
+  }
+  if(!warning&&hkSig(term,venue)&&!found.items.length)warning='Quick suggestions did not confirm this HKEX spelling. Load the full directory to compare zero-padded codes.';
+  return {...found,warning,capped:data.data.length>=120};
 }
 export async function exactStocks(raw,{signal,fetcher}={}){
   const {term,venue}=parseQuery(raw),u=new URL('stocks',TD);

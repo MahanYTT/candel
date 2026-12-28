@@ -93,3 +93,24 @@ test('a failed source reports partial usable scope, and JSON 429 in a CSV respon
   await h({type:'query',id:2,query:'NOT_FOUND'});const partial=out.at(-1);assert.equal(partial.type,'result');assert.equal(partial.total,0);assert.equal(partial.partial,true);assert.equal(partial.loaded[0].kind,'stocks');assert(partial.failed.some(e=>e.kind==='etf'&&e.code==='limited'));
   await h({type:'load',id:3,force:true});assert.equal(calls,2);
 });
+
+test('regional input aliases do not claim a sibling segment or silently select an ambiguous HK counter',()=>{
+  const stock=unpackDirectory(H+'88E;London AIM listing;GBp;LSE;AIMX;UK;Common Stock\n0700;HK 700;HKD;HKEX;XHKG;HK;Common Stock\n80700;Separate counter;CNY;HKEX;XHKG;HK;Common Stock\n247540;KRX reporter;KRW;KRX;XKRX;KR;Common Stock\n6488;TWSE reporter;TWD;TWSE;XTAI;TW;Common Stock\n','stocks');
+  const v=prepareDirectory([stock,unpackDirectory(etf,'etf')]);
+  assert.equal(searchDirectory(v,'88E.L').items[0].mic,'AIMX');assert.equal(searchDirectory(v,'XLON:88E').total,0);
+  for(const q of ['00700.HK','HKEX:700']){
+    const r=searchDirectory(v,q);assert.equal(r.total,1);assert.equal(r.items[0].symbol,'0700');assert.match(r.warning,/written 0700/);
+  }
+  assert.equal(searchDirectory(v,'0700.HK').warning,null);
+  assert.equal(searchDirectory(v,'XJPX:00700').total,0);
+  assert.equal(searchDirectory(v,'80700.HK').items[0].currency,'CNY');
+  const amb=searchDirectory(together(),'00700.HK');assert.equal(amb.total,0);assert.match(amb.warning,/ambiguous/);
+  const partial=searchDirectory(prepareDirectory([stock]),'00700.HK');assert.equal(partial.total,0);assert.match(partial.warning,/XHKG:0700/);
+  for(const [q,reported] of [['247540.KQ','XKRX:247540'],['6488.TWO','XTAI:6488']]){
+    const r=searchDirectory(v,q);assert.equal(r.total,0);assert.ok(r.warning.includes(reported));
+    assert.equal(searchDirectory(v,reported).total,1);
+  }
+  assert.match(searchDirectory(v,'247540.KS').warning,/independently confirm/);
+  // Same venue and ticker but not a segment-qualified query.
+  assert.equal(searchDirectory(v,'XKRX:247540').warning,null);
+});
