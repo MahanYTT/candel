@@ -40,6 +40,7 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     pub content: SharedString,
     placeholder: SharedString,
+    secret: bool,
     selected_range: Range<usize>,
     selection_reversed: bool,
     pub marked_range: Option<Range<usize>>,
@@ -51,7 +52,7 @@ pub struct TextInput {
 impl TextInput {
     fn notify_edit(&self, window: &Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus_handle);
-        if self.focus_handle.is_focused(window) {
+        if !self.secret && self.focus_handle.is_focused(window) {
             cx.emit(TextEdited);
         }
         cx.notify();
@@ -164,12 +165,21 @@ impl TextInput {
             .and_then(|item| item.text())
             .filter(|t| t.len() <= 8192)
         {
-            self.replace_text_in_range(None, &text.replace(['\r', '\n', '\t'], " "), window, cx);
+            if self.secret {
+                self.replace_text_in_range(None, text.trim(), window, cx);
+            } else {
+                self.replace_text_in_range(
+                    None,
+                    &text.replace(['\r', '\n', '\t'], " "),
+                    window,
+                    cx,
+                );
+            }
         }
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.secret && !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -177,9 +187,11 @@ impl TextInput {
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+            if !self.secret {
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    self.content[self.selected_range.clone()].to_string(),
+                ));
+            }
             self.replace_text_in_range(None, "", window, cx)
         }
     }
@@ -306,7 +318,7 @@ impl EntityInputHandler for TextInput {
     ) -> Option<String> {
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
-        Some(self.content[range].to_string())
+        Some(display_range(self.content.as_ref(), range, self.secret))
     }
 
     fn selected_text_range(
@@ -333,6 +345,22 @@ impl EntityInputHandler for TextInput {
         cx.notify();
     }
 
+    fn text_input_configuration(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> gpui::TextInputConfiguration {
+        if self.secret {
+            gpui::TextInputConfiguration {
+                autocorrect: false,
+                autocapitalize: gpui::Autocapitalize::None,
+                suggestions: false,
+                input_action: gpui::TextInputAction::Done,
+            }
+        } else {
+            gpui::TextInputConfiguration::default()
+        }
+    }
     fn text_length_utf16(
         &mut self,
         _window: &mut Window,
@@ -369,10 +397,11 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
-        if new_text.contains(['\n', '\r'])
-            || new_text.len()
-                > 8192usize.saturating_sub(self.content.len().saturating_sub(range.len()))
-        {
+        if !accepts_edit(
+            self.secret,
+            new_text,
+            self.content.len().saturating_sub(range.len()),
+        ) {
             window.play_system_bell();
             return;
         }
@@ -399,10 +428,11 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
-        if new_text.contains(['\n', '\r'])
-            || new_text.len()
-                > 8192usize.saturating_sub(self.content.len().saturating_sub(range.len()))
-        {
+        if !accepts_edit(
+            self.secret,
+            new_text,
+            self.content.len().saturating_sub(range.len()),
+        ) {
             window.play_system_bell();
             return;
         }
@@ -528,7 +558,11 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let content = input.content.clone();
+        let content = if input.secret {
+            display_range(input.content.as_ref(), 0..input.content.len(), true).into()
+        } else {
+            input.content.clone()
+        };
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
@@ -721,6 +755,7 @@ impl TextInput {
             focus_handle: cx.focus_handle(),
             content: "".into(),
             placeholder: placeholder.into(),
+            secret: false,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -731,6 +766,47 @@ impl TextInput {
     }
 }
 
+impl TextInput {
+    pub fn secret(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
+        Self {
+            secret: true,
+            ..Self::new(placeholder, cx)
+        }
+    }
+}
+/// Secret fields accept ASCII tokens only so all model UTF-8/UTF-16 offsets also
+/// address the equal-length mask. No shaping, selection or OS range read sees a key.
+fn display_range(content: &str, range: Range<usize>, secret: bool) -> String {
+    if secret {
+        "*".repeat(range.len())
+    } else {
+        content[range].to_owned()
+    }
+}
+fn accepts_edit(secret: bool, text: &str, retained: usize) -> bool {
+    if secret {
+        text.bytes().all(|b| b.is_ascii_graphic()) && retained.saturating_add(text.len()) <= 256
+    } else {
+        !text.contains(['\n', '\r']) && retained.saturating_add(text.len()) <= 8192
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn credentials_have_equal_length_masks_for_paint_and_os_range_reads() {
+        let input = "abC-123_test";
+        assert_eq!(display_range(input, 0..input.len(), true), "************");
+        assert_eq!(display_range(input, 2..6, true), "****");
+        assert_eq!(display_range(input, 2..6, false), "C-12");
+        assert!(accepts_edit(true, input, 0));
+        for bad in ["a b", "a\0b", "é", "abc\tdef", "abc\n"] {
+            assert!(!accepts_edit(true, bad, 0));
+        }
+        assert!(!accepts_edit(true, &"a".repeat(257), 0));
+        assert!(accepts_edit(false, "Électricité de France", 0));
+    }
+}
 pub fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, Some("TextInput")),
