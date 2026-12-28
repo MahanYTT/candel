@@ -5,7 +5,7 @@ use crate::{
     binance::BinanceFeed,
     coinbase::CoinbaseFeed,
     event::FeedError,
-    search::{valid_exchange, valid_ticker, Query},
+    search::{valid_exchange, valid_ticker, Query, SearchResults},
     stocks::StocksFeed,
     validated::{as_of, chronological},
     SearchHit,
@@ -136,25 +136,53 @@ impl MarketRouter {
         self.stocks.load_sec_directory(path).await
     }
 
-    /// Match by issuer or ticker. Multiple venues remain separate choices.
+    /// Return to the live global directories after choosing a local SEC index.
+    pub async fn clear_local_directory(&self) -> bool {
+        self.stocks.clear_local_directory().await
+    }
+
+    /// Compatibility wrapper; prefer discover for a snapshot with scope, truncation,
+    /// partial-service and stale-data notices, including on an empty result.
     pub async fn search(&self, raw: &str, limit: usize) -> Result<Vec<SearchHit>, FeedError> {
         if limit == 0 {
             return Err(FeedError::InvalidQuery("choose a positive result limit"));
         }
+        let mut result = self.discover(raw).await?;
+        result.hits.truncate(limit);
+        Ok(result.hits)
+    }
+
+    /// Match across complete provider stock and ETF directories. Exchange and
+    /// ticker identify a listing; an issuer name is never a universal ticker.
+    pub async fn discover(&self, raw: &str) -> Result<SearchResults, FeedError> {
         let query = Query::parse(raw)?;
         if let Some(symbol) =
             parse_user_symbol(raw).filter(|s| classify_symbol(s) == AssetClass::Crypto)
         {
-            let hit = if symbol.exchange == "COINBASE" {
-                self.coinbase.lookup_product(&symbol.ticker).await
+            let (attempt, scope) = if symbol.exchange == "COINBASE" {
+                (
+                    self.coinbase.lookup_product(&symbol.ticker).await,
+                    "Coinbase products",
+                )
             } else {
-                self.binance.lookup_pair(&symbol.ticker).await
+                (
+                    self.binance.lookup_pair(&symbol.ticker).await,
+                    "Binance spot pairs",
+                )
             };
-            return match hit {
-                Ok(hit) => Ok(vec![hit]),
-                Err(FeedError::NoData(_)) => Ok(Vec::new()),
-                Err(err) => Err(err),
+            let hits = match attempt {
+                Ok(hit) => vec![hit],
+                Err(FeedError::NoData(_)) => Vec::new(),
+                Err(err) => return Err(err),
             };
+            return Ok(SearchResults {
+                indexed: hits.len(),
+                source_rows: hits.len(),
+                hits,
+                scope,
+                truncated: false,
+                warning: None,
+            });
         }
         if query
             .exchange
@@ -165,7 +193,7 @@ impl MarketRouter {
                 "enter an exact trading pair on its venue",
             ));
         }
-        self.stocks.search(&query, limit.min(120)).await
+        self.stocks.discover(query).await
     }
 
     /// Override the stock data key in memory only. None forgets/turns off stock

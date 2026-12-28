@@ -39,11 +39,19 @@ async fn import_reaches_router_clones_without_network_and_failed_reimport_preser
     assert_eq!(router.load_sec_directory(&index.0).await.unwrap(), 2);
     let broken = Fixture::new("bad-index.json", br#"{"fields":[],"data":[]}"#);
     assert!(router.load_sec_directory(&broken.0).await.is_err());
-    let hits = ui.search("spaceX", 20).await.unwrap();
+    let hits = ui
+        .search("Space Exploration Technologies", 20)
+        .await
+        .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].symbol, Symbol::new("NASDAQ", "SPCX"));
     assert!(hits[0].source.starts_with("Local SEC file"));
     assert!(hits[0].currency.is_none());
+    // A brand query is not secretly rewritten to an inferred issuer or synthetic symbol.
+    assert_eq!(
+        ui.search("spaceX", 20).await.unwrap()[0].symbol.ticker,
+        "SPXETF"
+    );
     assert!(ui.search("MADEUP", 20).await.unwrap().is_empty());
     assert!(ui.search("NYSE:SPCX", 20).await.unwrap().is_empty());
     assert!(matches!(

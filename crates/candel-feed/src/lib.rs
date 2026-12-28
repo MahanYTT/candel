@@ -2,6 +2,8 @@
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
 pub mod binance;
+mod catalog;
+mod catalog_cache;
 pub mod coinbase;
 pub mod csv;
 pub mod event;
@@ -20,6 +22,6 @@ pub use router::{
     builtin_watchlist, classify_symbol, parse_user_symbol, AssetClass, InstrumentInfo,
     LoadedSeries, MarketRouter,
 };
-pub use search::SearchHit;
+pub use search::{SearchHit, SearchResults};
 pub use stocks::{StockHistoryIdentity, StockKeySource, StocksFeed};
 pub use validated::parse_ohlcv_fields;

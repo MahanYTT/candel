@@ -1,0 +1,494 @@
+// Candel (https://candel.app) - Copyright (C) 2026 MahanYTT
+// Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
+
+//! A complete, local index of the provider's public stock and ETF catalogs.
+//! The fuzzy HTTP search API returns at most 120 ranked rows; filtering that
+//! window by exchange can make perfectly valid overseas listings disappear.
+
+use crate::{
+    search::{
+        clean_optional, currency_code, equity_kind, fold, ticker_key, valid_exchange, valid_mic,
+        valid_ticker, Query, SearchHit, SearchResults, MAX_MATCHES,
+    },
+    validated::malformed,
+    FeedError,
+};
+use candel_core::Symbol;
+use std::{cmp::Ordering, collections::HashMap, time::SystemTime};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Book {
+    Stocks,
+    Etfs,
+}
+impl Book {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stocks => "Twelve Data stock directory",
+            Self::Etfs => "Twelve Data ETF directory",
+        }
+    }
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::Stocks => "https://api.twelvedata.com/stocks?format=CSV",
+            Self::Etfs => "https://api.twelvedata.com/etf?format=CSV",
+        }
+    }
+    pub fn cache_name(self) -> &'static str {
+        match self {
+            Self::Stocks => "stocks-v1.cache",
+            Self::Etfs => "etfs-v1.cache",
+        }
+    }
+    pub fn max_bytes(self) -> usize {
+        match self {
+            Self::Stocks => 48 * 1024 * 1024,
+            Self::Etfs => 24 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    start: u32,
+    len: u32,
+}
+impl Span {
+    fn append(text: &mut String, v: &str) -> Self {
+        // Input limits (<48MiB) and <=4 copies per field keep each arena below u32::MAX.
+        let span = Self {
+            start: text.len() as u32,
+            len: v.len() as u32,
+        };
+        text.push_str(v);
+        span
+    }
+    fn get(self, text: &str) -> &str {
+        &text[self.start as usize..(self.start + self.len) as usize]
+    }
+}
+#[derive(Debug)]
+struct Row {
+    ticker: Span,
+    key: Span,
+    name: Span,
+    folded: Span,
+    market: u16,
+}
+#[derive(Debug, PartialEq, Eq)]
+struct Market {
+    venue: String,
+    mic: String,
+    currency: String,
+    country: String,
+    kind: String,
+}
+#[derive(Debug)]
+struct Unidentified {
+    symbol: String,
+    name: String,
+    venue: String,
+    mic: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct Catalog {
+    pub book: Book,
+    pub fetched: SystemTime,
+    pub received: usize,
+    text: String,
+    rows: Vec<Row>,
+    markets: Vec<Market>,
+    unidentified: Vec<Unidentified>,
+}
+
+fn stamp(time: SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(time)
+        .format("%Y-%m-%d %H:%M UTC")
+        .to_string()
+}
+
+impl Catalog {
+    pub fn parse(book: Book, raw: &[u8], fetched: SystemTime) -> Result<Self, FeedError> {
+        if raw.len() > book.max_bytes() {
+            return Err(malformed("directory exceeds size limit"));
+        }
+        let mut reader = csv::ReaderBuilder::new().delimiter(b';').from_reader(raw);
+        let headers = reader
+            .headers()
+            .map_err(|_| malformed("invalid listing directory header"))?;
+        let col = |name: &str| {
+            headers
+                .iter()
+                .position(|v| v == name)
+                .ok_or_else(|| malformed("unknown listing directory schema"))
+        };
+        let (symbol, name, currency, venue, mic, country) = (
+            col("symbol")?,
+            col("name")?,
+            col("currency")?,
+            col("exchange")?,
+            col("mic_code")?,
+            col("country")?,
+        );
+        let kind = if book == Book::Stocks {
+            Some(col("type")?)
+        } else {
+            None
+        };
+        // One contiguous string arena; each row references five fixed-size
+        // fields instead of retaining many allocated Strings per listing.
+        let mut result = Self {
+            book,
+            fetched,
+            received: 0,
+            text: String::with_capacity(raw.len()),
+            rows: Vec::with_capacity(raw.len() / 96),
+            markets: Vec::new(),
+            unidentified: Vec::new(),
+        };
+        // StringRecord buffers are reused; the small market table owns its keys.
+        let mut market_ids: HashMap<String, u16> = HashMap::new();
+        let mut market_key = String::new();
+        let mut record = csv::StringRecord::new();
+        while reader
+            .read_record(&mut record)
+            .map_err(|_| malformed("invalid listing directory row"))?
+        {
+            result.received += 1;
+            if result.received > 650_000 || record.as_slice().len() > 8192 {
+                return Err(malformed("listing directory row limit exceeded"));
+            }
+            let (ticker, name, currency, venue, mic, country) = (
+                &record[symbol],
+                &record[name],
+                &record[currency],
+                &record[venue],
+                &record[mic],
+                &record[country],
+            );
+            let kind = kind.map_or("ETF", |col| &record[col]);
+            // Warrants, notes, rights, derivatives and tokens are not shares
+            // in the issuer. Do not rank or load them as stocks.
+            if !equity_kind(kind) {
+                continue;
+            }
+            if !valid_ticker(ticker)
+                || !clean_optional(name)
+                || !valid_exchange(venue)
+                || !valid_mic(mic)
+                || !currency_code(currency)
+            {
+                // Report potential matches with unsafe identity; do not make a
+                // fictional venue/currency/name to fill gaps in the source.
+                if result.unidentified.len() >= 32_768 {
+                    return Err(malformed("too many unidentifiable directory entries"));
+                }
+                if clean_optional(ticker)
+                    && clean_optional(name)
+                    && clean_optional(venue)
+                    && clean_optional(mic)
+                {
+                    result.unidentified.push(Unidentified {
+                        symbol: ticker.to_owned(),
+                        name: fold(name),
+                        venue: venue.to_owned(),
+                        mic: mic.to_owned(),
+                    });
+                }
+                continue;
+            }
+            // Country is descriptive, not part of instrument identity.
+            let country = if clean_optional(country) { country } else { "" };
+            market_key.clear();
+            for cell in [venue, mic, currency, country, kind] {
+                market_key.push_str(cell);
+                market_key.push('\u{1f}');
+            }
+            let market = if let Some(&v) = market_ids.get(&market_key) {
+                v
+            } else {
+                let v = u16::try_from(result.markets.len())
+                    .map_err(|_| malformed("too many distinct market identities"))?;
+                result.markets.push(Market {
+                    venue: venue.to_owned(),
+                    mic: mic.to_owned(),
+                    currency: currency.to_owned(),
+                    country: country.to_owned(),
+                    kind: kind.to_owned(),
+                });
+                market_ids.insert(market_key.clone(), v);
+                v
+            };
+            let ticker_span = Span::append(&mut result.text, ticker);
+            let name_span = Span::append(&mut result.text, name);
+            let key = Span::append(&mut result.text, &ticker_key(ticker));
+            let folded = Span::append(&mut result.text, &fold(name));
+            result.rows.push(Row {
+                ticker: ticker_span,
+                name: name_span,
+                key,
+                folded,
+                market,
+            });
+        }
+        if result.rows.is_empty() {
+            return Err(malformed(
+                "directory contains no identifiable stock or ETF records",
+            ));
+        }
+        result.text.shrink_to_fit();
+        result.rows.shrink_to_fit();
+        Ok(result)
+    }
+    pub fn hit_count(&self) -> usize {
+        self.rows.len()
+    }
+    fn add_matches<'a>(&'a self, query: &Query, hits: &mut Vec<Match<'a>>) -> usize {
+        for row in &self.rows {
+            let market = &self.markets[row.market as usize];
+            if !query.matches_exchange(&market.venue, &market.mic) {
+                continue;
+            }
+            let ticker = row.ticker.get(&self.text);
+            if let Some(rank) =
+                query.score(ticker, row.key.get(&self.text), row.folded.get(&self.text))
+            {
+                hits.push(Match {
+                    rank,
+                    ticker,
+                    name: row.name.get(&self.text),
+                    market,
+                    catalog: self,
+                });
+            }
+        }
+        self.unidentified
+            .iter()
+            .filter(|row| {
+                // An unqualified match might be this row, but a missing MIC or
+                // currency never turns it into a selectable listing.
+                query.matches_exchange(&row.venue, &row.mic)
+                    && query
+                        .score(&row.symbol, &ticker_key(&row.symbol), &row.name)
+                        .is_some()
+            })
+            .count()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Match<'a> {
+    rank: u8,
+    ticker: &'a str,
+    name: &'a str,
+    market: &'a Market,
+    catalog: &'a Catalog,
+}
+
+pub(crate) fn search_catalogs(
+    books: &[&Catalog],
+    query: &Query,
+    notices: Vec<String>,
+) -> SearchResults {
+    let scope = if books.len() == 2 {
+        "Twelve Data stock and ETF directories"
+    } else {
+        books[0].book.label()
+    };
+    let mut hits = Vec::new();
+    let mut unknown = 0;
+    for book in books {
+        unknown += book.add_matches(query, &mut hits);
+    }
+    // Keep distinct cross-listings. If a provider ever supplies incompatible
+    // currency/name/type for one exact MIC+ticker, don't pick the first one.
+    hits.sort_unstable_by(|a, b| {
+        a.market
+            .mic
+            .cmp(&b.market.mic)
+            .then_with(|| a.ticker.cmp(b.ticker))
+    });
+    let mut unique = Vec::with_capacity(hits.len());
+    for group in hits.chunk_by(|a, b| a.market.mic == b.market.mic && a.ticker == b.ticker) {
+        let first = group[0];
+        if group
+            .iter()
+            .any(|other| other.market != first.market || other.name != first.name)
+        {
+            unknown += 1;
+            continue;
+        }
+        unique.push(first);
+    }
+    let by_rank = |a: &Match<'_>, b: &Match<'_>| -> Ordering {
+        a.rank
+            .cmp(&b.rank)
+            .then_with(|| a.ticker.cmp(b.ticker))
+            .then_with(|| a.market.mic.cmp(&b.market.mic))
+    };
+    let truncated = unique.len() > MAX_MATCHES;
+    if truncated {
+        unique.select_nth_unstable_by(MAX_MATCHES, by_rank);
+        unique.truncate(MAX_MATCHES);
+    }
+    unique.sort_unstable_by(by_rank);
+    let mut warnings = notices;
+    if unknown != 0 {
+        warnings.push(format!("{unknown} matching record(s) had incomplete or conflicting identity and cannot be selected."));
+    }
+    let dates = books
+        .iter()
+        .map(|b| (b.book, stamp(b.fetched)))
+        .collect::<Vec<_>>();
+    let hits = unique
+        .into_iter()
+        .map(|m| {
+            let v = m.market;
+            let date = dates
+                .iter()
+                .find(|(k, _)| *k == m.catalog.book)
+                .map(|(_, s)| s.as_str())
+                .unwrap_or_default();
+            let country = if v.country.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", v.country)
+            };
+            SearchHit {
+                symbol: Symbol::new(&v.mic, m.ticker),
+                name: m.name.to_owned(),
+                exchange_name: v.venue.clone(),
+                kind: v.kind.clone(),
+                currency: Some(v.currency.clone()),
+                source: format!(
+                    "{} · {}{country} · retrieved {date}",
+                    m.catalog.book.label(),
+                    v.venue
+                ),
+            }
+        })
+        .collect();
+    SearchResults {
+        indexed: books.iter().map(|b| b.hit_count()).sum(),
+        source_rows: books.iter().map(|b| b.received).sum(),
+        hits,
+        scope,
+        truncated,
+        warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const STOCK: &str = "symbol;name;currency;exchange;mic_code;country;type\n";
+    const ETF: &str = "symbol;name;currency;exchange;mic_code;country\n";
+    fn stock(body: &str) -> Catalog {
+        Catalog::parse(
+            Book::Stocks,
+            format!("{STOCK}{body}").as_bytes(),
+            SystemTime::now(),
+        )
+        .unwrap()
+    }
+    fn find(c: &[&Catalog], q: &str) -> SearchResults {
+        search_catalogs(c, &Query::parse(q).unwrap(), Vec::new())
+    }
+    #[test]
+    fn exact_cross_listings_preserve_venue_share_class_currency_and_input_aliases() {
+        let c=stock("ASML;ASML;USD;NASDAQ;XNGS;US;Depositary Receipt\nASML;ASML;EUR;Euronext;XAMS;NL;Common Stock\nBRK.B;Berkshire B;USD;NYSE;XNYS;US;Common Stock\nBRKB;Different listing;USD;NYSE;XNYS;US;Common Stock\nM&M;Mahindra;INR;NSE;XNSE;IN;Common Stock\nMM;Different;INR;NSE;XNSE;IN;Common Stock\n0700;Tencent;HKD;HKEX;XHKG;HK;Common Stock\n700;Another issuer;HKD;HKEX;XHKG;HK;Common Stock\nVOD;Vodafone;GBp;LSE;XLON;UK;Common Stock\n");
+        assert_eq!(find(&[&c], "ASML").hits.len(), 2);
+        for (q, mic, ticker, currency) in [
+            ("ASML.AS", "XAMS", "ASML", "EUR"),
+            ("XNAS:asml", "XNGS", "ASML", "USD"),
+            ("NYSE:BRK-B", "XNYS", "BRK.B", "USD"),
+            ("M&M.NS", "XNSE", "M&M", "INR"),
+            ("0700.HK", "XHKG", "0700", "HKD"),
+            ("VOD.L", "XLON", "VOD", "GBp"),
+        ] {
+            let r = find(&[&c], q);
+            assert_eq!(r.hits.len(), 1, "{q}");
+            assert_eq!(r.hits[0].symbol, Symbol::new(mic, ticker));
+            assert_eq!(r.hits[0].currency.as_deref(), Some(currency));
+            assert!(r.hits[0].source.contains("retrieved"));
+            assert!(r.warning.is_none());
+        }
+    }
+
+    #[test]
+    fn no_name_is_not_a_fake_issuer_and_no_venue_is_not_a_verified_listing() {
+        let c=stock("NONAME;;ZAc;JSE;XJSE;;Common Stock\nBROKEN;Broken;EUR;NYSE;;US;Common Stock\nDERIV;Debt;EUR;TEST;TEST;;Warrant\n");
+        let s = find(&[&c], "NONAME");
+        assert!(s.hits[0].name.is_empty());
+        assert_eq!(s.hits[0].currency.as_deref(), Some("ZAc"));
+        assert_eq!((s.source_rows, s.indexed), (3, 1));
+        let bad = find(&[&c], "BROKEN");
+        assert!(bad.hits.is_empty());
+        assert!(bad.warning.unwrap().contains("incomplete"));
+        let missing = find(&[&c], "NOT A LISTING");
+        assert!(missing.hits.is_empty());
+        assert!(missing.warning.is_none());
+        assert!(find(&[&c], "DERIV").hits.is_empty());
+    }
+    #[test]
+    fn duplicate_or_conflicting_source_records_cannot_hide_other_good_matches() {
+        let c=stock("A;Acme;EUR;Euronext;XAMS;NL;Common Stock\nA;Acme;EUR;Euronext;XAMS;NL;Common Stock\nA;Acme;USD;NASDAQ;XNGS;US;Common Stock\nA;Acme;CAD;NASDAQ;XNGS;US;Common Stock\n");
+        let s = find(&[&c], "A");
+        assert_eq!(s.hits.len(), 1);
+        assert_eq!(s.hits[0].symbol.exchange, "XAMS");
+        assert!(s.warning.unwrap().contains("conflicting"));
+        let s = find(&[&c], "NASDAQ:A");
+        assert!(s.hits.is_empty());
+        assert!(s.warning.is_some());
+    }
+    #[test]
+    fn instrument_kind_commas_unicode_and_provider_punctuation_roundtrip() {
+        let c=stock("GLE;\"Société Générale; \"\"France\"\"\";EUR;Euronext;XPAR;France;Common Stock\n1401@F;JPX;JPY;JPX;XJPX;Japan;Common Stock\n!otc/FOO;Provider symbol;USD;NYSE;XNYS;US;Common Stock\nSPACX;Space Exploration Technologies Corp.;USD;NASDAQ;XNGS;US;Common Stock\nSPACE;SpaceX exposure;USD;NYSE;XNYS;US;Warrant\n");
+        let e = Catalog::parse(
+            Book::Etfs,
+            format!("{ETF}BASE B;Class B Fund;CAD;TSX;XTSE;CA\n").as_bytes(),
+            SystemTime::now(),
+        )
+        .unwrap();
+        let r = find(&[&c, &e], "societe generale");
+        assert_eq!(r.hits[0].name, "Société Générale; \"France\"");
+        for (q, id) in [
+            ("1401@F.T", "XJPX:1401@F"),
+            ("NYSE:!otc/FOO", "XNYS:!otc/FOO"),
+            ("XTSE:BASE B", "XTSE:BASE B"),
+        ] {
+            assert_eq!(find(&[&c, &e], q).hits[0].symbol.to_string(), id);
+        }
+        let issuer = find(&[&c, &e], "Space Exploration Technologies");
+        assert_eq!(issuer.hits.len(), 1);
+        assert_eq!(issuer.hits[0].symbol.ticker, "SPACX");
+        let no_issuer =
+            stock("S;Space Exploration Technologies;USD;NYSE;XNYS;US;Depositary Receipt\n");
+        assert!(find(&[&no_issuer], "SpaceX").hits.is_empty());
+    }
+    #[test]
+    fn the_ui_window_is_capped_but_an_exact_match_after_the_old_120_row_cutoff_is_reachable() {
+        let mut rows = String::new();
+        for n in 0..(MAX_MATCHES + 91) {
+            rows.push_str(&format!(
+                "AB{n:04};Example company {n};USD;NYSE;XNYS;US;Common Stock\n"
+            ));
+        }
+        let c = stock(&rows);
+        let r = find(&[&c], "example");
+        assert!(r.truncated);
+        assert_eq!(r.hits.len(), MAX_MATCHES);
+        let last = format!("AB{:04}", MAX_MATCHES + 90);
+        let exact = find(&[&c], &format!("XNYS:{last}"));
+        assert_eq!(exact.hits[0].symbol.ticker, last);
+        assert!(!exact.truncated);
+    }
+    #[test]
+    fn malformed_payload_does_not_become_a_successful_empty_catalog() {
+        for raw in [b"oops".as_slice(),b"symbol;name;currency;exchange;mic_code;country;type\n",b"symbol;name;currency;exchange;mic_code;country;type\nA;partial\n",
+            b"symbol;name;currency;exchange;mic_code;country;type\nA;Acme;USD;NYSE;????;US;Common Stock\n"]{
+            assert!(Catalog::parse(Book::Stocks,raw,SystemTime::now()).is_err());
+        }
+    }
+}

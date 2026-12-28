@@ -1,13 +1,14 @@
 // Candel (https://candel.app) - Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
-//! Public SEC discovery, or opt-in Twelve Data search and market history.
+//! Public stock/ETF reference catalogs, local SEC imports and opt-in market history.
 //! No unofficial endpoints, impersonated user agents or automatic key retries.
 
 use crate::{
+    catalog_cache::ReferenceCache,
     search::{
-        currency_code, equity_kind, provider_search, valid_exchange, valid_mic, valid_ticker,
-        Directory, Query,
+        currency_code, equity_kind, valid_exchange, valid_mic, valid_ticker, Directory, Query,
+        SearchResults,
     },
     validated::{as_of, chronological, malformed, parse_row},
     AssetClass, FeedError, LoadedSeries, SearchHit,
@@ -25,20 +26,15 @@ use std::{
 use tokio::sync::Mutex;
 
 const SEC: &str = "SEC directory";
-const SEC_URL: &str = "https://www.sec.gov/files/company_tickers_exchange.json";
 const TD: &str = "Twelve Data";
-const TD_SEARCH: &str = "https://api.twelvedata.com/symbol_search";
 const TD_QUOTE: &str = "https://api.twelvedata.com/quote";
 const TD_SERIES: &str = "https://api.twelvedata.com/time_series";
 const KEY: &str = "TWELVE_DATA_API_KEY";
-const DIRECTORY_TTL: Duration = Duration::from_secs(4 * 60 * 60);
-const RETRY_DELAY: Duration = Duration::from_secs(30);
 
 #[derive(Default, Debug)]
 struct Cache {
-    directory: Option<Directory>,
-    retry_after: Option<Instant>,
-    imported: Option<Directory>,
+    reference: ReferenceCache,
+    imported: Option<Arc<Directory>>,
 }
 
 #[derive(Clone, Debug)]
@@ -46,6 +42,7 @@ pub struct StocksFeed {
     client: Client,
     cache: Arc<Mutex<Cache>>,
     prices: Arc<PriceGate>,
+    reference_cache_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for StocksFeed {
@@ -303,6 +300,14 @@ fn decode_payload(raw: &[u8], quote: bool) -> Result<serde_json::Value, FeedErro
 
 impl StocksFeed {
     pub fn new() -> Self {
+        Self::with_reference_cache(
+            dirs::cache_dir().map(|p| p.join("Candel").join("market-directory-v1")),
+        )
+    }
+
+    /// Set a cache directory for public listing metadata only. None is memory-only.
+    /// No filesystem or network work occurs until an explicit discovery request.
+    pub fn with_reference_cache(reference_cache_dir: Option<std::path::PathBuf>) -> Self {
         let client = Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
@@ -320,6 +325,7 @@ impl StocksFeed {
             client,
             cache: Arc::default(),
             prices: Arc::default(),
+            reference_cache_dir,
         }
     }
 
@@ -350,51 +356,27 @@ impl StocksFeed {
         .await
         .map_err(|_| malformed("SEC import failed"))??;
         let size = directory.len();
-        self.cache.lock().await.imported = Some(directory);
+        self.cache.lock().await.imported = Some(Arc::new(directory));
         Ok(size)
     }
 
-    pub(crate) async fn search(
-        &self,
-        query: &Query,
-        limit: usize,
-    ) -> Result<Vec<SearchHit>, FeedError> {
-        if let Some(directory) = self.cache.lock().await.imported.as_ref() {
-            let mut hits = directory.search(query, limit)?;
-            for hit in &mut hits {
-                hit.source = "Local SEC file · unverified date and contents".into();
-            }
-            return Ok(hits);
-        }
-        if let Some(auth) = key()? {
-            // One explicit query, never retries, even for an error within HTTP 200.
-            let req = self
-                .client
-                .get(TD_SEARCH)
-                .header(AUTHORIZATION, auth)
-                .query(&[("symbol", query.provider_term()), ("outputsize", "120")]);
-            let raw = request(req, TD, 1024 * 1024).await?;
-            return provider_search(response(&raw)?, query, limit);
-        }
-        // Public SEC bulk metadata, cached in memory. Concurrent views share one
-        // download. A stale directory never masks an outage as a missing listing.
+    pub(crate) async fn clear_local_directory(&self) -> bool {
+        self.cache.lock().await.imported.take().is_some()
+    }
+
+    pub(crate) async fn discover(&self, query: Query) -> Result<SearchResults, FeedError> {
         let mut cache = self.cache.lock().await;
-        if let Some(dir) = cache.directory.as_ref().filter(|d| d.age() < DIRECTORY_TTL) {
-            return dir.search(query, limit);
+        if let Some(directory) = cache.imported.clone() {
+            drop(cache);
+            return tokio::task::spawn_blocking(move || directory.search(&query))
+                .await
+                .map_err(|_| FeedError::Unavailable("Local SEC directory"));
         }
-        if cache
-            .retry_after
-            .is_some_and(|until| Instant::now() < until)
-        {
-            return Err(FeedError::Unavailable(SEC));
-        }
-        cache.retry_after = Some(Instant::now() + RETRY_DELAY);
-        let raw = request(self.client.get(SEC_URL), SEC, 8 * 1024 * 1024).await?;
-        let dir = Directory::parse(&raw)?;
-        let matches = dir.search(query, limit);
-        cache.directory = Some(dir);
-        cache.retry_after = None;
-        matches
+        let refresh = cache
+            .reference
+            .start(&self.client, self.reference_cache_dir.as_deref());
+        drop(cache);
+        refresh.search(query).await
     }
 
     pub(crate) fn set_session_key(&self, value: Option<&str>) -> Result<(), FeedError> {

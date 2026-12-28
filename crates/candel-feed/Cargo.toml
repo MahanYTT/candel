@@ -11,6 +11,10 @@ description = "Pure-Rust TLS exchange REST and WebSocket market data adapters (S
 [dependencies]
 candel-core = { path = "../candel-core" }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+csv = "1.4"
+dirs = "6"
+tempfile = "3"
+unicode-normalization = "0.1"
 futures-util.workspace = true
 reqwest.workspace = true
 serde.workspace = true

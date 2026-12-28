@@ -1,35 +1,62 @@
 // Candel (https://candel.app) - Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
-//! Listing discovery is separate from fetching prices. An empty result means
-//! only "no matching listing in this directory", never that an issuer is private.
+//! Listing identity and search. A directory match is not a quote, a guarantee
+//! of current tradability, or evidence that a different company is private.
 
 use crate::validated::malformed;
 use crate::FeedError;
 use candel_core::Symbol;
-use serde::Deserialize;
-use std::time::{Duration, Instant};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchHit {
     pub symbol: Symbol,
     pub exchange_name: String,
+    /// Empty when the source provides no name. The ticker remains searchable.
     pub name: String,
     pub kind: String,
+    /// Preserve case: GBp (pence) and GBP (pounds) are different units.
     pub currency: Option<String>,
     pub source: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct SearchResults {
+    /// Number of identifiable stock/ETF listing records searched, not companies.
+    pub indexed: usize,
+    /// Includes other security types (rights/warrants etc.) ignored as non-stocks.
+    pub source_rows: usize,
+    pub hits: Vec<SearchHit>,
+    /// Always present, including when there are no matches.
+    pub scope: &'static str,
+    /// Only the first window of a very broad query is shown. Exact venue
+    /// searches still examine the entire index, not just this window.
+    pub truncated: bool,
+    /// E.g. one provider directory could not be refreshed. Never interpret
+    /// the healthy subset as proof a missing instrument does not exist.
+    pub warning: Option<String>,
+}
+
+pub(crate) const MAX_MATCHES: usize = 1000;
+
 pub(crate) fn valid_ticker(s: &str) -> bool {
     !s.is_empty()
-        && s.len() <= 40
+        && s.len() <= 64
+        && s == s.trim()
+        && !s.starts_with('/')
+        && !s.ends_with('/')
+        && !s.contains("//")
         && s.bytes().any(|b| b.is_ascii_alphanumeric())
         && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b".-_^".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b".-_^ &@!+/'".contains(&b))
 }
 pub(crate) fn valid_exchange(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 50
+        && s == s.trim()
         && s.bytes().any(|b| b.is_ascii_alphanumeric())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b" .-_".contains(&b))
@@ -40,39 +67,110 @@ pub(crate) fn valid_mic(s: &str) -> bool {
 pub(crate) fn currency_code(s: &str) -> bool {
     s.len() == 3 && s.bytes().all(|b| b.is_ascii_alphabetic())
 }
-fn clean(s: &str) -> bool {
-    !s.trim().is_empty() && s.len() <= 300 && !s.chars().any(char::is_control)
+pub(crate) fn clean_optional(s: &str) -> bool {
+    s.len() <= 512
+        && !s.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
 }
-fn fold(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric())
+pub(crate) fn fold(s: &str) -> String {
+    // The full catalogs contain mixed scripts; normalize only the search
+    // key. Names, including accents and punctuation, remain untouched.
+    if s.is_ascii() {
+        return s
+            .bytes()
+            .filter(u8::is_ascii_alphanumeric)
+            .map(|b| b.to_ascii_lowercase() as char)
+            .collect();
+    }
+    s.nfkd()
+        .filter(|c| !is_combining_mark(*c) && c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
 }
+pub(crate) fn ticker_key(s: &str) -> String {
+    // Only the two familiar share-class delimiters are aliases. Never conflate
+    // an ampersand, leading zero, internal space, literal dot or other venue.
+    s.bytes()
+        .map(|b| {
+            if b == b'-' {
+                '.'
+            } else {
+                b.to_ascii_lowercase() as char
+            }
+        })
+        .collect()
+}
 
-// Alias by issuer, not by ticker. The filing identifies the legal entity:
-// https://www.sec.gov/Archives/edgar/data/1181412/000162828026077534/spcx-20261207.htm
-// Only a row actually returned by a provider can supply a ticker and venue.
-const SPACEX_CIK: u64 = 1_181_412;
-const SPACEX_LEGAL: &str = "Space Exploration Technologies";
-
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Query {
     pub exchange: Option<String>,
     pub text: String,
     folded: String,
+    ticker_key: String,
+    terms: Vec<String>,
+    substring: bool,
 }
+
+fn suffix_mic(s: &str) -> Option<&'static str> {
+    // Yahoo's published exchange suffixes are input notation only. Always
+    // verify the venue and return the provider's original symbol and currency.
+    // https://help.yahoo.com/kb/finance/SLN2310.html
+    Some(match s.to_ascii_uppercase().as_str() {
+        "AS" => "XAMS",
+        "PA" => "XPAR",
+        "BR" => "XBRU",
+        "LS" => "XLIS",
+        "L" => "XLON",
+        "DE" => "XETR",
+        "F" => "XFRA",
+        "MI" => "XMIL",
+        "ST" => "XSTO",
+        "CO" => "XCSE",
+        "HE" => "XHEL",
+        "OL" => "XOSL",
+        "SW" => "XSWX",
+        "VI" => "XWBO",
+        "TO" => "XTSE",
+        "V" => "XTSX",
+        "AX" => "XASX",
+        "HK" => "XHKG",
+        "T" => "XJPX",
+        "TW" => "XTAI",
+        "TWO" => "ROCO",
+        "KS" => "XKRX",
+        "KQ" => "XKOS",
+        "BO" => "XBOM",
+        "NS" => "XNSE",
+        "SI" => "XSES",
+        "SS" => "XSHG",
+        "SZ" => "XSHE",
+        "SA" => "BVMF",
+        _ => return None,
+    })
+}
+
 impl Query {
     pub fn parse(raw: &str) -> Result<Self, FeedError> {
-        if raw.len() > 256 || raw.chars().any(char::is_control) {
-            return Err(FeedError::InvalidQuery("use a short name or ticker"));
+        if raw.len() > 256 || !clean_optional(raw) {
+            return Err(FeedError::InvalidQuery(
+                "use a short company name or ticker",
+            ));
         }
-        let (exchange, text) = match raw.trim().split_once(':') {
-            Some((venue, ticker)) if valid_exchange(venue.trim()) && !ticker.contains(':') => {
+        let raw = raw.trim();
+        let (exchange, text) = match raw.split_once(':') {
+            Some((venue, ticker))
+                if valid_exchange(venue.trim()) && valid_ticker(ticker.trim()) =>
+            {
                 (Some(venue.trim().to_ascii_uppercase()), ticker.trim())
             }
             Some(_) => return Err(FeedError::InvalidQuery("expected EXCHANGE:TICKER")),
-            None => (None, raw.trim()),
+            None => match raw.rsplit_once('.') {
+                Some((ticker, suffix)) if valid_ticker(ticker) && suffix_mic(suffix).is_some() => {
+                    (suffix_mic(suffix).map(str::to_owned), ticker)
+                }
+                _ => (None, raw),
+            },
         };
         let folded = fold(text);
         if folded.is_empty() {
@@ -81,157 +179,55 @@ impl Query {
         Ok(Self {
             exchange,
             text: text.to_owned(),
+            ticker_key: ticker_key(text),
+            terms: text
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|v| v.chars().count() >= 2)
+                .map(fold)
+                .collect(),
+            substring: folded.chars().count() >= 3,
             folded,
         })
     }
-    pub fn provider_term(&self) -> &str {
-        if self.folded == "spacex" {
-            SPACEX_LEGAL
-        } else {
-            &self.text
-        }
-    }
+
     pub fn matches_exchange(&self, venue: &str, mic: &str) -> bool {
-        self.exchange
-            .as_deref()
-            .is_none_or(|ex| ex.eq_ignore_ascii_case(venue) || ex.eq_ignore_ascii_case(mic))
+        self.exchange.as_deref().is_none_or(|ex| {
+            ex.eq_ignore_ascii_case(venue) || ex.eq_ignore_ascii_case(mic)
+            // Segment MICs are retained in the result. NASDAQ's operating
+            // MIC XNAS can identify the exchange but is not the price venue.
+            || (ex == "XNAS" && venue.eq_ignore_ascii_case("NASDAQ"))
+            || (ex == "XNYS" && mic.is_empty() && venue.eq_ignore_ascii_case("NYSE"))
+        })
     }
-    fn score(&self, symbol: &str, name: &str, cik: Option<u64>) -> Option<u8> {
-        let q = &self.folded;
-        if q == "spacex" {
-            return (matches!(
-                name,
-                "spaceexplorationtechnologies"
-                    | "spaceexplorationtechnologiescorp"
-                    | "spaceexplorationtechnologiescorporation"
-                    | "spaceexplorationtechnologiescorpclassa"
-                    | "spacex"
-            ) && cik.is_none_or(|n| n == SPACEX_CIK))
-            .then_some(0);
+
+    pub fn score(&self, ticker: &str, key: &str, name: &str) -> Option<u8> {
+        if ticker.eq_ignore_ascii_case(&self.text) {
+            return Some(0);
         }
-        let ticker = fold(symbol);
-        if symbol.eq_ignore_ascii_case(&self.text) {
-            Some(0)
-        } else if ticker == *q {
-            Some(1)
-        } else if name == q {
+        if key == self.ticker_key {
+            return Some(1);
+        }
+        if self.exchange.is_some() {
+            // MAJOR:ABC must not select MAJOR:ABCD just because it is the
+            // nearest string. Avoid substitution even when only one row exists.
+            return None;
+        }
+        let q = self.folded.as_str();
+        if name == q {
             Some(2)
-        } else if ticker.starts_with(q) {
+        } else if key.starts_with(&self.ticker_key) {
             Some(3)
         } else if name.starts_with(q) {
             Some(4)
-        } else if q.chars().count() >= 3 && name.contains(q) {
+        } else if self.substring && name.contains(q) {
             Some(5)
+        } else if self.terms.len() >= 2
+            && self.terms.iter().all(|term| name.contains(term.as_str()))
+        {
+            Some(6)
         } else {
             None
         }
-    }
-}
-
-fn ranked(mut hits: Vec<(u8, &SearchHit)>, limit: usize) -> Result<Vec<SearchHit>, FeedError> {
-    // Stable sort preserves provider relevance for equally good matches.
-    hits.sort_by_key(|(score, _)| *score);
-    let mut result = Vec::<SearchHit>::new();
-    for (_, hit) in hits {
-        if let Some(first) = result.iter().find(|old| old.symbol == hit.symbol) {
-            if first != hit {
-                return Err(malformed(
-                    "conflicting metadata for the same venue and ticker",
-                ));
-            }
-        } else if result.len() < limit {
-            result.push(hit.clone());
-        }
-    }
-    Ok(result)
-}
-
-#[derive(Debug)]
-struct SecRow {
-    hit: SearchHit,
-    folded: String,
-    cik: u64,
-}
-
-#[derive(Debug)]
-pub(crate) struct Directory {
-    rows: Vec<SecRow>,
-    fetched: Instant,
-    fetched_utc: String,
-}
-impl Directory {
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
-    pub fn age(&self) -> Duration {
-        self.fetched.elapsed()
-    }
-    pub fn parse(raw: &[u8]) -> Result<Self, FeedError> {
-        #[derive(Deserialize)]
-        struct SecBulk {
-            fields: Vec<String>,
-            data: Vec<(u64, String, Option<String>, Option<String>)>,
-        }
-        let body: SecBulk =
-            serde_json::from_slice(raw).map_err(|_| malformed("invalid SEC directory"))?;
-        if body.fields != ["cik", "name", "ticker", "exchange"] {
-            return Err(malformed("unknown SEC directory schema"));
-        }
-        let mut rows = Vec::new();
-        for (cik, name, ticker, exchange) in body.data {
-            let (Some(ticker), Some(exchange)) = (ticker, exchange) else {
-                continue;
-            };
-            let venue = exchange.trim().to_ascii_uppercase();
-            // The SEC also returns OTC associations. They aren't exchange listings.
-            if !matches!(
-                venue.as_str(),
-                "NASDAQ" | "NYSE" | "NYSE ARCA" | "NYSE AMERICAN" | "AMEX" | "CBOE" | "BATS"
-            ) || cik == 0
-                || !clean(&name)
-                || !valid_ticker(&ticker)
-            {
-                continue;
-            }
-            let folded = fold(&name);
-            let hit = SearchHit {
-                symbol: Symbol::new(venue.clone(), ticker),
-                exchange_name: venue,
-                name,
-                kind: "SEC directory".into(),
-                currency: None,
-                source: format!("SEC · CIK {cik:010}"),
-            };
-            rows.push(SecRow { hit, folded, cik });
-        }
-        if rows.is_empty() {
-            return Err(malformed("SEC directory contains no usable listings"));
-        }
-        Ok(Self {
-            rows,
-            fetched: Instant::now(),
-            fetched_utc: chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
-                .format("%Y-%m-%d %H:%M UTC")
-                .to_string(),
-        })
-    }
-    pub fn search(&self, query: &Query, limit: usize) -> Result<Vec<SearchHit>, FeedError> {
-        let hits = self
-            .rows
-            .iter()
-            .filter(|row| query.matches_exchange(&row.hit.symbol.exchange, ""))
-            .filter_map(|row| {
-                query
-                    .score(&row.hit.symbol.ticker, &row.folded, Some(row.cik))
-                    .map(|score| (score, &row.hit))
-            })
-            .collect();
-        let mut result = ranked(hits, limit)?;
-        for hit in &mut result {
-            hit.source
-                .push_str(&format!(" · fetched {}", self.fetched_utc));
-        }
-        Ok(result)
     }
 }
 
@@ -251,221 +247,149 @@ pub(crate) fn equity_kind(kind: &str) -> bool {
     )
 }
 
-pub(crate) fn provider_search(
-    body: serde_json::Value,
-    query: &Query,
-    limit: usize,
-) -> Result<Vec<SearchHit>, FeedError> {
-    #[derive(Deserialize)]
-    struct Response {
-        data: Vec<serde_json::Value>,
+#[derive(Debug)]
+struct SecRow {
+    hit: SearchHit,
+    folded: String,
+    ticker_key: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct Directory {
+    rows: Vec<SecRow>,
+}
+impl Directory {
+    pub fn len(&self) -> usize {
+        self.rows.len()
     }
-    #[derive(Deserialize)]
-    struct Row {
-        symbol: String,
-        instrument_name: String,
-        exchange: String,
-        mic_code: Option<String>,
-        country: Option<String>,
-        currency: Option<String>,
-        instrument_type: String,
-    }
-    let body: Response =
-        serde_json::from_value(body).map_err(|_| malformed("invalid symbol search response"))?;
-    // Discovery can include unsupported asset classes and incomplete rows.
-    // Validate each candidate independently; never discard valid venues because
-    // of an incomplete unrelated result or treat a corrupt answer as no match.
-    let mut listings = Vec::new();
-    let mut incomplete = false;
-    for raw in body.data {
-        let Ok(row) = serde_json::from_value::<Row>(raw) else {
-            incomplete = true;
-            continue;
-        };
-        if !equity_kind(&row.instrument_type)
-            || (query.folded == "spacex" && row.instrument_type != "Common Stock")
-        {
-            continue;
+    pub fn parse(raw: &[u8]) -> Result<Self, FeedError> {
+        #[derive(Deserialize)]
+        struct Bulk {
+            fields: Vec<String>,
+            data: Vec<(u64, String, Option<String>, Option<String>)>,
         }
-        let Some(score) = query.score(&row.symbol, &fold(&row.instrument_name), None) else {
-            continue;
-        };
-        if !query.matches_exchange(&row.exchange, row.mic_code.as_deref().unwrap_or_default()) {
-            continue;
+        let doc: Bulk =
+            serde_json::from_slice(raw).map_err(|_| malformed("invalid SEC directory"))?;
+        if doc.fields != ["cik", "name", "ticker", "exchange"] {
+            return Err(malformed("unknown SEC directory schema"));
         }
-        let (Some(mic), Some(currency)) = (row.mic_code, row.currency) else {
-            incomplete = true;
-            continue;
-        };
-        if !valid_mic(&mic)
-            || !currency_code(&currency)
-            || !valid_exchange(&row.exchange)
-            || !valid_ticker(&row.symbol)
-            || !clean(&row.instrument_name)
-        {
-            incomplete = true;
-            continue;
+        let mut rows = Vec::new();
+        let mut seen = HashMap::new();
+        for (cik, name, ticker, exchange) in doc.data {
+            let (Some(ticker), Some(exchange)) = (ticker, exchange) else {
+                continue;
+            };
+            let venue = exchange.trim().to_ascii_uppercase();
+            if cik == 0
+                || !clean_optional(&name)
+                || !valid_ticker(&ticker)
+                || !valid_exchange(&venue)
+            {
+                continue;
+            }
+            let id = (venue.clone(), ticker.to_ascii_uppercase());
+            if let Some((old_cik, old_name)) = seen.get(&id) {
+                if *old_cik == cik && *old_name == name {
+                    continue;
+                }
+                return Err(malformed(
+                    "conflicting issuers for the same SEC venue and ticker",
+                ));
+            }
+            seen.insert(id, (cik, name.clone()));
+            let folded = fold(&name);
+            let key = ticker_key(&ticker);
+            rows.push(SecRow {
+                hit: SearchHit {
+                    symbol: Symbol::new(venue.clone(), ticker),
+                    exchange_name: venue,
+                    name,
+                    kind: "SEC directory".into(),
+                    currency: None,
+                    source: format!(
+                        "Local SEC file · CIK {cik:010} · contents and date unverified"
+                    ),
+                },
+                folded,
+                ticker_key: key,
+            });
         }
-        let country = row
-            .country
-            .filter(|s| clean(s))
-            .map(|s| format!(" · {s}"))
-            .unwrap_or_default();
-        listings.push((
-            score,
-            SearchHit {
-                symbol: Symbol::new(mic, row.symbol),
-                exchange_name: row.exchange.clone(),
-                name: row.instrument_name,
-                kind: row.instrument_type,
-                currency: Some(currency),
-                source: format!("Twelve Data · {}{country}", row.exchange),
-            },
-        ));
+        if rows.is_empty() {
+            return Err(malformed(
+                "SEC directory contains no usable ticker associations",
+            ));
+        }
+        Ok(Self { rows })
     }
-    if listings.is_empty() && incomplete {
-        return Err(malformed("incomplete stock listing metadata"));
+
+    pub fn search(&self, query: &Query) -> SearchResults {
+        let mut hits: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|r| query.matches_exchange(&r.hit.symbol.exchange, ""))
+            .filter_map(|r| {
+                query
+                    .score(&r.hit.symbol.ticker, &r.ticker_key, &r.folded)
+                    .map(|n| (n, &r.hit))
+            })
+            .collect();
+        hits.sort_by(|(a, x), (b, y)| {
+            a.cmp(b)
+                .then_with(|| x.symbol.ticker.cmp(&y.symbol.ticker))
+                .then_with(|| x.symbol.exchange.cmp(&y.symbol.exchange))
+        });
+        let truncated = hits.len() > MAX_MATCHES;
+        SearchResults {
+            indexed: self.rows.len(),
+            source_rows: self.rows.len(),
+            hits: hits
+                .into_iter()
+                .take(MAX_MATCHES)
+                .map(|(_, h)| h.clone())
+                .collect(),
+            scope: "your imported SEC directory",
+            truncated,
+            warning: None,
+        }
     }
-    ranked(
-        listings.iter().map(|(score, hit)| (*score, hit)).collect(),
-        limit,
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    const ISSUERS: &[u8] = br#"{"fields":["cik","name","ticker","exchange"],"data":[
-        [1181412,"Space Exploration Technologies Corp.","SPCX","Nasdaq"],
-        [1181412,"Space Exploration Technologies Corp.","SPCX","Nasdaq"],
-        [2222,"SpaceX Exposure ETF","SPACE","Nasdaq"],
-        [3333,"Space Exploration Technologies Corp.","OTHER","NYSE"],
-        [123,"Example Company","DUAL","Nasdaq"],[123,"Example Company","DUAL","NYSE"],
-        [999,"Private Inc",null,null],[777,"No exchange","VOID","OTC"]
-    ]}"#;
-
     #[test]
-    fn alias_uses_actual_directory_row_and_legal_identity_not_magic_ticker() {
-        let dir = Directory::parse(ISSUERS).unwrap();
-        let hits = dir.search(&Query::parse(" Space X ").unwrap(), 10).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].symbol, Symbol::new("NASDAQ", "SPCX"));
-        assert_eq!(hits[0].currency, None);
-        assert!(hits[0].source.contains("0001181412"));
-        let renamed = String::from_utf8(ISSUERS.to_vec())
-            .unwrap()
-            .replace("SPCX", "RENAME");
-        assert_eq!(
-            Directory::parse(renamed.as_bytes())
-                .unwrap()
-                .search(&Query::parse("spacex").unwrap(), 10)
-                .unwrap()[0]
-                .symbol
-                .ticker,
-            "RENAME"
-        );
-        let removed = renamed.replace("1181412", "888");
-        assert!(Directory::parse(removed.as_bytes())
-            .unwrap()
-            .search(&Query::parse("spacex").unwrap(), 10)
-            .unwrap()
-            .is_empty());
-    }
-    #[test]
-    fn exchange_collisions_are_distinct_and_no_hit_is_not_a_bad_response() {
-        let dir = Directory::parse(ISSUERS).unwrap();
-        assert_eq!(
-            dir.search(&Query::parse("dual").unwrap(), 10)
-                .unwrap()
-                .len(),
-            2
-        );
-        let hit = dir.search(&Query::parse("nyse:dual").unwrap(), 10).unwrap();
-        assert_eq!(hit.len(), 1);
-        assert_eq!(hit[0].symbol.exchange, "NYSE");
-        for bad in ["missing", "void", "nyse:spacex", "private inc"] {
-            assert!(dir
-                .search(&Query::parse(bad).unwrap(), 10)
-                .unwrap()
-                .is_empty());
+    fn exact_routing_preserves_suffix_and_class_identity() {
+        let eu = Query::parse(" ASML.as ").unwrap();
+        assert_eq!(eu.text, "ASML");
+        assert!(eu.matches_exchange("Euronext", "XAMS"));
+        assert!(!eu.matches_exchange("NASDAQ", "XNGS"));
+        assert!(Query::parse("BRK.B").unwrap().exchange.is_none());
+        assert_eq!(Query::parse("XNYS:BRK.B").unwrap().text, "BRK.B");
+        for bad in [
+            "H::A",
+            "NYSE:",
+            " :IBM",
+            "A\nB",
+            "NYSE:/files",
+            "http://x",
+            "?",
+        ] {
+            assert!(Query::parse(bad).is_err(), "{bad}");
         }
-        assert!(Directory::parse(br#"{"fields":[],"data":[]}"#).is_err());
-        assert!(
-            Directory::parse(br#"{"fields":["cik","name","ticker","exchange"],"data":[]}"#)
-                .is_err()
-        );
-    }
-    fn listing(
-        symbol: &str,
-        name: &str,
-        kind: &str,
-        exchange: &str,
-        mic: &str,
-    ) -> serde_json::Value {
-        json!({"symbol":symbol,"instrument_name":name,"instrument_type":kind,"currency":"USD","exchange":exchange,"mic_code":mic,"country":"United States"})
-    }
-    #[test]
-    fn alias_does_not_promote_a_token_warrant_or_leveraged_fund() {
-        let q = Query::parse("spacex").unwrap();
-        assert_eq!(q.provider_term(), SPACEX_LEGAL);
-        let mut rows = vec![
-            listing("SPACE", "SpaceX", "Digital Currency", "TEST", "TEST"),
-            listing("LEV", "SpaceX", "ETF", "TEST", "TEST"),
-            listing(
-                "WRNT",
-                "Space Exploration Technologies Corp.",
-                "Warrant",
-                "TEST",
-                "TEST",
-            ),
-            listing("JUNK", "Unrelated Inc.", "Common Stock", "NYSE", "XNYS"),
-        ];
-        assert!(provider_search(json!({"data":rows}), &q, 10)
+        assert!(Query::parse("XNAS:AAPL")
             .unwrap()
-            .is_empty());
-        rows.push(listing(
-            "SPCX",
-            "Space Exploration Technologies Corp.",
-            "Common Stock",
-            "NASDAQ",
-            "XNAS",
-        ));
-        let hit = provider_search(json!({"data":rows}), &q, 10).unwrap();
-        assert_eq!(hit.len(), 1);
-        assert_eq!(hit[0].symbol, Symbol::new("XNAS", "SPCX"));
+            .matches_exchange("NASDAQ", "XNGS"));
     }
     #[test]
-    fn class_and_country_matters_and_disagreeing_identifiers_are_rejected() {
-        let mut rows = vec![
-            listing("ABC", "ABC Limited", "Common Stock", "NASDAQ", "XNAS"),
-            listing("ABC", "ABC Limited", "Common Stock", "TSX", "XTSE"),
-        ];
-        rows[1]["currency"] = json!("CAD");
-        rows[1]["country"] = json!("Canada");
-        let q = Query::parse("abc").unwrap();
-        let both = provider_search(json!({"data":rows}), &q, 10).unwrap();
-        assert_eq!(both.len(), 2);
-        let ca =
-            provider_search(json!({"data":rows}), &Query::parse("TSX:ABC").unwrap(), 10).unwrap();
-        assert_eq!(ca[0].currency.as_deref(), Some("CAD"));
-        rows[1]["mic_code"] = json!("XNAS");
-        assert!(provider_search(json!({"data":rows}), &q, 10).is_err());
-        assert!(provider_search(json!({"data":null}), &q, 10).is_err());
-        assert!(provider_search(json!({"data":[]}), &q, 10)
-            .unwrap()
-            .is_empty());
-    }
-    #[test]
-    fn unrelated_bad_row_cannot_hide_a_good_listing_or_create_a_fake_match() {
-        let q = Query::parse("ABC").unwrap();
-        let mut bad = listing("ABC", "ABC Limited", "Common Stock", "NASDAQ", "XNAS");
-        bad["mic_code"] = json!(null);
-        let good = listing("ABC", "ABC Limited", "Common Stock", "TSX", "XTSE");
-        let matches = provider_search(json!({"data":[bad,good]}), &q, 10).unwrap();
-        assert_eq!(matches.len(), 1);
-        assert_eq!(matches[0].symbol.exchange, "XTSE");
-        assert!(provider_search(json!({"data":[bad]}), &q, 10).is_err());
+    fn weak_similarity_never_becomes_a_qualified_ticker() {
+        let q = Query::parse("XNSE:M&M").unwrap();
+        assert!(q.score("MM", "mm", "mahindra").is_none());
+        assert!(q.score("M&MX", "m&mx", "mahindra").is_none());
+        let q = Query::parse("0700.HK").unwrap();
+        assert!(q.score("700", "700", "tencent").is_none());
+        let q = Query::parse("NYSE:BRK-B").unwrap();
+        assert_eq!(q.score("BRK.B", "brk.b", "berkshire"), Some(1));
+        assert!(q.score("BRKB", "brkb", "berkshire").is_none());
+        assert_eq!(fold("Société Générale"), "societegenerale");
     }
 }
