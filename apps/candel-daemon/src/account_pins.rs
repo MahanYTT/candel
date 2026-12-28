@@ -73,10 +73,11 @@ impl Pin {
             || self.symbol.ends_with('/')
             || self.symbol.contains("//")
             || !self.symbol.bytes().any(|b| b.is_ascii_alphanumeric())
-            || !self
-                .symbol
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-_^ &@!+/'".contains(&b))
+            || !self.symbol.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || b".-_^ &@!+/'".contains(&b)
+                    || (self.market_provider == "reference" && matches!(b, b'$' | b'='))
+            })
             || !text(&self.exchange, 96)
             || self.exchange.contains(['/', ':', '\\'])
             || self.mic_code.as_deref().is_some_and(|s| {
@@ -412,5 +413,20 @@ mod tests {
         assert!(update(&d, owner, change(owner, 3, Mode::Merge, vec![p])).is_err());
         assert_eq!(std::fs::read(file(&d, owner)).unwrap(), future);
         std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn literal_us_reference_ids_do_not_expand_quotable_ticker_grammar() {
+        for ticker in ["ABR$D", "TEST=A"] {
+            let mut p = sample(ticker);
+            assert!(!p.valid());
+            p.market_provider = "reference".into();
+            p.reference_provider = Some("nasdaq_trader".into());
+            p.currency = None;
+            p.instrument_type = None;
+            assert!(p.valid());
+        }
+        let mut p = sample("X");
+        p.market_provider = "open_twse".into();
+        assert!(!p.valid());
     }
 }
