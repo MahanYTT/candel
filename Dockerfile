@@ -1,71 +1,32 @@
 # syntax=docker/dockerfile:1
-# Candel v6.1.0 GA — Multi-Stage Production Container (x86_64 & ARM64 / Raspberry Pi 5)
-# Builds `candel-daemon` + `candel` CLI with `--profile rpi5` (fat LTO, symbol-stripped)
-# into a hardened, non-root `debian:bookworm-slim` runtime image.
-
+# Builds the two distinct headless entry points. No desktop/WebKit dependencies.
 FROM rust:1-bookworm AS builder
-
 WORKDIR /build
-
-# Copy full workspace (filtered by .dockerignore)
 COPY . .
+RUN cargo build --locked --profile rpi5 -p candel-daemon -p candel-cli --bins \
+ && install -D -m 0755 target/rpi5/candel-daemon /out/candel-daemon \
+ && install -D -m 0755 target/rpi5/candel /out/candel \
+ && /out/candel --version | grep -Eq '^candel [0-9]+\.[0-9]+\.[0-9]+'
 
-# Build headless daemon + CLI using ultra-lean `rpi5` release profile.
-# Gracefully handles `candel-cli` if built in the workspace or falls back cleanly during staged builds.
-RUN if [ -f apps/candel-cli/Cargo.toml ]; then \
-        cargo build --profile rpi5 -p candel-daemon -p candel-cli; \
-    else \
-        cargo build --profile rpi5 -p candel-daemon; \
-    fi \
-    && mkdir -p /out \
-    && cp target/rpi5/candel-daemon /out/candel-daemon \
-    && if [ -f target/rpi5/candel ]; then \
-        cp target/rpi5/candel /out/candel; \
-    elif [ -f target/rpi5/candel-cli ]; then \
-        cp target/rpi5/candel-cli /out/candel; \
-    else \
-        cp target/rpi5/candel-daemon /out/candel; \
-    fi \
-    && chmod 0755 /out/candel-daemon /out/candel
-
-# ------------------------------------------------------------------------------
-# Minimal Hardened Runtime Stage
-# ------------------------------------------------------------------------------
 FROM debian:bookworm-slim AS runtime
-
-LABEL org.opencontainers.image.title="Candel Daemon & CLI" \
-      org.opencontainers.image.description="Candel v6.1.0 GA — Headless Rust Quant API, Blinded XChaCha20-Poly1305 CRDT Relay, Cluster Worker, Mailcow Auth & MCP Server" \
-      org.opencontainers.image.version="6.1.0" \
+LABEL org.opencontainers.image.title="Candel local service and CLI" \
       org.opencontainers.image.url="https://candel.app" \
-      org.opencontainers.image.documentation="https://candel.app/docs/" \
       org.opencontainers.image.source="https://github.com/MahanYTT/candel" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later"
-
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --system --gid 10001 candel \
-    && useradd --system --uid 10001 --gid candel --home-dir /data --shell /usr/sbin/nologin candel \
-    && mkdir -p /data /usr/share/doc/candel \
-    && chown -R candel:candel /data
-
-COPY --from=builder /out/candel-daemon /usr/local/bin/candel-daemon
-COPY --from=builder /out/candel /usr/local/bin/candel
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 10001 candel \
+ && useradd --system --uid 10001 --gid candel --home-dir /data --shell /usr/sbin/nologin candel \
+ && install -d -o candel -g candel /data \
+ && mkdir -p /usr/share/doc/candel
+COPY --from=builder /out/ /usr/local/bin/
 COPY LICENSE NOTICE README.md /usr/share/doc/candel/
-
-ENV CANDEL_DATA_DIR=/data \
-    CANDEL_BIND=0.0.0.0:8787 \
-    CANDEL_PORT=8787 \
-    RUST_LOG=candel_daemon=info,candel_feed=info,candel_ai=info
-
+ENV CANDEL_DATA_DIR=/data CANDEL_PORT=8787
 VOLUME ["/data"]
-
-EXPOSE 8787
-
 USER candel
 WORKDIR /data
-
+# Intentionally reachable only inside this container. Do not publish this private API.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["curl", "-fsS", "http://127.0.0.1:8787/health"]
-
+    CMD curl -fsS --max-time 4 "http://127.0.0.1:$CANDEL_PORT/health" || exit 1
 ENTRYPOINT ["/usr/local/bin/candel-daemon"]

@@ -1,0 +1,65 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Executable,
+    [Parameter(Mandatory)][string]$EvidenceDir,
+    [switch]$Flows,
+    [ValidateRange(1,600)][int]$TimeoutSeconds = 120
+)
+# Each run gets a new directory. Prior screenshots or markers can never pass the next run.
+$ErrorActionPreference = 'Stop'
+$exe = (Resolve-Path -LiteralPath $Executable).Path
+$base = [System.IO.Path]::GetFullPath($EvidenceDir)
+$run = Join-Path $base ([guid]::NewGuid().ToString('N'))
+[void][System.IO.Directory]::CreateDirectory($run)
+$hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+$modes = if ($Flows) { @('regular','compact') } else { @('production') }
+foreach ($mode in $modes) {
+    $out = Join-Path $run $mode
+    [void][System.IO.Directory]::CreateDirectory($out)
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $exe
+    $info.WorkingDirectory = $out
+    $info.Arguments = if ($Flows) { "--verify-native --flow --$mode" } else { '--verify-native' }
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+    $info.RedirectStandardError = $true
+    $info.RedirectStandardOutput = $true
+    # Change only the child's environment. Never inspect a credential or user's Candel profile.
+    $info.EnvironmentVariables['CANDEL_DATA_DIR'] = Join-Path $out 'data'
+    foreach ($name in @('TWELVE_DATA_API_KEY','CANDEL_UPSTREAM_SYMBOL','SEC_USER_AGENT',
+                         'CANDEL_SEC_USER_AGENT','OPENAI_API_KEY','ANTHROPIC_API_KEY',
+                         'GEMINI_API_KEY','OPENROUTER_API_KEY','OLLAMA_HOST')) {
+        $info.EnvironmentVariables.Remove($name)
+    }
+    $proc = [Diagnostics.Process]::Start($info)
+    try {
+        $stderr = $proc.StandardError.ReadToEndAsync()
+        $stdout = $proc.StandardOutput.ReadToEndAsync()
+        if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+            $proc.Kill()
+            throw "Hidden native $mode verification timed out."
+        }
+        [IO.File]::WriteAllText((Join-Path $out 'stderr.txt'), $stderr.GetAwaiter().GetResult())
+        [IO.File]::WriteAllText((Join-Path $out 'stdout.txt'), $stdout.GetAwaiter().GetResult())
+        if ($proc.ExitCode -ne 0) { throw "Hidden native $mode verification exited $($proc.ExitCode). See $out." }
+    } finally { $proc.Dispose() }
+    if ($Flows) {
+        $marker = Join-Path $out "target/native-v3-qa/inputs/flow-$mode-pass.txt"
+        if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "Flow assertions did not complete for $mode." }
+        $frames = @(Get-ChildItem -LiteralPath (Join-Path $out "target/native-v3-qa/$mode") -Filter 'flow-*.png' -File)
+        if ($frames.Count -lt 8) { throw "Missing offscreen frames for $mode." }
+        foreach ($frame in $frames) {
+            $stream = [IO.File]::OpenRead($frame.FullName)
+            try {
+                $buf = New-Object byte[] 8
+                if ($stream.Read($buf, 0, 8) -ne 8 -or [BitConverter]::ToString($buf) -ne '89-50-4E-47-0D-0A-1A-0A') {
+                    throw "Not a PNG: $($frame.Name)"
+                }
+            } finally { $stream.Dispose() }
+        }
+        Write-Output "$mode : $($frames.Count) offscreen frames, all flow assertions passed."
+    } else { Write-Output 'Production binary: hidden GPUI cold start and draw exited normally.' }
+}
+Write-Output "SHA256 $hash"
+Write-Output "Evidence: $run"
