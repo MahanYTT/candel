@@ -904,6 +904,7 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
         "chart clipped at compact size: {chart_width}"
     );
     capture(handle, cx, "flow-08-compact");
+    qa_layout::exercise(handle, cx).await;
     // Never touch the real system clipboard during QA. Verify the production input-method
     // API returns only the mask, Escape clears the editor, and saving does not launch history.
     const DUMMY: &str = "QA_TOKEN_IS_NOT_A_PROVIDER_CREDENTIAL";

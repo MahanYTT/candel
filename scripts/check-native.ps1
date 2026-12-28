@@ -61,7 +61,7 @@ foreach ($mode in $modes) {
         $marker = Join-Path $out "target/native-v3-qa/inputs/flow-$mode-pass.txt"
         if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "Flow assertions did not complete for $mode." }
         $frames = @(Get-ChildItem -LiteralPath (Join-Path $out "target/native-v3-qa/$mode") -Filter 'flow-*.png' -File)
-        if ($frames.Count -lt 11) { throw "Missing offscreen frames for $mode." }
+        if ($frames.Count -lt 12) { throw "Missing offscreen frames for $mode." }
         foreach ($frame in $frames) {
             $stream = [IO.File]::OpenRead($frame.FullName)
             try {
