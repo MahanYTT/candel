@@ -11,6 +11,7 @@ mod inference;
 mod market_browse;
 mod market_ui;
 mod plot;
+mod price_history;
 #[cfg(feature = "native-qa")]
 mod qa;
 #[cfg(feature = "native-qa")]
@@ -86,6 +87,10 @@ enum HistoryRequest {
     Refresh,
     Import,
 }
+enum OpenHistory {
+    Ohlcv(Box<Chart>),
+    Prices(price_history::PriceHistory),
+}
 struct Terminal {
     runtime: Handle,
     router: Arc<MarketRouter>,
@@ -113,6 +118,7 @@ struct Terminal {
     fetch: Lane,
     timeframe: Timeframe,
     chart: Option<Chart>,
+    price_history: Option<price_history::PriceHistory>,
     data_error: String,
     history_request: HistoryRequest,
     active_workspace: Option<WorkspaceKey>,
@@ -171,6 +177,7 @@ impl Terminal {
             fetch: Lane::default(),
             timeframe: Timeframe::Days(1),
             chart: None,
+            price_history: None,
             data_error: String::new(),
             history_request: HistoryRequest::Replace,
             active_workspace: None,
@@ -425,7 +432,7 @@ impl Terminal {
                     Err(err) => {
                         if this.chart.is_some() && kind == HistoryRequest::Refresh {
                             this.data_error = format!("CSV refresh failed: {err}");
-                        } else if this.chart.is_some() {
+                        } else if this.chart.is_some() || this.price_history.is_some() {
                             this.desk.notice(format!("CSV not opened: {err}"));
                         } else {
                             this.data_error = format!("CSV not opened: {err}");
@@ -490,6 +497,7 @@ impl Terminal {
     }
     fn forget_displayed_chart(&mut self) {
         self.layout_ui.changed_chart();
+        self.price_history = None;
         if let (Some(key), Some(chart)) = (self.active_workspace.take(), self.chart.take()) {
             self.workspaces.remember(key, &chart);
         }
@@ -521,7 +529,7 @@ impl Terminal {
             return;
         }
         self.fetch.stop();
-        if self.chart.is_none() {
+        if self.chart.is_none() && self.price_history.is_none() {
             self.data_error = "Request cancelled.".into();
         } else if self.history_request == HistoryRequest::Refresh {
             self.data_error = "Refresh cancelled.".into();
@@ -565,7 +573,8 @@ impl Terminal {
         } else {
             return;
         };
-        let retaining = self.active_workspace.as_ref() == Some(&key) && self.chart.is_some();
+        let retaining = self.active_workspace.as_ref() == Some(&key)
+            && (self.chart.is_some() || self.price_history.is_some());
         self.history_request = if retaining {
             HistoryRequest::Refresh
         } else {
@@ -587,13 +596,22 @@ impl Terminal {
         let job = self.runtime.spawn(async move {
             let hit = requested.ok_or_else(|| "Select an instrument first.".to_owned())?;
             let result = router
-                .fetch_listing(&hit, tf, 300)
+                .fetch_listing_history(&hit, tf, 300)
                 .await
                 .map_err(|e| e.to_string())?;
-            if !matches_symbol(&result, &hit.symbol) {
-                return Err("Provider returned a different listing. Chart withheld.".into());
+            match result {
+                candel_feed::ListingHistory::Ohlcv(series)
+                    if matches_symbol(&series, &hit.symbol) =>
+                {
+                    Chart::new(series, tf).map(Box::new).map(OpenHistory::Ohlcv)
+                }
+                candel_feed::ListingHistory::Ohlcv(_) => {
+                    Err("Provider returned a different listing. Chart withheld.".into())
+                }
+                candel_feed::ListingHistory::PriceOnly(data) => {
+                    price_history::PriceHistory::verified(data, &hit, tf).map(OpenHistory::Prices)
+                }
             }
-            Ok(result)
         });
         let id = self.fetch.begin(job.abort_handle());
         cx.notify();
@@ -605,9 +623,10 @@ impl Terminal {
                 if !this.fetch.finish(id) {
                     return;
                 }
-                match result.and_then(|series| Chart::new(series, tf)) {
-                    Ok(chart) => {
-                        this.accept_chart(key, chart);
+                match result {
+                    Ok(OpenHistory::Prices(data)) => this.accept_price_history(key, data),
+                    Ok(OpenHistory::Ohlcv(chart)) => {
+                        this.accept_chart(key, *chart);
                     }
                     Err(err) => {
                         this.data_error = err;
@@ -723,11 +742,18 @@ impl Terminal {
         }
         self.desk.reset_tool();
         self.desk.playing = false;
-        let result = self
-            .chart
-            .as_mut()
-            .ok_or_else(|| "Choose a listing or open a CSV first.".to_owned())
-            .and_then(|c| c.apply(action, !self.reduced, Instant::now()));
+        let result = if let Some(data) = &self.price_history {
+            if action == Action::Summary {
+                Ok(Some(data.summary()))
+            } else {
+                Err("Reported prices are available, but this source did not supply complete volume. Native drawing and research tools require a full OHLCV chart.".into())
+            }
+        } else {
+            self.chart
+                .as_mut()
+                .ok_or_else(|| "Choose a listing or open a CSV first.".to_owned())
+                .and_then(|c| c.apply(action, !self.reduced, Instant::now()))
+        };
         if let Some(t) = self.turns.last_mut() {
             match result {
                 Ok(Some(detail)) => {
@@ -822,6 +848,11 @@ impl Terminal {
                     source.chars().take(400).collect::<String>(),
                     currency
                 )
+            })
+            .or_else(|| {
+                self.price_history
+                    .as_ref()
+                    .map(|p| format!("{}\nSource: {}", p.summary(), p.data.source_label()))
             })
             .unwrap_or_else(|| {
                 "No chart is loaded. There are no prices or listings to analyze.".into()

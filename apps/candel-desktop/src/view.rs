@@ -622,11 +622,12 @@ impl Terminal {
     }
     fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
         col().id("turns").track_scroll(&self.scroll).flex_1().overflow_y_scroll().p_3().gap_4()
-        .when(self.turns.is_empty()&&self.chart.is_none()&&!self.setup,|e|e.child(col().gap_3().flex_shrink_0().pt_3()
+        .when(self.turns.is_empty()&&self.chart.is_none()&&self.price_history.is_none()&&!self.setup,|e|e.child(col().gap_3().flex_shrink_0().pt_3()
             .child(bold("A workspace for your chart").text_size(px(17.)))
             .child(muted("Open a listing or an OHLCV CSV. Copilot can mark price levels, explain the visible bars and draw moving averages."))
             .child(button("copilot-open","Open OHLCV CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
             .child(button("copilot-find","Find a listing",false).on_click(cx.listener(|s,_,w,cx|s.show_search(w,cx))))))
+        .when(self.turns.is_empty()&&self.price_history.is_some(),|e|e.child(col().gap_2().child(bold("Reported prices")).child(muted("Price history is available; complete reported volume is not.")).child(button("summarize-price-only","Summarize reported prices",false).on_click(cx.listener(|s,_,_,cx|s.draw(Action::Summary,cx))))))
         .when(self.turns.is_empty()&&self.chart.is_some(),|e|e.child(col().gap_3().flex_shrink_0().pt_3()
             .child(bold("Work with this chart").text_size(px(17.)))
             .child(muted("Draw levels and indicators from actual bars. Press Esc to stop a drawing."))
@@ -839,6 +840,18 @@ impl Terminal {
         } else if !typing && !self.results_open {
             match key {
                 "/" => self.presentation(Panel::Indicators, w, cx),
+                "left" | "right" | "home" | "end" | "pageup" | "pagedown"
+                    if self.price_history.is_some() =>
+                {
+                    let p = self.price_history.as_mut().unwrap();
+                    match key {
+                        "left" => p.select(p.selected.saturating_sub(1)),
+                        "right" => p.select(p.selected + 1),
+                        "home" => p.select(0),
+                        "end" => p.select(p.data.bars.len() - 1),
+                        _ => p.previous_page(key == "pagedown"),
+                    }
+                }
                 "left" if self.desk.drawer == Some(Drawer::Replay) => {
                     self.desk.playing = false;
                     self.replay_step(-1);
@@ -1496,6 +1509,17 @@ impl Terminal {
             .gap_3()
             .p_3();
         let Some(c) = self.chart.as_ref() else {
+            if let Some(data) = &self.price_history {
+                if p == Panel::Details {
+                    return frame.child(
+                        panel
+                            .child(bold("Reported OHLC prices"))
+                            .child(muted(data.summary()))
+                            .child(self.quote_panel(cx)),
+                    );
+                }
+                return frame.child(panel.child(muted("This source reports price observations but not a complete volume series. The native OHLCV drawing and indicator workspace is unavailable. Choose a bar in the price history to inspect it.")));
+            }
             if p == Panel::Details {
                 if let Some(hit) = self.listing.as_ref() {
                     let pane = panel
@@ -2029,7 +2053,11 @@ impl Terminal {
                 Drawer::Data => {}
             }
         } else {
-            content = content.child(muted("Open a market or an OHLCV CSV to inspect its bars."));
+            content = if let Some(data) = &self.price_history {
+                content.child(muted(data.summary())).child(muted("Select a reported bar in the chart above. Volume-based indicators, full OHLCV replay and drawing tools are unavailable for this source."))
+            } else {
+                content.child(muted("Open a market or an OHLCV CSV to inspect its bars."))
+            };
         }
         shell = shell.child(content);
         shell
@@ -2619,82 +2647,87 @@ impl Render for Terminal {
             })
             .detach();
         }
-        let chart = island(r, BG)
-            .relative()
-            .flex_1()
-            .when_some(self.chart.as_ref(), |e, c| {
-                e.child(self.chart_surface(c, cx, center, height - lower - 66.))
-            })
-            .when(self.chart.is_none(), |e| e.child(self.welcome(cx)))
-            .when(
-                self.chart.is_some() && (self.fetch.task.is_some() || !self.data_error.is_empty()),
-                |e| {
-                    let pending = self.fetch.task.is_some();
-                    let text = if pending {
-                        if self.history_request == HistoryRequest::Import {
-                            "Opening CSV. Showing the previous chart.".into()
+        let chart =
+            island(r, BG)
+                .relative()
+                .flex_1()
+                .when_some(self.chart.as_ref(), |e, c| {
+                    e.child(self.chart_surface(c, cx, center, height - lower - 66.))
+                })
+                .when_some(self.price_history.as_ref(), |e, p| {
+                    e.child(self.price_history_surface(p, cx))
+                })
+                .when(self.chart.is_none() && self.price_history.is_none(), |e| {
+                    e.child(self.welcome(cx))
+                })
+                .when(
+                    (self.chart.is_some() || self.price_history.is_some())
+                        && (self.fetch.task.is_some() || !self.data_error.is_empty()),
+                    |e| {
+                        let pending = self.fetch.task.is_some();
+                        let text = if pending {
+                            if self.history_request == HistoryRequest::Import {
+                                "Opening CSV. Showing the previous chart.".into()
+                            } else {
+                                "Refreshing. Showing previously loaded history.".into()
+                            }
                         } else {
-                            "Refreshing. Showing previously loaded history.".into()
-                        }
-                    } else {
-                        format!(
-                            "Not refreshed. Showing previously loaded history. {}",
-                            self.data_error
+                            format!(
+                                "Not refreshed. Showing previously loaded history. {}",
+                                self.data_error
+                            )
+                        };
+                        e.child(
+                            row()
+                                .absolute()
+                                .left(px(10.))
+                                .bottom(px(34.))
+                                .max_w(px((center - 24.).max(60.)))
+                                .px_2()
+                                .py_1()
+                                .gap_2()
+                                .rounded(px(7.))
+                                .bg(rgb(ACTIVE))
+                                .child(div().min_w_0().flex_1().text_size(px(11.)).child(text))
+                                .when(pending, |r| {
+                                    r.child(button("cancel-refresh", "Cancel", false).on_click(
+                                        cx.listener(|s, _, _, cx| {
+                                            s.cancel_history();
+                                            cx.notify();
+                                        }),
+                                    ))
+                                })
+                                .when(!pending, |r| {
+                                    r.child(button("retry-refresh", "Retry", false).on_click(
+                                        cx.listener(|s, _, _, cx| s.load(s.timeframe, cx)),
+                                    ))
+                                    .child(
+                                        button("dismiss-refresh", "Dismiss", false).on_click(
+                                            cx.listener(|s, _, _, cx| {
+                                                s.data_error.clear();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                }),
                         )
-                    };
+                    },
+                )
+                .when_some(self.desk.message.as_ref(), |e, (note, _)| {
                     e.child(
                         row()
                             .absolute()
-                            .left(px(10.))
-                            .bottom(px(34.))
-                            .max_w(px((center - 24.).max(60.)))
-                            .px_2()
-                            .py_1()
-                            .gap_2()
-                            .rounded(px(7.))
+                            .left(px(14.))
+                            .bottom(px(36.))
+                            .max_w(px((center - 28.).max(60.)))
+                            .rounded(px(8.))
+                            .px_3()
+                            .py_2()
                             .bg(rgb(ACTIVE))
-                            .child(div().min_w_0().flex_1().text_size(px(11.)).child(text))
-                            .when(pending, |r| {
-                                r.child(button("cancel-refresh", "Cancel", false).on_click(
-                                    cx.listener(|s, _, _, cx| {
-                                        s.cancel_history();
-                                        cx.notify();
-                                    }),
-                                ))
-                            })
-                            .when(!pending, |r| {
-                                r.child(
-                                    button("retry-refresh", "Retry", false).on_click(
-                                        cx.listener(|s, _, _, cx| s.load(s.timeframe, cx)),
-                                    ),
-                                )
-                                .child(
-                                    button("dismiss-refresh", "Dismiss", false).on_click(
-                                        cx.listener(|s, _, _, cx| {
-                                            s.data_error.clear();
-                                            cx.notify();
-                                        }),
-                                    ),
-                                )
-                            }),
+                            .text_color(rgb(ACCENT))
+                            .child(note.clone()),
                     )
-                },
-            )
-            .when_some(self.desk.message.as_ref(), |e, (note, _)| {
-                e.child(
-                    row()
-                        .absolute()
-                        .left(px(14.))
-                        .bottom(px(36.))
-                        .max_w(px((center - 28.).max(60.)))
-                        .rounded(px(8.))
-                        .px_3()
-                        .py_2()
-                        .bg(rgb(ACTIVE))
-                        .text_color(rgb(ACCENT))
-                        .child(note.clone()),
-                )
-            });
+                });
         let mut work = row()
             .flex_1()
             .min_w_0()

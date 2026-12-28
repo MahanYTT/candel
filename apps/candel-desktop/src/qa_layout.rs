@@ -170,4 +170,5 @@ pub(super) async fn exercise(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) 
         })
         .unwrap());
     qa::key(handle, cx, "alt-r");
+    crate::price_history::exercise(handle, cx).await;
 }

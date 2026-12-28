@@ -10,7 +10,10 @@ use std::{sync::Arc, time::Instant};
 const PALETTE: [u32; 6] = [0xf9bd68, 0x88aaff, 0xd398f5, 0x82e0d9, 0xf39186, 0xe9ec8a];
 
 pub fn stamp(candle: &Candle, tf: Timeframe) -> String {
-    let date = DateTime::from_timestamp_nanos(candle.timestamp_ns);
+    stamp_time(candle.timestamp_ns, tf)
+}
+pub(super) fn stamp_time(timestamp_ns: i64, tf: Timeframe) -> String {
+    let date = DateTime::from_timestamp_nanos(timestamp_ns);
     let fmt = match tf {
         Timeframe::Days(_) | Timeframe::Weeks(_) | Timeframe::Months(_) => "%Y-%m-%d",
         Timeframe::Seconds(_) => "%Y-%m-%d %H:%M:%S UTC",
