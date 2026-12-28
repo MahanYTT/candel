@@ -74,13 +74,13 @@ def iso_date(s):
     require(isinstance(s, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", s), "invalid ISO exchange date")
     return date.fromisoformat(s)
 
-def observed_date(s, checked, roc=True, current=True):
+def observed_date(s, checked, roc=True, max_age=14):
     size = 7 if roc else 8
     require(isinstance(s, str) and len(s) == size and s.isascii() and s.isdigit(), "invalid dated official row")
     year = int(s[:-4]) + (1911 if roc else 0)
     d = date(year, int(s[-4:-2]), int(s[-2:]))
     age = (timestamp(checked).astimezone(TAIPEI).date() - d).days
-    require(year >= 1900 and age >= 0 and (not current or age <= 14), "publication date is future or too far from current listing verification")
+    require(year >= 1900 and age >= 0 and (max_age is None or age <= max_age), "publication date is future or too far from current listing verification")
     return d.isoformat()
 
 def clean(s, label):
@@ -151,8 +151,8 @@ def registry(raw, checked):
     for code, r in rows.items():
         out[code] = {"name": clean(r.get("公司名稱"), "issuer legal name"), "short_name": clean(r.get("公司簡稱"), "issuer short name"),
                      "short_name_en": clean(r.get("英文簡稱"), "issuer English abbreviation"),
-                     "listed_on": observed_date(r.get("上市日期"), checked, roc=False, current=False),
-                     "issuer_report_date": observed_date(r.get("出表日期"), checked), "issuer_checked_at": checked}
+                     "listed_on": observed_date(r.get("上市日期"), checked, roc=False, max_age=None),
+                     "issuer_report_date": observed_date(r.get("出表日期"), checked, max_age=62), "issuer_checked_at": checked}
     return out
 
 def report(raw, url, checked, issuers):
@@ -289,6 +289,7 @@ def merge(previous, fresh):
             if d in sessions:
                 require(equivalent(sessions[d], s), "published revision for " + old["symbol"] + " on " + d + "; operator review required")
             else:
+                require(d > old["sessions"][-1]["date"], "an older, previously unobserved session would change retained history; operator review required")
                 sessions[d] = s
                 any_new = True
         new["sessions"] = [sessions[d] for d in sorted(sessions)]
