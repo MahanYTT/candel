@@ -32,6 +32,7 @@ candel-backtest = { path = "../../crates/candel-backtest" }
 candel-core = { path = "../../crates/candel-core" }
 candel-exec = { path = "../../crates/candel-exec", optional = true }
 candel-feed = { path = "../../crates/candel-feed" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 candel-fix = { path = "../../crates/candel-fix", optional = true }
 candel-lake = { path = "../../crates/candel-lake", optional = true }
 candel-macro = { path = "../../crates/candel-macro", optional = true }

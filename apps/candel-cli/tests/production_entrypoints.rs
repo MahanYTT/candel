@@ -111,6 +111,44 @@ fn epoch_units_remain_distinct_and_exact_for_a_historical_bar() {
     }
 }
 #[test]
+fn previous_browser_exports_keep_date_or_explicit_zone_semantics() {
+    let dir = Fixture::new();
+    let prefix = "timestamp,open,high,low,close,volume\n";
+    for (timestamp, basis, ns) in [
+        ("2024-01-02", "exchange_session_date", "1704153600000000000"),
+        (
+            "2024-01-02T00:00:00.123Z",
+            "unix_instant",
+            "1704153600123000000",
+        ),
+        (
+            "2024-01-02T01:00:00.123456789+01:00",
+            "unix_instant",
+            "1704153600123456789",
+        ),
+        (
+            "1960-01-01T00:00:00Z",
+            "unix_instant",
+            "-315619200000000000",
+        ),
+    ] {
+        let path = dir.file("prior-web.csv", &format!("{prefix}{timestamp},1,2,1,1,0\n"));
+        let summary = success(run(&["inspect", "--csv", as_s(&path), "--json"]));
+        assert_eq!(summary["time_basis"], basis);
+        assert_eq!(summary["last_timestamp_ns"], ns);
+    }
+    for body in [
+        "2024-01-02T00:00:00,1,2,1,1,1",
+        "2024-01-02T00:00:00Z,1,2,1,1,",
+        "2099-01-02T00:00:00Z,1,2,1,1,1",
+        "2024-01-02T00:00:00Z,1,2,1,1,1\n1704153602000,1,2,1,1,1",
+        "2024-01-02,1,2,1,1,1\n2024-01-03T00:00:00Z,1,2,1,1,1",
+    ] {
+        let path = dir.file("invalid-prior-web.csv", &format!("{prefix}{body}"));
+        failed(run(&["inspect", "--csv", as_s(&path)]));
+    }
+}
+#[test]
 fn rejects_partial_invalid_or_ambiguous_data_instead_of_fill_or_guess() {
     let dir = Fixture::new();
     for text in [

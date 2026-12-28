@@ -926,6 +926,7 @@ dependencies = [
  "candel-options",
  "candel-script",
  "candel-wasm",
+ "chrono",
  "serde",
  "serde_json",
 ]
