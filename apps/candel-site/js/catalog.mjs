@@ -59,7 +59,7 @@ const hkSig=(term,venue)=>['XHKG','HKEX'].includes(venue)&&/^\d{1,5}$/.test(term
 // Parse one physical document incrementally: no second 225k-row copy while
 // transforming a directory. RFC-style quoting, escaped quotes and embedded
 // line breaks are supported. Refuse malformed/oversized records explicitly.
-function visitRows(raw,sep,limit,visit){
+export function visitRows(raw,sep,limit,visit){
   if(typeof raw!=='string'||typeof sep!=='string'||sep.length!==1)throw new MarketError('format','Expected textual data.');
   let i=raw.charCodeAt(0)===0xfeff?1:0,count=0;
   while(i<raw.length){
