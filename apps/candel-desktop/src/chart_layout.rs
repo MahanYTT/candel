@@ -446,7 +446,8 @@ impl Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use candel_core::{AssetClass, Candle, Price, Quantity};
+    use candel_core::{Candle, Price, Quantity};
+    use candel_feed::AssetClass;
     fn chart() -> Chart {
         let candles = (1..=90)
             .map(|i| Candle {
