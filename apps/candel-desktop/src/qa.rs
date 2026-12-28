@@ -1219,6 +1219,7 @@ async fn watch_restart_flow(handle: WindowHandle<Terminal>, cx: &mut AsyncApp, p
             }
         })
         .unwrap();
+    crate::appearance::qa_companion(handle, cx, phase).await;
     let evidence = PathBuf::from("target/native-v3-qa");
     std::fs::create_dir_all(&evidence).unwrap();
     std::fs::write(
