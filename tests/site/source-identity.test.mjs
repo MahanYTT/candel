@@ -108,3 +108,16 @@ test('a 503 with Retry-After retains its service type without repeated requests 
   for(let i=0;i<2;i++)await assert.rejects(get(),e=>e.code==='service'&&e.retryAt>Date.now()+24*3600000);
   assert.equal(count,1);
 });
+
+test('lower-case native venue suffixes are an exact price identity, not a search normalization',()=>{
+  const listing=instrument('twelve','1AAPLm','Test only','Cboe Europe','BCXE','Netherlands','EUR','Common Stock');
+  const meta={symbol:'1AAPLm',exchange:'Cboe Europe',mic_code:'BCXE',currency:'EUR',type:'Common Stock',interval:'1day'};
+  const values=[{datetime:'2026-02-06',open:'10',high:'12.01',low:'9',close:'11',volume:null}];
+  assert.equal(parseTD({meta,values},listing,'1day').currency,'EUR');
+  const fromNode={...meta,instrument_type:meta.type};
+  assert.equal(parseNodeHistory(node({listing:fromNode}),listing,'1day').currency,'EUR');
+  for(const ticker of ['1AAPLM','1aaplm','1AAPLm ']){
+    assert.throws(()=>parseTD({meta:{...meta,symbol:ticker},values},listing,'1day'),bad('identity'));
+    assert.throws(()=>parseNodeHistory(node({listing:{...fromNode,symbol:ticker}}),listing,'1day'),bad('identity'));
+  }
+});

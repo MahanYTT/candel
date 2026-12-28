@@ -118,7 +118,7 @@ export function priceable(i){
 }
 export function sameEquity(m,i){
   const eq=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.trim().toUpperCase()===b.trim().toUpperCase();
-  return priceable(i)&&m&&eq(m.symbol,i.symbol)&&eq(m.exchange,i.exchange)&&eq(m.mic_code,i.mic)&&m.currency===i.currency&&m.type===i.type;
+  return priceable(i)&&m&&m.symbol===i.symbol&&eq(m.exchange,i.exchange)&&eq(m.mic_code,i.mic)&&m.currency===i.currency&&m.type===i.type;
 }
 const DAY=86400000;
 export const sessionFrame=tf=>['1day','1week','1month'].includes(tf);

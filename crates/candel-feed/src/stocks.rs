@@ -653,7 +653,9 @@ pub(crate) fn same_listing(
     currency: &str,
     kind: Option<&str>,
 ) -> bool {
-    ticker.eq_ignore_ascii_case(&symbol.ticker)
+    // Typeahead may fold text for discovery; the chosen provider code is
+    // authoritative, including mixed-case suffixes on e.g. Cboe Europe.
+    ticker == symbol.ticker
         && valid_exchange(exchange)
         && valid_mic(mic)
         && currency_code(currency)
@@ -813,6 +815,31 @@ mod tests {
                 Timeframe::Days(1),
                 1
             ),
+            Err(FeedError::IdentityMismatch(_))
+        ));
+    }
+    #[test]
+    fn exact_published_ticker_case_is_not_rewritten_by_history_or_quote_wire() {
+        let mut h = hit();
+        h.symbol = Symbol::new("BCXE", "1AAPLm");
+        h.exchange_name = "Cboe Europe".into();
+        h.currency = Some("EUR".into());
+        let meta = |ticker: &str| json!({"symbol":ticker,"exchange":"Cboe Europe","mic_code":"BCXE","interval":"1day","currency":"EUR","type":"Common Stock"});
+        let mut data = sample();
+        data["meta"] = meta("1AAPLm");
+        assert!(parse_history(data.clone(), &h.symbol, Some(&h), Timeframe::Days(1), 5).is_ok());
+        data["meta"] = meta("1AAPLM");
+        assert!(matches!(
+            parse_history(data, &h.symbol, Some(&h), Timeframe::Days(1), 5),
+            Err(FeedError::IdentityMismatch(_))
+        ));
+        let mut quote = meta("1AAPLm");
+        quote["datetime"] = json!("2024-01-03");
+        quote["close"] = json!("3.53");
+        assert!(crate::quote::parse_quote(quote.clone(), &h, 1_704_304_800).is_ok());
+        quote["symbol"] = json!("1AAPLM");
+        assert!(matches!(
+            crate::quote::parse_quote(quote, &h, 1_704_304_800),
             Err(FeedError::IdentityMismatch(_))
         ));
     }
