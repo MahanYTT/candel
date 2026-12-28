@@ -641,9 +641,10 @@ impl Terminal {
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.reduced = !this.reduced;
-                                        this.finish_flight(Instant::now());
-                                        cx.notify();
+                                        this.set_appearance(
+                                            appearance::Setting::Motion(!this.reduced),
+                                            cx,
+                                        );
                                     },
                                 )),
                             )
@@ -689,7 +690,7 @@ impl Terminal {
             .when(self.model.is_none(),|e|e.child(button("set-model","Connect local chat",true).on_click(cx.listener(|this,_,_,cx|this.discover(cx)))))))
         .children(self.turns.iter().enumerate().map(|(i,t)|{
             let last=i+1==self.turns.len();
-            let text=if t.twelve_chart_data{format!("{}\n\nChart data: Twelve Data (https://twelvedata.com/)",t.answer)}else{t.answer.clone()};let amount=if last{self.desk.floating.as_ref().map(|(_,start)|1.-(1.-(start.elapsed().as_secs_f32()/0.16).clamp(0.,1.)).powi(3)).unwrap_or(1.)}else{1.};
+            let text=if t.twelve_chart_data{format!("{}\n\nChart data: Twelve Data (https://twelvedata.com/)",t.answer)}else{t.answer.clone()};let amount=if last&&!self.reduced{self.desk.floating.as_ref().map(|(_,start)|1.-(1.-(start.elapsed().as_secs_f32()/0.16).clamp(0.,1.)).powi(3)).unwrap_or(1.)}else{1.};
             col().gap_2().flex_shrink_0().text_size(px(12.5)).opacity(amount).pt(px(4.*(1.-amount)))
                 .child(div().ml_5().p(px(11.)).rounded(px(12.)).bg(rgb(0x1e222b)).border_1().border_color(rgb(0x343947)).line_height(px(18.)).child(t.prompt.clone()))
                 .child(row().gap_2()
@@ -944,6 +945,12 @@ impl Terminal {
             }
         } else if !typing && !self.results_open {
             match key {
+                "m" if m.alt => self.set_appearance(appearance::Setting::Motion(!self.reduced), cx),
+                "c" if m.alt => {
+                    self.set_appearance(appearance::Setting::Candles(!self.bar_style), cx)
+                }
+                "left" if m.alt && m.shift => self.change_dock_width(-24, cx),
+                "right" if m.alt && m.shift => self.change_dock_width(24, cx),
                 "/" => self.presentation(Panel::Indicators, w, cx),
                 "left" | "right" | "home" | "end" | "pageup" | "pagedown"
                     if self.price_history.is_some() =>
@@ -1183,8 +1190,7 @@ impl Terminal {
                     false,
                 )
                 .on_click(cx.listener(|s, _, _, cx| {
-                    s.bar_style = !s.bar_style;
-                    cx.notify();
+                    s.set_appearance(appearance::Setting::Candles(!s.bar_style),cx);
                 })),
             )
             .child(
@@ -2104,6 +2110,7 @@ impl Terminal {
                 .when(self.listing.as_ref().is_some_and(Self::history_allowed)||self.local_path.is_some(),|e|e.child(button("data-reload","Reload history",false).on_click(cx.listener(|s,_,_,cx|s.load(s.timeframe,cx)))))
                 .when(self.listing.as_ref().is_some_and(|h|!Self::history_allowed(h)),|e|e.child(button("data-find-priced","Find priced listing",false).on_click(cx.listener(|s,_,w,cx|s.find_reference_pricing(w,cx))))))
                 .child(self.export_controls(cx))
+                .child(self.appearance_controls(cx))
                 .child(self.interval_picker(cx))
                 .child(button("drawer-market-access","Market data access",false).on_click(cx.listener(|s,_,w,cx|s.open_market_access(w,cx))))
                 .child(muted("CSV: session dates or exact timestamped OHLCV observations, as supplied. Select one SEC JSON or one/both NasdaqTrader symbol TXT files for directory records, not prices. Provider data coverage varies by venue."))
@@ -2309,6 +2316,14 @@ impl Terminal {
         let Some(drag) = self.desk.drag.take() else {
             return;
         };
+        if let Drag::Grip { width, .. } = drag {
+            if (self.desk.chat_size - width).abs() >= 1. {
+                self.set_appearance(
+                    appearance::Setting::Width(self.desk.chat_size.round() as u16),
+                    cx,
+                );
+            }
+        }
         if let Drag::Anchor { object, point } = drag {
             let at = self.pointer_anchor(event.position.x.into(), event.position.y.into());
             if let Some(c) = &mut self.chart {
@@ -2765,6 +2780,7 @@ fn rail(id: &'static str, selected: bool) -> Stateful<Div> {
 }
 impl Render for Terminal {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.start_appearance(cx);
         let now = Instant::now();
         self.finish_flight(now);
         let width = f32::from(w.viewport_size().width);

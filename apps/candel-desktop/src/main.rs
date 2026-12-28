@@ -2,6 +2,7 @@
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod appearance;
 mod chart;
 mod chart_layout;
 mod desk;
@@ -98,6 +99,7 @@ struct Terminal {
     market_ui: market_ui::MarketUi,
     layout_ui: chart_layout::LayoutUi,
     export_ui: observation_export::ExportUi,
+    appearance: appearance::AppearanceUi,
     browse: market_browse::BrowseState,
     search: Entity<TextInput>,
     composer: Entity<TextInput>,
@@ -158,6 +160,7 @@ impl Terminal {
             market_ui: market_ui::MarketUi::new(cx),
             layout_ui: chart_layout::LayoutUi::default(),
             export_ui: observation_export::ExportUi::default(),
+            appearance: appearance::AppearanceUi::default(),
             browse: market_browse::BrowseState::new(cx),
             search,
             composer: cx.new(|cx| TextInput::new("Ask about the chart…", cx)),

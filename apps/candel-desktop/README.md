@@ -31,6 +31,10 @@ Use `Date,Open,High,Low,Close,Volume` for session dates, or `timestamp_ms,open,h
 
 Session dates have no inferred opening time. UTC observations keep their exact timestamps, including subseconds, even if irregular. When at least three observations have equal spacing, that spacing describes only the imported rows; it does not establish an official interval. No time, price, volume or currency is filled in. The import is bounded to 8 MiB / 50,000 rows. Failed imports keep the prior chart.
 
+## Remembered appearance
+
+**Data > Appearance** lets you change animation, candlesticks versus a close line, and the Copilot dock width. Alt+M toggles motion, Alt+C toggles candle/line, and Alt+Shift+Left/Right adjusts the width. Finishing a drag of the dock divider saves its chosen width. Changed settings are stored on this computer beside, but separately from, saved pins. A chart layout can override the style for the current view without changing the saved default. No last-opened listing, local-file name, chat text or credentials are saved here. An unreadable, newer-format or unwritable settings file is not replaced; the current window still works, with a retry under Data.
+
 ## Export only the observations you see
 
 **Data > Prepare visible bars** (Ctrl+Shift+E) freezes the actual chart view. In an OHLC-only view this captures the displayed raw-price page. **Prepare through displayed end** starts at the oldest loaded bar and stops at the last displayed one. Both options exclude future replay bars. The source may still revise its most recent bar: an export does not certify exchange finality. No prices are fetched and nothing is saved until you choose a file.
