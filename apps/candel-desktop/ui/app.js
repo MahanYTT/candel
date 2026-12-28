@@ -6493,18 +6493,19 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
         tf: state.tf,
         script_source: scriptSource,
         weighting,
-        target_annual_vol_pct: 18.0,
+        target_annual_vol_pct: null, // no explicit periods per year supplied by this legacy chart
         worker_url: workerUrl,
       });
       state.portfolioReport = rep;
 
+      const definedRatio=(v,n=2)=>Number.isFinite(v)?v.toFixed(n):"Not defined";
       const retEl = document.getElementById("pkpiRet");
-      retEl.textContent = `${rep.total_return_pct >= 0 ? "+" : ""}${rep.total_return_pct.toFixed(2)}% ($${rep.net_profit.toFixed(0)})`;
+      retEl.textContent = `${rep.total_return_pct >= 0 ? "+" : ""}${rep.total_return_pct.toFixed(2)}% (notional ${rep.net_profit.toFixed(0)})`;
       retEl.style.color = rep.total_return_pct >= 0 ? "var(--tv-up-bright)" : "var(--tv-down-bright)";
 
-      document.getElementById("pkpiSharpe").textContent = rep.sharpe_ratio.toFixed(2);
+      document.getElementById("pkpiSharpe").textContent = definedRatio(rep.sharpe_ratio,2);
       document.getElementById("pkpiDd").textContent = `${rep.max_drawdown_pct.toFixed(2)}%`;
-      document.getElementById("pkpiDiv").textContent = `${rep.diversification_ratio.toFixed(2)}×`;
+      document.getElementById("pkpiDiv").textContent = `${definedRatio(rep.diversification_ratio,2)}×`;
       document.getElementById("pkpiBets").textContent = `${rep.effective_bets_n.toFixed(2)} / ${rep.asset_attributions.length}`;
 
       const tbody = document.getElementById("portfolioTableBody");
@@ -6516,8 +6517,8 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
           .map((sym, j) => {
             if (j === idx) return "";
             const shortSym = sym.split(":").pop();
-            const val = Number(corrRow[j] || 0);
-            return `<span class="corr-chip mono">${escapeHtml(shortSym)} ${val >= 0 ? "+" : ""}${val.toFixed(2)}</span>`;
+            const val = corrRow[j];
+            return `<span class="corr-chip mono">${escapeHtml(shortSym)} ${val >= 0 ? "+" : ""}${definedRatio(val,2)}</span>`;
           })
           .join("");
 
@@ -6527,8 +6528,8 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
           <td class="mono" style="color:var(--accent-pill);">${att.weight_pct.toFixed(1)}%</td>
           <td class="mono ${up ? "up-text" : "down-text"}">${up ? "+" : ""}$${att.net_pnl.toFixed(2)}</td>
           <td class="mono ${up ? "up-text" : "down-text"}">${att.return_pct >= 0 ? "+" : ""}${att.return_pct.toFixed(2)}%</td>
-          <td class="mono">${att.sharpe_ratio.toFixed(2)}</td>
-          <td class="mono">${att.annualized_vol_pct.toFixed(1)}%</td>
+          <td class="mono">${definedRatio(att.sharpe_ratio,2)}</td>
+          <td class="mono">${definedRatio(att.annualized_vol_pct,1)}%</td>
           <td>${corrBadges}</td>
         `;
         tr.onclick = async () => {
@@ -6539,7 +6540,7 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
       });
 
       renderPortfolioEquityCurve();
-      setStatus(`Portfolio Engine complete: Sharpe ${rep.sharpe_ratio.toFixed(2)} · Diversification ${rep.diversification_ratio.toFixed(2)}× across ${rep.asset_attributions.length} sleeves`);
+      setStatus(`Portfolio Engine complete: Sharpe ${definedRatio(rep.sharpe_ratio,2)} · Diversification ${definedRatio(rep.diversification_ratio,2)}× across ${rep.asset_attributions.length} sleeves`);
     } catch (err) {
       showToast(`Portfolio engine error: ${err.message}`, "error");
     } finally {

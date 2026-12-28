@@ -4467,6 +4467,8 @@ struct DesktopQuantPortfolioReq {
     #[serde(default)]
     target_annual_vol_pct: Option<f64>,
     #[serde(default)]
+    periods_per_year: Option<f64>,
+    #[serde(default)]
     worker_url: Option<String>,
 }
 
@@ -4502,7 +4504,8 @@ async fn api_quant_portfolio(
         commission_bps: 4.0,
         slippage_bps: 2.0,
         allow_short: true,
-        target_annual_vol_pct: req.target_annual_vol_pct.or(Some(18.0)),
+        target_annual_vol_pct: req.target_annual_vol_pct,
+        periods_per_year: req.periods_per_year,
     };
 
     if let Some(worker) = req

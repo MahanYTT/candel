@@ -36,6 +36,9 @@ pub struct PortfolioBacktestConfig {
     pub allow_short: bool,
     /// Optional volatility target (e.g. `18.0` = 18% annualized portfolio vol scaling)
     pub target_annual_vol_pct: Option<f64>,
+    /// Explicit assumption; without it only per-observation risk ratios are reported.
+    #[serde(default)]
+    pub periods_per_year: Option<f64>,
 }
 
 impl Default for PortfolioBacktestConfig {
@@ -46,7 +49,8 @@ impl Default for PortfolioBacktestConfig {
             commission_bps: 4.0,
             slippage_bps: 2.0,
             allow_short: true,
-            target_annual_vol_pct: Some(18.0),
+            target_annual_vol_pct: None,
+            periods_per_year: None,
         }
     }
 }
@@ -58,31 +62,42 @@ pub struct AssetAttributionDto {
     pub allocated_capital: f64,
     pub net_pnl: f64,
     pub return_pct: f64,
-    pub sharpe_ratio: f64,
+    pub sharpe_ratio: Option<f64>,
     pub max_drawdown_pct: f64,
-    pub win_rate_pct: f64,
+    pub win_rate_pct: Option<f64>,
     pub trades: usize,
-    pub annualized_vol_pct: f64,
+    pub annualized_vol_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PortfolioBacktestReport {
+    pub calibration_bars: usize,
+    pub evaluation_bars: usize,
+    pub common_timestamp_bars: usize,
+    pub original_bars_per_asset: Vec<usize>,
+    pub calibration_through_ns: i64,
+    pub evaluated_from_ns: i64,
+    pub periods_per_year: Option<f64>,
+    pub sharpe_per_observation: Option<f64>,
+    pub sortino_per_observation: Option<f64>,
+    pub allocation_fraction: f64,
+    pub method: String,
     pub initial_capital: f64,
     pub final_equity: f64,
     pub net_profit: f64,
     pub total_return_pct: f64,
     pub max_drawdown_pct: f64,
-    pub sharpe_ratio: f64,
-    pub sortino_ratio: f64,
+    pub sharpe_ratio: Option<f64>,
+    pub sortino_ratio: Option<f64>,
     /// Ratio of weighted-average individual asset volatility to combined portfolio volatility (`>= 1.0`)
-    pub diversification_ratio: f64,
-    /// Effective number of uncorrelated bets (`1 / sum(w_i^2)`)
+    pub diversification_ratio: Option<f64>,
+    /// Legacy field name: weight-concentration equivalent positions, not independent bets (`1 / sum(w_i^2)`)
     pub effective_bets_n: f64,
     pub total_trades: usize,
     pub equity_curve: Vec<EquityPoint>,
     pub asset_attributions: Vec<AssetAttributionDto>,
     pub correlation_symbols: Vec<String>,
-    pub correlation_matrix: Vec<Vec<f64>>,
+    pub correlation_matrix: Vec<Vec<Option<f64>>>,
 }
 
 pub fn run_portfolio_backtest(
@@ -90,103 +105,165 @@ pub fn run_portfolio_backtest(
     script_source: &str,
     cfg: &PortfolioBacktestConfig,
 ) -> Result<PortfolioBacktestReport, BacktestError> {
-    let valid_assets: Vec<&PortfolioAssetSeries> =
-        assets.iter().filter(|a| a.candles.len() >= 25).collect();
-    if valid_assets.is_empty() {
-        return Err(BacktestError::InsufficientData);
+    let invalid = |m: &str| BacktestError::InvalidConfig(m.to_owned());
+    if assets.is_empty()
+        || assets.len() > 32
+        || !cfg.initial_capital.is_finite()
+        || !(0.0..=1e15).contains(&cfg.initial_capital)
+        || cfg.initial_capital == 0.0
+        || [cfg.commission_bps, cfg.slippage_bps]
+            .iter()
+            .any(|v| !v.is_finite() || !(0.0..=10_000.0).contains(v))
+        || cfg
+            .periods_per_year
+            .is_some_and(|x| !x.is_finite() || !(1.0..=31_557_600.).contains(&x))
+        || cfg.target_annual_vol_pct.is_some_and(|x| {
+            !x.is_finite() || x <= 0. || x > 1000. || cfg.periods_per_year.is_none()
+        })
+    {
+        return Err(invalid("specify 1-32 real series, a positive notional, valid costs, and an explicit periods_per_year to use annual risk targeting"));
     }
-    if cfg.initial_capital <= 0.0 {
-        return Err(BacktestError::InvalidConfig(
-            "initial_capital must be positive".to_string(),
+    let mut names = std::collections::BTreeSet::new();
+    for a in assets {
+        if a.symbol.is_empty()
+            || a.symbol.trim() != a.symbol
+            || a.symbol.len() > 120
+            || a.symbol.chars().any(char::is_control)
+            || !names.insert(&a.symbol)
+            || a.candles.len() < 50
+            || a.candles.len() > 50_000
+            || a.candles
+                .windows(2)
+                .any(|w| w[0].timestamp_ns >= w[1].timestamp_ns)
+            || a.candles.iter().any(|b| {
+                b.low.raw() <= 0
+                    || b.volume.0 < 0
+                    || b.high < b.open
+                    || b.high < b.close
+                    || b.low > b.open
+                    || b.low > b.close
+            })
+        {
+            return Err(invalid("every named series needs at least 50 chronological, distinct, positive-price OHLC observations; no asset can be silently discarded"));
+        }
+    }
+    let original_bars_per_asset = assets.iter().map(|a| a.candles.len()).collect();
+    // Intersect actual observation times. Never join arbitrary tails, shift an
+    // asset's trading dates, use a previous close, or fabricate an absent bar.
+    let mut timestamps: Vec<i64> = assets[0].candles.iter().map(|c| c.timestamp_ns).collect();
+    for asset in &assets[1..] {
+        let mut i = 0;
+        timestamps.retain(|t| {
+            while i < asset.candles.len() && asset.candles[i].timestamp_ns < *t {
+                i += 1;
+            }
+            i < asset.candles.len() && asset.candles[i].timestamp_ns == *t
+        });
+    }
+    let common = timestamps.len();
+    if common < 50 {
+        return Err(invalid(
+            "fewer than 50 actual shared timestamps; portfolio returns are unavailable",
         ));
     }
-
-    let n = valid_assets.len();
-    let aligned_len = valid_assets
+    let calibration_bars = (common / 3).clamp(25, common - 25);
+    let aligned_len = common - calibration_bars;
+    let aligned: Vec<PortfolioAssetSeries> = assets
         .iter()
-        .map(|a| a.candles.len())
-        .min()
-        .unwrap_or(0);
-    if aligned_len < 25 {
-        return Err(BacktestError::InsufficientData);
-    }
-
-    // Compute per-asset close-to-close log return series on the aligned tail window
-    let mut asset_returns: Vec<Vec<f64>> = Vec::with_capacity(n);
-    let mut asset_ann_vols: Vec<f64> = Vec::with_capacity(n);
-    let mut asset_mom_scores: Vec<f64> = Vec::with_capacity(n);
-
-    for asset in &valid_assets {
-        let slice = &asset.candles[asset.candles.len() - aligned_len..];
-        let mut rets = Vec::with_capacity(aligned_len.saturating_sub(1));
-        for w in slice.windows(2) {
-            let p0 = w[0].close.to_f64();
-            let p1 = w[1].close.to_f64();
-            if p0 > 0.0 && p1 > 0.0 {
-                rets.push((p1 / p0).ln());
-            } else {
-                rets.push(0.0);
+        .map(|asset| {
+            let mut i = 0;
+            let candles = asset
+                .candles
+                .iter()
+                .filter(|c| {
+                    if i < common && c.timestamp_ns == timestamps[i] {
+                        i += 1;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .copied()
+                .collect();
+            PortfolioAssetSeries {
+                symbol: asset.symbol.clone(),
+                candles,
             }
+        })
+        .collect();
+    let valid_assets: Vec<&PortfolioAssetSeries> = aligned.iter().collect();
+    let n = valid_assets.len();
+    let mut asset_returns = Vec::with_capacity(n);
+    let mut asset_vols = Vec::with_capacity(n);
+    let mut asset_mom_scores = Vec::with_capacity(n);
+    for a in &valid_assets {
+        let sample = &a.candles[..calibration_bars];
+        let rets: Vec<f64> = sample
+            .windows(2)
+            .map(|w| (w[1].close.to_f64() / w[0].close.to_f64()).ln())
+            .collect();
+        let std_bar = sample_std(&rets);
+        if std_bar <= 1e-14 && !matches!(cfg.weighting, PortfolioWeightingMode::EqualWeight) {
+            return Err(invalid("calibration has a constant-return series; inverse-volatility or momentum weights are undefined"));
         }
-        let std_bar = sample_std(&rets).max(1e-6);
-        let ann_vol = std_bar * (252.0_f64).sqrt() * 100.0;
         let lookback = rets.len().min(30);
-        let trailing_ret: f64 = rets[rets.len() - lookback..].iter().sum();
-        let mom_score = (trailing_ret / (std_bar * (lookback as f64).sqrt())).max(0.05);
-
+        let score = if std_bar > 0. {
+            (rets[rets.len() - lookback..].iter().sum::<f64>()
+                / (std_bar * (lookback as f64).sqrt()))
+            .max(0.05)
+        } else {
+            0.
+        };
         asset_returns.push(rets);
-        asset_ann_vols.push(ann_vol);
-        asset_mom_scores.push(mom_score);
+        asset_vols.push(std_bar);
+        asset_mom_scores.push(score);
     }
-
     // Compute cross-sectional sleeve weights
     let raw_weights: Vec<f64> = match cfg.weighting {
         PortfolioWeightingMode::EqualWeight => vec![1.0 / (n as f64); n],
         PortfolioWeightingMode::InverseVolatility => {
-            let inv: Vec<f64> = asset_ann_vols.iter().map(|v| 1.0 / v.max(1.0)).collect();
+            let inv: Vec<f64> = asset_vols.iter().map(|v| 1.0 / v).collect();
             normalize_weights(&inv)
         }
         PortfolioWeightingMode::MomentumTilt => {
             let tilted: Vec<f64> = asset_mom_scores
                 .iter()
-                .zip(asset_ann_vols.iter())
-                .map(|(m, v)| (0.35 + m) / v.max(1.0))
+                .zip(asset_vols.iter())
+                .map(|(m, v)| (0.35 + m) / v)
                 .collect();
             normalize_weights(&tilted)
         }
     };
 
-    // Volatility-target leverage scalar (clamped prudently between 0.35x and 1.50x)
-    let weighted_indiv_vol: f64 = raw_weights
+    let corr_matrix: Vec<Vec<Option<f64>>> = asset_returns
         .iter()
-        .zip(asset_ann_vols.iter())
-        .map(|(w, v)| w * v)
+        .map(|a| asset_returns.iter().map(|b| pearson_corr(a, b)).collect())
+        .collect();
+    let portfolio_calibration: Vec<f64> = (0..calibration_bars - 1)
+        .map(|k| {
+            asset_returns
+                .iter()
+                .zip(&raw_weights)
+                .map(|(r, w)| r[k] * w)
+                .sum()
+        })
+        .collect();
+    let port_vol = sample_std(&portfolio_calibration);
+    let weighted_vol: f64 = asset_vols
+        .iter()
+        .zip(&raw_weights)
+        .map(|(v, w)| v * w)
         .sum();
-    let corr_matrix = compute_correlation_matrix(&asset_returns);
-    let mut port_var = 0.0;
-    for i in 0..n {
-        for j in 0..n {
-            let vi = asset_ann_vols[i] / 100.0;
-            let vj = asset_ann_vols[j] / 100.0;
-            port_var += raw_weights[i] * raw_weights[j] * vi * vj * corr_matrix[i][j];
-        }
-    }
-    let port_ann_vol_pct = (port_var.max(1e-9).sqrt()) * 100.0;
-    let diversification_ratio = if port_ann_vol_pct > 1e-6 {
-        (weighted_indiv_vol / port_ann_vol_pct).max(1.0)
-    } else {
-        1.0
+    let diversification_ratio = (port_vol > 1e-14).then(|| weighted_vol / port_vol);
+    let ann = cfg.periods_per_year.map(f64::sqrt);
+    let vol_pos_fraction=match (cfg.target_annual_vol_pct,ann){
+       (Some(target),Some(factor)) if port_vol>1e-14=>(target/(port_vol*factor*100.)).min(1.0),
+       (Some(_),_)=>return Err(invalid("annual target cannot be applied without measurable calibration volatility and an explicit frequency")),
+       (None,_)=>1.0,
     };
-
-    let vol_pos_fraction = if let Some(target_vol) = cfg.target_annual_vol_pct {
-        (target_vol / port_ann_vol_pct.max(1.0)).clamp(0.35, 0.98)
-    } else {
-        0.92
-    };
-
     // Execute deterministic zero-lookahead sleeve backtests (parallel via rayon on native!)
     let run_sleeve = |(idx, asset): (usize, &&PortfolioAssetSeries)| -> Result<(usize, crate::BacktestReport, f64), BacktestError> {
-        let sleeve_cap = (cfg.initial_capital * raw_weights[idx]).max(10.0);
+        let sleeve_cap = cfg.initial_capital * raw_weights[idx];
         let sleeve_cfg = BacktestConfig {
             initial_capital: sleeve_cap,
             position_size_pct: vol_pos_fraction,
@@ -236,14 +313,23 @@ pub fn run_portfolio_backtest(
 
     for (idx, rep, sleeve_cap) in sleeve_results {
         total_trades += rep.metrics.total_trades;
-        for (bar_i, slot) in combined_equity.iter_mut().enumerate() {
-            let eq = rep
+        if rep.equity_curve.len() != aligned_len
+            || rep
                 .equity_curve
-                .get(bar_i)
-                .map(|p| p.equity)
-                .or_else(|| rep.equity_curve.last().map(|p| p.equity))
-                .unwrap_or(sleeve_cap);
-            *slot += eq;
+                .iter()
+                .zip(&ref_timestamps)
+                .any(|(p, t)| p.timestamp_ns != *t || !p.equity.is_finite())
+        {
+            return Err(invalid("a sleeve did not report all actual evaluation timestamps; portfolio result withheld"));
+        }
+        let sleeve_returns: Vec<f64> = rep
+            .equity_curve
+            .windows(2)
+            .filter_map(|w| (w[0].equity > 0.).then(|| (w[1].equity - w[0].equity) / w[0].equity))
+            .collect();
+        let (sleeve_sr, _) = risk_per_observation(&sleeve_returns);
+        for (slot, point) in combined_equity.iter_mut().zip(&rep.equity_curve) {
+            *slot += point.equity;
         }
         attributions.push(AssetAttributionDto {
             symbol: valid_assets[idx].symbol.clone(),
@@ -251,11 +337,11 @@ pub fn run_portfolio_backtest(
             allocated_capital: sleeve_cap,
             net_pnl: rep.metrics.net_profit,
             return_pct: rep.metrics.total_return_pct,
-            sharpe_ratio: rep.metrics.sharpe_ratio,
+            sharpe_ratio: sleeve_sr.zip(ann).map(|(r, a)| r * a),
             max_drawdown_pct: rep.metrics.max_drawdown_pct,
-            win_rate_pct: rep.metrics.win_rate_pct,
+            win_rate_pct: (rep.metrics.total_trades > 0).then_some(rep.metrics.win_rate_pct),
             trades: rep.metrics.total_trades,
-            annualized_vol_pct: asset_ann_vols[idx],
+            annualized_vol_pct: ann.map(|a| asset_vols[idx] * a * 100.),
         });
     }
 
@@ -292,37 +378,17 @@ pub fn run_portfolio_backtest(
     let net_profit = final_equity - cfg.initial_capital;
     let total_return_pct = (net_profit / cfg.initial_capital) * 100.0;
 
-    let mean_r = if port_bar_rets.is_empty() {
-        0.0
-    } else {
-        port_bar_rets.iter().sum::<f64>() / (port_bar_rets.len() as f64)
-    };
-    let std_r = sample_std(&port_bar_rets);
-    let sharpe_ratio = if std_r > 1e-12 {
-        (mean_r / std_r) * (252.0_f64).sqrt()
-    } else {
-        0.0
-    };
-    let downside_sq: f64 = port_bar_rets
-        .iter()
-        .filter(|&&r| r < 0.0)
-        .map(|r| r * r)
-        .sum();
-    let downside_dev = if port_bar_rets.is_empty() {
-        0.0
-    } else {
-        (downside_sq / (port_bar_rets.len() as f64)).sqrt()
-    };
-    let sortino_ratio = if downside_dev > 1e-12 {
-        (mean_r / downside_dev) * (252.0_f64).sqrt()
-    } else {
-        sharpe_ratio
-    };
-
+    let (per_sr, per_sortino) = risk_per_observation(&port_bar_rets);
+    let sharpe_ratio = per_sr.zip(ann).map(|(r, a)| r * a);
+    let sortino_ratio = per_sortino.zip(ann).map(|(r, a)| r * a);
     let hhi: f64 = raw_weights.iter().map(|w| w * w).sum();
     let effective_bets_n = if hhi > 1e-9 { 1.0 / hhi } else { n as f64 };
 
     Ok(PortfolioBacktestReport {
+        calibration_bars,evaluation_bars:aligned_len,common_timestamp_bars:common,original_bars_per_asset,
+        calibration_through_ns:timestamps[calibration_bars-1],evaluated_from_ns:timestamps[calibration_bars],
+        periods_per_year:cfg.periods_per_year,sharpe_per_observation:per_sr,sortino_per_observation:per_sortino,allocation_fraction:vol_pos_fraction,
+        method:"Fixed weights and correlations from preceding, non-overlapping calibration; out-of-sample evaluation on exact shared timestamps. Historical notional return scenario, no FX conversions, live orders or inference about independent bets.".into(),
         initial_capital: cfg.initial_capital,
         final_equity,
         net_profit,
@@ -357,65 +423,61 @@ fn sample_std(xs: &[f64]) -> f64 {
     var.max(0.0).sqrt()
 }
 
-fn compute_correlation_matrix(series: &[Vec<f64>]) -> Vec<Vec<f64>> {
-    let n = series.len();
-    let mut mat = vec![vec![0.0_f64; n]; n];
-    #[allow(clippy::needless_range_loop)]
-    for i in 0..n {
-        mat[i][i] = 1.0;
-        for j in (i + 1)..n {
-            let c = pearson_corr(&series[i], &series[j]);
-            mat[i][j] = c;
-            mat[j][i] = c;
-        }
+fn risk_per_observation(r: &[f64]) -> (Option<f64>, Option<f64>) {
+    if r.len() < 2 {
+        return (None, None);
     }
-    mat
+    let mean = r.iter().sum::<f64>() / (r.len() as f64);
+    let sd = sample_std(r);
+    let downside = (r.iter().map(|r| r.min(0.).powi(2)).sum::<f64>() / (r.len() as f64)).sqrt();
+    (
+        (sd > 1e-14).then(|| mean / sd),
+        (downside > 1e-14).then(|| mean / downside),
+    )
 }
-
-fn pearson_corr(a: &[f64], b: &[f64]) -> f64 {
-    let len = a.len().min(b.len());
-    if len < 3 {
-        return 0.0;
+fn pearson_corr(a: &[f64], b: &[f64]) -> Option<f64> {
+    if a.len() != b.len() || a.len() < 3 {
+        return None;
     }
-    let ma = a[..len].iter().sum::<f64>() / (len as f64);
-    let mb = b[..len].iter().sum::<f64>() / (len as f64);
-    let mut cov = 0.0;
-    let mut va = 0.0;
-    let mut vb = 0.0;
-    for k in 0..len {
-        let da = a[k] - ma;
-        let db = b[k] - mb;
-        cov += da * db;
-        va += da * da;
-        vb += db * db;
+    let n = a.len() as f64;
+    let ma = a.iter().sum::<f64>() / n;
+    let mb = b.iter().sum::<f64>() / n;
+    let (mut cov, mut va, mut vb) = (0., 0., 0.);
+    for (a, b) in a.iter().zip(b) {
+        let x = a - ma;
+        let y = b - mb;
+        cov += x * y;
+        va += x * x;
+        vb += y * y;
     }
     let denom = (va * vb).sqrt();
-    if denom <= 1e-12 {
-        0.0
-    } else {
-        (cov / denom).clamp(-1.0, 1.0)
-    }
+    (denom > 1e-24).then(|| (cov / denom).clamp(-1., 1.))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use candel_core::generate_synthetic_candles;
+    fn fixed_fixture(n: usize, base: f64, step_secs: i64) -> Vec<Candle> {
+        let mut a = candel_core::generate_synthetic_candles(n, base, step_secs);
+        for (i, c) in a.iter_mut().enumerate() {
+            c.timestamp_ns = 1_700_000_000_000_000_000 + i as i64 * 60_000_000_000;
+        }
+        a
+    }
 
     #[test]
     fn multi_asset_portfolio_backtest_computes_risk_parity_weights_and_correlation_matrix() {
         let assets = vec![
             PortfolioAssetSeries {
                 symbol: "NASDAQ:NVDA".to_string(),
-                candles: generate_synthetic_candles(160, 128.0, 202601),
+                candles: fixed_fixture(160, 128.0, 202601),
             },
             PortfolioAssetSeries {
                 symbol: "AMEX:SPY".to_string(),
-                candles: generate_synthetic_candles(160, 580.0, 202602),
+                candles: fixed_fixture(160, 580.0, 202602),
             },
             PortfolioAssetSeries {
                 symbol: "BINANCE:BTCUSDT".to_string(),
-                candles: generate_synthetic_candles(160, 96_000.0, 202603),
+                candles: fixed_fixture(160, 96_000.0, 202603),
             },
         ];
         let script = r#"
@@ -431,8 +493,85 @@ mod tests {
         assert_eq!(rep.correlation_matrix.len(), 3);
         let weight_sum: f64 = rep.asset_attributions.iter().map(|a| a.weight_pct).sum();
         assert!((weight_sum - 100.0).abs() < 1e-5);
-        assert!((rep.correlation_matrix[0][0] - 1.0).abs() < 1e-9);
-        assert!(rep.diversification_ratio >= 1.0);
-        assert_eq!(rep.equity_curve.len(), 160);
+        assert!((rep.correlation_matrix[0][0].unwrap() - 1.0).abs() < 1e-9);
+        assert!(rep.diversification_ratio.unwrap() >= 1.0 - 1e-8);
+        assert_eq!(rep.common_timestamp_bars, 160);
+        assert_eq!(rep.calibration_bars, 53);
+        assert_eq!(rep.equity_curve.len(), 107);
+        assert!(rep.sharpe_ratio.is_none());
+    }
+    #[test]
+    fn missing_sessions_have_no_synthetic_substitutes_and_future_prices_cannot_move_initial_allocations(
+    ) {
+        let mut base = fixed_fixture(120, 100.0, 12);
+        let b = fixed_fixture(120, 80.0, 34);
+        let mk = |a: Vec<Candle>, b: Vec<Candle>| {
+            vec![
+                PortfolioAssetSeries {
+                    symbol: "XTST:A".into(),
+                    candles: a,
+                },
+                PortfolioAssetSeries {
+                    symbol: "XTST:B".into(),
+                    candles: b,
+                },
+            ]
+        };
+        let mut cfg = PortfolioBacktestConfig::default();
+        cfg.initial_capital = 1.;
+        let script = r#"plot(close, "Close")"#;
+        base.remove(75);
+        let x = run_portfolio_backtest(&mk(base.clone(), b.clone()), script, &cfg).unwrap();
+        assert_eq!(x.original_bars_per_asset, [119, 120]);
+        assert_eq!(x.common_timestamp_bars, 119);
+        assert_eq!(x.evaluation_bars, 80);
+        assert!(x
+            .equity_curve
+            .iter()
+            .all(|p| p.timestamp_ns != b[75].timestamp_ns));
+        assert_eq!(x.final_equity, 1.);
+        assert_eq!(x.calibration_through_ns, base[38].timestamp_ns);
+        assert_eq!(x.evaluated_from_ns, base[39].timestamp_ns);
+        for c in &mut base[39..] {
+            c.close = c.high;
+        }
+        let z = run_portfolio_backtest(&mk(base, b.clone()), script, &cfg).unwrap();
+        assert_eq!(
+            x.asset_attributions[0].weight_pct,
+            z.asset_attributions[0].weight_pct
+        );
+        let mut alternate = b.clone();
+        for c in &mut alternate {
+            c.timestamp_ns += 1;
+        }
+        assert!(run_portfolio_backtest(&mk(b, alternate), script, &cfg).is_err());
+    }
+    #[test]
+    fn risk_frequency_constant_series_and_undefined_ratio_are_not_invented() {
+        let mut c = fixed_fixture(75, 90., 4);
+        let same = c[0];
+        for p in &mut c {
+            p.open = same.close;
+            p.high = same.close;
+            p.low = same.close;
+            p.close = same.close;
+        }
+        let holdings = [PortfolioAssetSeries {
+            symbol: "XTST:FLAT".into(),
+            candles: c,
+        }];
+        let mut cfg = PortfolioBacktestConfig {
+            weighting: PortfolioWeightingMode::EqualWeight,
+            ..Default::default()
+        };
+        let r = run_portfolio_backtest(&holdings, r#"plot(close, "Close")"#, &cfg).unwrap();
+        assert_eq!(r.correlation_matrix, vec![vec![None]]);
+        assert_eq!(r.sharpe_per_observation, None);
+        assert_eq!(r.diversification_ratio, None);
+        assert_eq!(r.asset_attributions[0].win_rate_pct, None);
+        cfg.target_annual_vol_pct = Some(18.);
+        assert!(run_portfolio_backtest(&holdings, r#"plot(close, "Close")"#, &cfg).is_err());
+        cfg.periods_per_year = Some(252.);
+        assert!(run_portfolio_backtest(&holdings, r#"plot(close, "Close")"#, &cfg).is_err());
     }
 }
