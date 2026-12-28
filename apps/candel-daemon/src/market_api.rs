@@ -410,68 +410,127 @@ pub(crate) struct CloseQuery {
     provider: String,
     mic: String,
     ticker: String,
-    currency: String,
+    reference: Option<String>,
+    currency: Option<String>,
     #[serde(rename = "type")]
-    kind: String,
+    kind: Option<String>,
 }
 impl CloseQuery {
-    fn candidate(&self) -> Result<candel_feed::SearchHit, (StatusCode, String)> {
-        if self.provider != "twse" {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "select the explicit twse published-close source".into(),
-            ));
+    fn validate(&self) -> Result<bool, (StatusCode, String)> {
+        let bad = |m: &str| (StatusCode::BAD_REQUEST, m.to_owned());
+        if self.provider != "twse" || self.mic != "XTAI" {
+            return Err(bad("select the explicit XTAI TWSE published-close source"));
         }
-        let input = candel_feed::SearchHit {
-            reference_provider: None,
-            symbol: Symbol::new(self.mic.clone(), self.ticker.clone()),
-            exchange_name: "TWSE".into(),
-            kind: self.kind.clone(),
-            currency: Some(self.currency.clone()),
-            name: String::new(),
-            source: "request".into(),
-        };
-        if !candel_feed::twse_eligibility(&input) {
-            return Err((StatusCode::BAD_REQUEST,
-            "select an exact XTAI, TWD, numeric TWSE common stock or ETF; no fallback is available".into()));
+        match self.reference.as_deref() {
+            None => {
+                if self.currency.as_deref() != Some("TWD")
+                    || !matches!(self.kind.as_deref(), Some("Common Stock" | "ETF"))
+                {
+                    return Err(bad(
+                        "select the exact instrument type and TWD unit for this TWSE source",
+                    ));
+                }
+                Ok(false)
+            }
+            Some("openfigi") => {
+                if self.ticker.len() != 4
+                    || self.ticker.starts_with('0')
+                    || !self.ticker.bytes().all(|b| b.is_ascii_digit())
+                    || self.currency.as_deref().is_some_and(|s| s != "TWD")
+                    || self.kind.as_deref().is_some_and(|s| s != "Common Stock")
+                {
+                    return Err(bad("OpenFIGI verification is offered only for exact XTAI four-digit ordinary-stock codes without an alternate type/unit"));
+                }
+                Ok(true)
+            }
+            _ => Err(bad(
+                "unknown reference source; no alternate source was requested",
+            )),
         }
-        Ok(input)
     }
+}
+pub(crate) fn timestamp_ms(seconds: i64) -> Result<i64, (StatusCode, String)> {
+    seconds.checked_mul(1000).filter(|v| *v > 0).ok_or((
+        StatusCode::BAD_GATEWAY,
+        "source timestamp is invalid".to_owned(),
+    ))
 }
 pub(crate) async fn published_close(
     State(state): State<AppState>,
     Query(q): Query<CloseQuery>,
 ) -> Result<Response, (StatusCode, String)> {
-    let candidate = q.candidate()?;
-    let result = state
-        .router
-        .fetch_twse_close(&candidate)
-        .await
-        .map_err(provider_error)?;
-    let timestamp = |s: i64| {
-        s.checked_mul(1000).filter(|v| *v > 0).ok_or((
-            StatusCode::BAD_GATEWAY,
-            "exchange source timestamp is invalid".to_owned(),
-        ))
+    let use_figi = q.validate()?;
+    let symbol = Symbol::new(q.mic.clone(), q.ticker.clone());
+    let (result, extra) = if use_figi {
+        let verified = state
+            .router
+            .fetch_twse_close_via_openfigi(&symbol)
+            .await
+            .map_err(provider_error)?;
+        if verified.reference_provider != "OpenFIGI" || verified.venue_figi.is_empty() {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                "independent venue reference is unavailable".into(),
+            ));
+        }
+        (
+            verified.published,
+            Some(
+                serde_json::json!({"reference_provider":"openfigi","reference_name":verified.reference_name,"official_name":verified.official_name,"venue_figi":verified.venue_figi,
+         "reference_attribution":candel_feed::OPENFIGI_ATTRIBUTION,"reference_url":candel_feed::OPENFIGI_REFERENCE_URL,"reference_use_url":candel_feed::OPENFIGI_USE_URL}),
+            ),
+        )
+    } else {
+        // Submitted metadata is not accepted as proof: the source rechecks exchange reference independently.
+        let candidate = candel_feed::SearchHit {
+            reference_provider: None,
+            symbol: symbol.clone(),
+            exchange_name: "TWSE".into(),
+            kind: q.kind.clone().unwrap_or_default(),
+            currency: q.currency.clone(),
+            name: String::new(),
+            source: "request".into(),
+        };
+        if !candel_feed::twse_eligibility(&candidate) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "select an exact XTAI TWSE common stock or ETF".into(),
+            ));
+        }
+        (
+            state
+                .router
+                .fetch_twse_close(&candidate)
+                .await
+                .map_err(provider_error)?,
+            None,
+        )
     };
-    if result.symbol != candidate.symbol
-        || result.exchange_name != candidate.exchange_name
-        || result.currency != q.currency
-        || result.instrument_type != q.kind
+    if result.symbol != symbol
+        || result.exchange_name != "TWSE"
         || result.mic_code != q.mic
+        || result.currency != "TWD"
+        || q.currency.as_deref().is_some_and(|c| c != result.currency)
+        || q.kind
+            .as_deref()
+            .is_some_and(|k| k != result.instrument_type)
+        || (use_figi && result.instrument_type != "Common Stock")
     {
         return Err((
             StatusCode::BAD_GATEWAY,
             "requested TWSE listing and official record did not match".into(),
         ));
     }
-    let body = serde_json::json!({"schema_version":1,"provider":"TWSE","source":"official_session_close",
+    let mut body = serde_json::json!({"schema_version":1,"provider":"TWSE","source":"official_session_close",
         "listing":{"symbol":result.symbol.ticker,"exchange":result.exchange_name,"mic_code":result.mic_code,
         "currency":result.currency,"instrument_type":result.instrument_type},
         "session_date":result.session_date,"timezone":"Asia/Taipei","close":result.close_decimal,
-        "received_at_ms":timestamp(result.received_at_s)?,"reference_checked_at_ms":timestamp(result.reference_checked_at_s)?,
+        "received_at_ms":timestamp_ms(result.received_at_s)?,"reference_checked_at_ms":timestamp_ms(result.reference_checked_at_s)?,
         "is_intraday":false,"attribution":candel_feed::TWSE_ATTRIBUTION,
         "dataset_url":candel_feed::TWSE_DATASET_URL,"license_url":candel_feed::TWSE_LICENSE_URL});
+    if let (Some(map), Some(serde_json::Value::Object(reference))) = (body.as_object_mut(), extra) {
+        map.extend(reference);
+    }
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
 }
 #[cfg(test)]

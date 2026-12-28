@@ -251,6 +251,10 @@ async fn local_account_status_cookie_restart_revoke_and_owned_sync() {
         "provider=twse&mic=XTAI&ticker=2330&currency=USD&type=Common%20Stock",
         "provider=twse&mic=XTAI&ticker=0050&currency=TWD&type=Options",
         "provider=default&mic=XTAI&ticker=2330&currency=TWD&type=Common%20Stock",
+        "provider=twse&reference=quiet-fallback&mic=XTAI&ticker=1623",
+        "provider=twse&reference=openfigi&mic=XTAI&ticker=0050",
+        "provider=twse&reference=openfigi&mic=ROCO&ticker=1623",
+        "provider=twse&reference=openfigi&mic=XTAI&ticker=1623&currency=USD",
     ] {
         expect(
             node.get(&format!("/api/v1/market/close?{invalid}")),
@@ -778,4 +782,43 @@ async fn public_twse_returns_sourced_dated_closes_not_quotes_or_history() {
             assert!(body.get(omitted).is_none());
         }
     }
+}
+
+#[tokio::test]
+#[ignore = "uses the official TWSE publication and an explicit, read-only public OpenFIGI reference lookup"]
+async fn public_twse_named_reference_price_is_from_exchange_not_openfigi() {
+    let dir = Scratch::new();
+    let node = Node::start(&dir.0, false).await;
+    let v = public_history(
+        node.get("/api/v1/market/close?provider=twse&reference=openfigi&mic=XTAI&ticker=1623"),
+        "TWSE with OpenFIGI reference",
+    )
+    .await;
+    assert_eq!(v["provider"], "TWSE");
+    assert_eq!(v["reference_provider"], "openfigi");
+    assert_eq!(v["source"], "official_session_close");
+    assert_eq!(
+        v["listing"],
+        json!({"symbol":"1623","exchange":"TWSE","mic_code":"XTAI","currency":"TWD","instrument_type":"Common Stock"})
+    );
+    assert!(v["venue_figi"]
+        .as_str()
+        .is_some_and(|s| s.len() == 12 && s.starts_with("BBG")));
+    for k in [
+        "reference_name",
+        "official_name",
+        "reference_attribution",
+        "attribution",
+        "session_date",
+    ] {
+        assert!(v[k].as_str().is_some_and(|s| !s.trim().is_empty()));
+    }
+    assert_eq!(v["reference_url"], candel_feed::OPENFIGI_REFERENCE_URL);
+    assert_eq!(v["reference_use_url"], candel_feed::OPENFIGI_USE_URL);
+    assert_eq!(v["dataset_url"], candel_feed::TWSE_DATASET_URL);
+    assert_eq!(v["is_intraday"], false);
+    assert!(v["reference_checked_at_ms"].as_i64().is_some_and(|t| t > 0));
+    assert!(v["close"]
+        .as_str()
+        .is_some_and(|p| p.parse::<f64>().is_ok_and(|v| v > 0. && v.is_finite())));
 }

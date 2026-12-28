@@ -74,3 +74,7 @@ Keep a backup before moving existing profiles. Stop the node and copy the **whol
 ## Repeatable checks
 
 `cargo test --locked -p candel-daemon --test http_contracts` starts the actual executable with fresh data and loopback verification mail. Extra public-data tests are explicitly ignored by default; run them one at a time with the specific test name and `-- --ignored`. They use the vendor's public demonstration or official TWSE resources, not inherited personal keys. The Python Playwright check in [tests/browser_account_smoke.py](tests/browser_account_smoke.py) exercises registration, offlining, restart and sign-out in a fresh headless browser. No real email, account, brokerage, or trade is needed to run the default checks.
+
+### Independent reference for Taiwan ordinary shares
+
+`GET /api/v1/market/close?provider=twse&reference=openfigi&mic=XTAI&ticker=1623` explicitly requests an unauthenticated public identifier lookup from OpenFIGI and an official Taiwan Stock Exchange published session close. Only the public listing code and market filters are sent, never node accounts or keys. No alternate source is queried automatically. The response separately names the listed issuer, venue-level FIGI, identity source, actual exchange closing session and both attribution links. Unverified currencies, stock types, alternative markets, ETFs and ambiguous mappings are refused in this mode. This is not a last trade, streaming price, order, or price from OpenFIGI.
