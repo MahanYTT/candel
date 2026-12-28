@@ -879,10 +879,8 @@ fn dispatch_method(method: &str, params: serde_json::Value) -> Result<serde_json
                 #[serde(default)]
                 id: Option<String>,
                 title: String,
-                #[serde(default)]
-                author: Option<String>,
-                #[serde(default)]
-                version: Option<String>,
+                author: String,
+                version: String,
                 #[serde(default)]
                 kind: Option<QuantHubKind>,
                 #[serde(default)]
@@ -890,18 +888,12 @@ fn dispatch_method(method: &str, params: serde_json::Value) -> Result<serde_json
                 #[serde(default)]
                 tags: Vec<String>,
                 source_code: String,
-                #[serde(default)]
-                oos_sharpe: Option<f64>,
-                #[serde(default)]
-                oos_return_pct: Option<f64>,
-                #[serde(default)]
-                max_drawdown_pct: Option<f64>,
-                #[serde(default)]
-                win_rate_pct: Option<f64>,
-                #[serde(default)]
-                deflated_sharpe_pct: Option<f64>,
-                #[serde(default)]
-                dataset_tag: Option<String>,
+                oos_sharpe: f64,
+                oos_return_pct: f64,
+                max_drawdown_pct: f64,
+                win_rate_pct: f64,
+                deflated_sharpe_pct: f64,
+                dataset_tag: String,
             }
             let req: HubPubReq = serde_json::from_value(params)
                 .map_err(|e| format!("hub_publish parse error: {e}"))?;
@@ -921,32 +913,40 @@ fn dispatch_method(method: &str, params: serde_json::Value) -> Result<serde_json
                     QuantHubKind::CandelStrategy
                 }
             });
+            // The archive is an isolated in-memory lab, not a publisher, a verified
+            // identity, or a performance oracle. Never manufacture an author, return or
+            // verified badge. Numeric values are publisher-supplied and not independently audited.
+            if !req.oos_sharpe.is_finite()
+                || !req.oos_return_pct.is_finite()
+                || ![
+                    req.max_drawdown_pct,
+                    req.win_rate_pct,
+                    req.deflated_sharpe_pct,
+                ]
+                .into_iter()
+                .all(|n| n.is_finite() && (0.0..=100.0).contains(&n))
+            {
+                return Err(
+                    "Supply finite metrics and valid measured percentages from your named dataset."
+                        .into(),
+                );
+            }
             let pkg = QuantHubPackage::new_signed(
-                if slug.is_empty() {
-                    "custom-quant-strategy".to_string()
-                } else {
-                    slug
-                },
+                slug,
                 req.title,
-                req.author.unwrap_or_else(|| "candel-trader".into()),
-                req.version.unwrap_or_else(|| "1.0.0".into()),
+                req.author,
+                req.version,
                 kind,
-                req.description.unwrap_or_else(|| {
-                    "Published from Candel Script Studio with SHA-256 integrity manifest.".into()
-                }),
-                if req.tags.is_empty() {
-                    vec!["Community".into(), "Verified".into()]
-                } else {
-                    req.tags
-                },
+                req.description.unwrap_or_default(),
+                req.tags,
                 req.source_code,
                 TearSheetBadge {
-                    oos_sharpe: req.oos_sharpe.unwrap_or(1.55),
-                    oos_return_pct: req.oos_return_pct.unwrap_or(18.4),
-                    max_drawdown_pct: req.max_drawdown_pct.unwrap_or(5.2),
-                    win_rate_pct: req.win_rate_pct.unwrap_or(58.0),
-                    deflated_sharpe_pct: req.deflated_sharpe_pct.unwrap_or(81.0),
-                    dataset_tag: req.dataset_tag.unwrap_or_else(|| "Live-WalkForward".into()),
+                    oos_sharpe: req.oos_sharpe,
+                    oos_return_pct: req.oos_return_pct,
+                    max_drawdown_pct: req.max_drawdown_pct,
+                    win_rate_pct: req.win_rate_pct,
+                    deflated_sharpe_pct: req.deflated_sharpe_pct,
+                    dataset_tag: req.dataset_tag,
                 },
             );
             let mut eng = engine_mutex().lock().map_err(|_| "mutex poisoned")?;
@@ -1666,7 +1666,46 @@ mod tests {
             serde_json::from_str(&invoke_json_str(r#"{"method":"hub_list","params":{}}"#))
                 .expect("hub json");
         assert_eq!(hub_resp["ok"], true);
-        assert!(hub_resp["result"].as_array().unwrap().len() >= 4);
+        // A brand new engine has no independently submitted packages or measured returns.
+        assert_eq!(hub_resp["result"], serde_json::json!([]));
+        let input = serde_json::json!({"id":"qa-local","title":"QA fixture","author":"Fixture author","version":"fixture-1",
+            "source_code":"fixture source","oos_sharpe":0.0,"oos_return_pct":-4.0,"max_drawdown_pct":5.0,
+            "win_rate_pct":0.0,"deflated_sharpe_pct":50.0,"dataset_tag":"synthetic unit test only"});
+        let submit = |params: &serde_json::Value| {
+            serde_json::from_str::<serde_json::Value>(&invoke_json_str(
+                &serde_json::json!({"method":"hub_publish","params":params}).to_string(),
+            ))
+            .unwrap()
+        };
+        for field in [
+            "author",
+            "version",
+            "oos_sharpe",
+            "oos_return_pct",
+            "max_drawdown_pct",
+            "win_rate_pct",
+            "deflated_sharpe_pct",
+            "dataset_tag",
+        ] {
+            let mut missing = input.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert_eq!(submit(&missing)["ok"], false, "{field} cannot be invented");
+        }
+        let mut bad = input.clone();
+        bad["win_rate_pct"] = serde_json::json!(101.0);
+        assert_eq!(submit(&bad)["ok"], false);
+        let accepted = submit(&input);
+        assert_eq!(accepted["ok"], true);
+        assert_eq!(accepted["result"]["tags"], serde_json::json!([]));
+        assert_eq!(accepted["result"]["tear_sheet"]["oos_return_pct"], -4.0);
+        assert_eq!(accepted["result"]["returns_independently_verified"], false);
+        assert_eq!(
+            accepted["result"]["publisher_identity_externally_verified"],
+            false
+        );
+        let listed: serde_json::Value =
+            serde_json::from_str(&invoke_json_str(r#"{"method":"hub_list","params":{}}"#)).unwrap();
+        assert_eq!(listed["result"].as_array().unwrap().len(), 1);
 
         let seal_resp: serde_json::Value = serde_json::from_str(&invoke_json_str(
             r#"{"method":"sync_seal","params":{"passphrase":"candel-v3-secret-pass","active_symbol":"BINANCE:BTCUSDT"}}"#,
