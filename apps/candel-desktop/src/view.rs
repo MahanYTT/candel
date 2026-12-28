@@ -110,7 +110,7 @@ impl Terminal {
         self.active_match = None;
         self.match_rows.clear();
         self.search_warning = None;
-        self.search_note = "Loading SEC directory.".into();
+        self.search_note = "Loading the selected local listing file.".into();
         let router = self.router.clone();
         let job = self.runtime.spawn(async move {
             router
@@ -131,6 +131,23 @@ impl Terminal {
                 }
             });
         }).detach();
+    }
+    fn find_reference_pricing(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        use gpui::EntityInputHandler;
+        let Some(hit) = self.listing.as_ref() else {
+            return;
+        };
+        let ticker = hit.symbol.ticker.clone();
+        self.show_search(w, cx);
+        self.search.update(cx, |field, cx| {
+            field.reset(w, cx);
+            field.replace_text_in_range(None, &ticker, w, cx);
+        });
+        if self.imported_directory {
+            self.clear_directory_file(cx);
+        } else {
+            self.lookup(ticker, cx);
+        }
     }
     fn clear_directory_file(&mut self, cx: &mut Context<Self>) {
         self.directory.stop();
@@ -182,7 +199,7 @@ impl Terminal {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open SEC company_tickers_exchange.json".into()),
+            prompt: Some("Open SEC JSON or NasdaqTrader TXT".into()),
         });
         cx.spawn(async move |entity, cx| match response.await {
             Ok(Ok(Some(paths))) => {
@@ -412,7 +429,7 @@ impl Terminal {
                 row()
                     .gap_2()
                     .child(
-                        button("sec-file", "Import SEC index", false)
+                        button("sec-file", "Import listing file", false)
                             .when(!self.imported_directory, |e| {
                                 e.track_focus(&self.modal_last)
                             })
@@ -433,6 +450,10 @@ impl Terminal {
     fn welcome(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let loading = self.fetch.task.is_some();
         let problem = !self.data_error.is_empty();
+        let reference_only = self
+            .listing
+            .as_ref()
+            .is_some_and(|h| !Self::history_allowed(h));
         let pinned = self.listing.as_ref().is_some_and(|h| {
             self.watch
                 .iter()
@@ -440,6 +461,8 @@ impl Terminal {
         });
         let title = if loading {
             "Loading history…"
+        } else if reference_only {
+            "Directory record"
         } else if problem {
             "History unavailable"
         } else {
@@ -458,8 +481,9 @@ impl Terminal {
             .child(bold(title).text_size(px(27.)).line_height(px(34.)))
             .child(div().text_color(rgb(if problem{0xffb594}else{DIM})).line_height(px(21.)).child(detail))
             .when(!loading,|e|e.child(row().gap_2().flex_wrap()
-                .when(problem && self.listing.is_some() && self.timeframe!=Timeframe::Days(1),|e|e.child(button("daily","Daily",true).on_click(cx.listener(|this,_,_,cx|this.load(Timeframe::Days(1),cx)))))
-                .when(problem&&(self.listing.is_some()||self.local_path.is_some()),|e|e.child(primary("retry","Retry").on_click(cx.listener(|this,_,_,cx|this.load(this.timeframe,cx)))))
+                .when(problem && !reference_only && self.listing.is_some() && self.timeframe!=Timeframe::Days(1),|e|e.child(button("daily","Daily",true).on_click(cx.listener(|this,_,_,cx|this.load(Timeframe::Days(1),cx)))))
+                .when(problem&&!reference_only&&(self.listing.is_some()||self.local_path.is_some()),|e|e.child(primary("retry","Retry").on_click(cx.listener(|this,_,_,cx|this.load(this.timeframe,cx)))))
+                .when(reference_only,|e|e.child(button("verify-listed-ticker","Find priced listing",true).on_click(cx.listener(|s,_,w,cx|s.find_reference_pricing(w,cx)))))
                 .child(primary("focus-search","Find listing").on_click(cx.listener(|this,_,w,cx|this.show_search(w,cx))))
                 .when(!problem,|e|e.child(button("coinbase","Load Coinbase BTC-USD",false).on_click(cx.listener(|this,_,w,cx|{
                     use gpui::EntityInputHandler;
@@ -769,7 +793,7 @@ impl Terminal {
                 "enter" if !self.results_open && !typing && self.desk.panel == Panel::Objects => {
                     self.apply_layout(cx)
                 }
-                "o" => self.import(cx),
+                "o" if !m.shift => self.import(cx),
                 "z" if !typing => {
                     self.edit_chart(if m.shift { Action::Redo } else { Action::Undo }, cx)
                 }
@@ -1009,7 +1033,7 @@ impl Terminal {
                             })
                             .map(|(i, tf)| {
                                 let selected = tf == self.timeframe;
-                                let supported = source.as_ref().is_some_and(|sym|candel_feed::supports_timeframe(sym,tf));
+                                let supported = self.listing.as_ref().is_some_and(Self::history_allowed) && source.as_ref().is_some_and(|sym|candel_feed::supports_timeframe(sym,tf));
                                 tab(("interval", i), tf.label().replace('h', "H"), selected)
                                     .h(px(24.))
                                     .px(px(5.5))
@@ -1472,8 +1496,36 @@ impl Terminal {
             .gap_3()
             .p_3();
         let Some(c) = self.chart.as_ref() else {
-            if p == Panel::Details && self.equity_listing().is_some() {
-                return frame.child(panel.child(self.quote_panel(cx)));
+            if p == Panel::Details {
+                if let Some(hit) = self.listing.as_ref() {
+                    let pane = panel
+                        .child(bold(hit.symbol.to_string()))
+                        .child(muted(if hit.name.is_empty() {
+                            "Name not supplied".into()
+                        } else {
+                            hit.name.clone()
+                        }))
+                        .child(muted(format!(
+                            "{} · {} · {}",
+                            hit.exchange_name,
+                            if hit.kind.is_empty() {
+                                "Classification not supplied"
+                            } else {
+                                &hit.kind
+                            },
+                            hit.currency.as_deref().unwrap_or("Currency not supplied")
+                        )))
+                        .child(muted(hit.source.clone()));
+                    return frame.child(if self.equity_listing().is_some() {
+                        pane.child(self.quote_panel(cx))
+                    } else {
+                        pane.child(muted(Self::reference_notice(hit))).child(
+                            button("details-find-priced", "Find priced listing", false).on_click(
+                                cx.listener(|s, _, w, cx| s.find_reference_pricing(w, cx)),
+                            ),
+                        )
+                    });
+                }
             }
             return frame.child(
                 panel
@@ -1775,6 +1827,15 @@ impl Terminal {
     }
 
     fn interval_picker(&self, cx: &mut Context<Self>) -> Div {
+        if self
+            .listing
+            .as_ref()
+            .is_some_and(|h| !Self::history_allowed(h))
+        {
+            return col().child(muted(
+                "This directory source does not supply chart intervals.",
+            ));
+        }
         if self.local_path.is_some() {
             return col().gap_1().child(bold("Observation times")).child(muted(
                 self.chart
@@ -1910,11 +1971,11 @@ impl Terminal {
             .gap_2();
         if key == Drawer::Data {
             content=content.child(row().gap_2().flex_wrap().child(button("data-csv","OHLCV CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
-                .child(button("data-sec","SEC directory",false).on_click(cx.listener(|s,_,_,cx|s.open_directory_file(cx))))
+                .child(button("data-sec","Import listing file",false).on_click(cx.listener(|s,_,_,cx|s.open_directory_file(cx))))
                 .when(self.listing.is_some()||self.local_path.is_some(),|e|e.child(button("data-reload","Reload",false).on_click(cx.listener(|s,_,_,cx|s.load(s.timeframe,cx))))))
                 .child(self.interval_picker(cx))
                 .child(button("drawer-market-access","Market data access",false).on_click(cx.listener(|s,_,w,cx|s.open_market_access(w,cx))))
-                .child(muted("CSV: session dates or exact timestamped OHLCV observations, as supplied. SEC files contain directory listings, not prices. Provider data coverage varies by venue."))
+                .child(muted("CSV: session dates or exact timestamped OHLCV observations, as supplied. SEC JSON and NasdaqTrader symbol TXT contain directory records, not prices. Provider data coverage varies by venue."))
                 .child(muted("Alt R: replay · Ctrl S: save layout · Ctrl Shift O: open layout · Ctrl Enter: apply preview"))
                 .child(muted("Ctrl K: find · Ctrl O: CSV · Ctrl J: Copilot · Alt D: details · Ctrl Shift M: market access · Ctrl Z / Y: undo / redo · Esc: cancel"));
         } else if let Some(c) = &self.chart {

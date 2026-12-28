@@ -65,7 +65,8 @@ async fn exercise(handle: WindowId, cx: &mut AsyncApp) -> Result<Value, String> 
             s.chart.is_none()
                 && s.router.stock_key_source().ok()
                     == Some(candel_feed::StockKeySource::NotConfigured)
-                && s.data_error == candel_feed::FeedError::MissingKey.to_string()
+                && (s.data_error == candel_feed::FeedError::MissingKey.to_string()
+                    || s.data_error.contains("directory record"))
         })
         .unwrap_or(false);
     if !no_history {

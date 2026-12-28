@@ -123,7 +123,11 @@ impl Terminal {
         self.market_ui.quote_lane.stop();
         self.market_ui.quote = None;
         self.market_ui.quote_error.clear();
-        if self.equity_listing().is_some() && self.history_request != HistoryRequest::Import {
+        if self
+            .equity_listing()
+            .is_some_and(|h| h.market_provider_id() == Some("twelve"))
+            && self.history_request != HistoryRequest::Import
+        {
             self.fetch.stop();
             self.data_error =
                 "Market data access changed. Retry to fetch history with the current setting."
@@ -165,13 +169,17 @@ impl Terminal {
     pub(super) fn equity_listing(&self) -> Option<&SearchHit> {
         self.listing
             .as_ref()
-            .filter(|h| candel_feed::classify_symbol(&h.symbol).is_equity())
+            .filter(|h| h.market_provider_id() == Some("twelve") || Self::twse_allowed(h))
     }
     fn fetch_quote(&mut self, cx: &mut Context<Self>) {
         if self.market_ui.quote_lane.task.is_some() {
             return;
         }
-        let Some(hit) = self.equity_listing().cloned() else {
+        let Some(hit) = self
+            .equity_listing()
+            .filter(|h| h.market_provider_id() == Some("twelve"))
+            .cloned()
+        else {
             return;
         };
         let expected = hit.clone();
@@ -222,10 +230,22 @@ impl Terminal {
     pub(super) fn quote_panel(&self, cx: &mut Context<Self>) -> Div {
         let busy = self.market_ui.quote_lane.task.is_some();
         let q = self.market_ui.quote.as_ref();
+        if !self
+            .equity_listing()
+            .is_some_and(|h| h.market_provider_id() == Some("twelve"))
+        {
+            return if self.equity_listing().is_some_and(Self::twse_allowed) {
+                self.twse_panel(cx)
+            } else {
+                col().child(muted(
+                    "No priced quote source is verified for this directory record.",
+                ))
+            };
+        }
         let mut panel = col()
             .gap_2()
             .pt_2()
-            .when(self.equity_listing().is_some_and(candel_feed::twse_eligibility),|p|p.child(self.twse_panel(cx)))
+            .when(self.equity_listing().is_some_and(Self::twse_allowed),|p|p.child(self.twse_panel(cx)))
             .child(bold("Twelve Data daily quote"))
             .child(muted(
             "Requested separately from chart history. Nothing streams or refreshes automatically.",
@@ -318,7 +338,7 @@ impl Terminal {
         }
         let Some(hit) = self
             .equity_listing()
-            .filter(|h| candel_feed::twse_eligibility(h))
+            .filter(|h| Self::twse_allowed(h))
             .cloned()
         else {
             return;
@@ -337,7 +357,7 @@ impl Terminal {
         cx.spawn(async move|entity,cx|{
             let outcome=job.await.unwrap_or_else(|_|Err("Exchange close request interrupted.".into()));
             let _=entity.update(cx,|s,cx|{
-                if !s.market_ui.twse_lane.finish(id) || !s.equity_listing().is_some_and(|h|candel_feed::twse_eligibility(h)&&crate::watchlist::same_listing(h,&expected)){return;}
+                if !s.market_ui.twse_lane.finish(id) || !s.equity_listing().is_some_and(|h|Self::twse_allowed(h)&&crate::watchlist::same_listing(h,&expected)){return;}
                 match outcome {
                     Ok(q) if q.symbol==expected.symbol && q.mic_code==expected.symbol.exchange && Some(q.currency.as_str())==expected.currency.as_deref() && q.instrument_type==expected.kind => s.market_ui.twse=Some(q),
                     Ok(_)=>s.market_ui.twse_error="The public source returned another listing, type or currency. Close withheld.".into(),

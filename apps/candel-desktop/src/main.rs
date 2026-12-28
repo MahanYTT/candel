@@ -327,12 +327,36 @@ impl Terminal {
         .detach();
     }
 
+    fn history_allowed(hit: &SearchHit) -> bool {
+        use candel_feed::ReferenceProvider as P;
+        hit.market_provider_id() == Some("twelve")
+            || matches!(
+                (
+                    hit.reference_provider.as_ref(),
+                    hit.symbol.exchange.as_str()
+                ),
+                (Some(P::Coinbase), "COINBASE") | (Some(P::Binance), "BINANCE")
+            )
+    }
+    fn twse_allowed(hit: &SearchHit) -> bool {
+        matches!(hit.market_provider_id(), Some("twelve" | "twse"))
+            && candel_feed::twse_eligibility(hit)
+    }
+    fn reference_notice(hit: &SearchHit) -> String {
+        let currency = hit.currency.as_deref().unwrap_or("not supplied");
+        let extra = if Self::twse_allowed(hit) {
+            " An official Taiwan Stock Exchange published close is available under Details."
+        } else {
+            ""
+        };
+        format!("This directory record identifies {} ({}; currency {}). Its source does not verify a priced chart. No price request was sent. Open a matching market-data listing to check history.{}",hit.symbol,if hit.kind.is_empty(){"classification not supplied"}else{&hit.kind},currency,extra)
+    }
     fn open_listing(&mut self, hit: SearchHit, cx: &mut Context<Self>) {
-        if !self
-            .listing
-            .as_ref()
-            .is_some_and(|prior| prior.symbol == hit.symbol && prior.currency == hit.currency)
-        {
+        if !self.listing.as_ref().is_some_and(|prior| {
+            prior.symbol == hit.symbol
+                && prior.currency == hit.currency
+                && prior.reference_provider == hit.reference_provider
+        }) {
             self.market_ui.clear_quote();
         }
         self.listing = Some(hit);
@@ -517,6 +541,23 @@ impl Terminal {
                 return;
             }
             self.read_csv(path, HistoryRequest::Refresh, cx);
+            return;
+        }
+        if let Some(hit) = requested.as_ref().filter(|h| !Self::history_allowed(h)) {
+            // Listing identity is not a paid-data authorization or a price.
+            // No provider task is created for directory-only or legacy records.
+            self.fetch.stop();
+            self.directory.stop();
+            self.results_open = false;
+            self.invalidate();
+            self.desk.reset_tool();
+            self.desk.playing = false;
+            self.forget_displayed_chart();
+            self.desk.recalc = true;
+            self.history_request = HistoryRequest::Replace;
+            self.timeframe = tf;
+            self.data_error = Self::reference_notice(hit);
+            cx.notify();
             return;
         }
         let key = if let Some(hit) = &requested {
