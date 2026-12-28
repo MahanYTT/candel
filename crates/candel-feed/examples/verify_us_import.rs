@@ -23,6 +23,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         ..MarketRouter::default()
     };
     let mut reports = Vec::new();
+    let mut union = BTreeSet::new();
     for path in paths {
         let n = router.load_listing_directory(Path::new(path)).await?;
         let mut identities = BTreeSet::new();
@@ -71,6 +72,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
         }
         assert_eq!(n, identities.len());
+        union.extend(identities);
         let stocks = router
             .browse_directory(BrowseKind::Stocks, 0, 100)
             .await?
@@ -86,6 +88,40 @@ async fn main() -> Result<(), Box<dyn Error>> {
             report["identities"] = Value::Array(data);
         }
         reports.push(report);
+    }
+    if paths.len() == 2 {
+        let paths = paths
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect::<Vec<_>>();
+        let count = router.load_listing_directories(&paths).await?;
+        assert_eq!(count, union.len());
+        let mut both = BTreeSet::new();
+        for p in 0..count.div_ceil(100) {
+            let b = router.browse_directory(BrowseKind::All, p, 100).await?;
+            assert_eq!(b.sources.len(), 2);
+            assert_eq!(b.total, count);
+            for h in b.hits {
+                assert_eq!(h.market_provider_id(), Some("reference"));
+                assert!(h.currency.is_none() && both.insert((h.symbol.exchange, h.symbol.ticker)));
+            }
+        }
+        assert_eq!(union, both);
+        // Reject two snapshots of the same file without replacing current combined result.
+        assert!(router
+            .load_listing_directories(&[paths[0].clone(), paths[0].clone()])
+            .await
+            .is_err());
+        assert_eq!(
+            router
+                .browse_directory(BrowseKind::All, 0, 100)
+                .await?
+                .total,
+            count
+        );
+        for report in &mut reports {
+            report["pair_union_verified"] = json!(count);
+        }
     }
     println!("{}", serde_json::to_string(&reports)?);
     Ok(())

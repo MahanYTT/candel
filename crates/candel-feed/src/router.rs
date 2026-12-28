@@ -150,6 +150,14 @@ impl MarketRouter {
     pub async fn load_listing_directory(&self, path: &std::path::Path) -> Result<usize, FeedError> {
         self.stocks.load_sec_directory(path).await
     }
+    /// Atomically load one local SEC file, one official-format US file, or both
+    /// complementary US files. No directory is replaced on parse failure.
+    pub async fn load_listing_directories(
+        &self,
+        paths: &[std::path::PathBuf],
+    ) -> Result<usize, FeedError> {
+        self.stocks.load_listing_directories(paths).await
+    }
     /// Compatibility with existing users of the original SEC-only picker.
     pub async fn load_sec_directory(&self, path: &std::path::Path) -> Result<usize, FeedError> {
         self.load_listing_directory(path).await

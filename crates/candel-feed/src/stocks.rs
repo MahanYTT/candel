@@ -6,11 +6,10 @@
 
 use crate::{
     catalog_cache::ReferenceCache,
-    us_reference::LocalDirectory,
     search::{
-        currency_code, equity_kind, valid_exchange, valid_mic, valid_ticker, Query,
-        SearchResults,
+        currency_code, equity_kind, valid_exchange, valid_mic, valid_ticker, Query, SearchResults,
     },
+    us_reference::LocalDirectory,
     validated::malformed,
     FeedError, LoadedSeries, ObservedStockHistory, SearchHit,
 };
@@ -36,6 +35,7 @@ const KEY: &str = "TWELVE_DATA_API_KEY";
 struct Cache {
     reference: ReferenceCache,
     imported: Option<Arc<LocalDirectory>>,
+    import_generation: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -341,35 +341,75 @@ impl StocksFeed {
         &self,
         path: &std::path::Path,
     ) -> Result<usize, FeedError> {
-        let path = path.to_owned();
+        self.load_listing_directories(&[path.to_owned()]).await
+    }
+    pub(crate) async fn load_listing_directories(
+        &self,
+        paths: &[std::path::PathBuf],
+    ) -> Result<usize, FeedError> {
+        if !(1..=2).contains(&paths.len()) {
+            return Err(malformed(
+                "choose one local SEC file or one/two complementary NasdaqTrader files",
+            ));
+        }
+        let generation = {
+            let mut cache = self.cache.lock().await;
+            cache.import_generation = cache.import_generation.wrapping_add(1);
+            cache.import_generation
+        };
+        let paths = paths.to_owned();
         let directory = tokio::task::spawn_blocking(move || {
             use std::{fs::File, io::Read};
             const CAP: u64 = 8 * 1024 * 1024;
-            let file = File::open(path).map_err(|_| malformed("cannot open local directory file"))?;
-            let meta = file
-                .metadata()
-                .map_err(|_| malformed("cannot inspect local directory file"))?;
-            if !meta.is_file() || meta.len() > CAP {
-                return Err(malformed("expected SEC JSON or NasdaqTrader TXT up to 8 MiB"));
+            let read = |path: &std::path::Path| -> Result<LocalDirectory, FeedError> {
+                let stat = std::fs::metadata(path)
+                    .map_err(|_| malformed("cannot inspect local directory file"))?;
+                if !stat.is_file() || stat.len() > CAP {
+                    return Err(malformed(
+                        "expected regular SEC JSON or NasdaqTrader TXT up to 8 MiB per file",
+                    ));
+                }
+                let file =
+                    File::open(path).map_err(|_| malformed("cannot open local directory file"))?;
+                let meta = file
+                    .metadata()
+                    .map_err(|_| malformed("cannot inspect local directory file"))?;
+                if !meta.is_file() || meta.len() > CAP {
+                    return Err(malformed("local directory file changed or exceeds 8 MiB"));
+                }
+                let mut raw = Vec::new();
+                file.take(CAP + 1)
+                    .read_to_end(&mut raw)
+                    .map_err(|_| malformed("cannot read local directory file"))?;
+                if raw.len() as u64 > CAP {
+                    return Err(malformed("local directory file exceeds 8 MiB"));
+                }
+                LocalDirectory::parse(&raw)
+            };
+            let first = read(&paths[0])?;
+            if paths.len() == 2 {
+                LocalDirectory::pair(first, read(&paths[1])?)
+            } else {
+                Ok(first)
             }
-            let mut raw = Vec::new();
-            file.take(CAP + 1)
-                .read_to_end(&mut raw)
-                .map_err(|_| malformed("cannot read local directory file"))?;
-            if raw.len() as u64 > CAP {
-                return Err(malformed("local directory file exceeds 8 MiB"));
-            }
-            LocalDirectory::parse(&raw)
         })
         .await
         .map_err(|_| malformed("local directory import failed"))??;
         let size = directory.len();
-        self.cache.lock().await.imported = Some(Arc::new(directory));
+        let mut cache = self.cache.lock().await;
+        // A slower, older chooser or a cancelled import cannot overwrite a newer selection.
+        if cache.import_generation != generation {
+            return Err(malformed(
+                "this directory import was superseded by a newer selection",
+            ));
+        }
+        cache.imported = Some(Arc::new(directory));
         Ok(size)
     }
-
     pub(crate) async fn clear_local_directory(&self) -> bool {
-        self.cache.lock().await.imported.take().is_some()
+        let mut cache = self.cache.lock().await;
+        cache.import_generation = cache.import_generation.wrapping_add(1);
+        cache.imported.take().is_some()
     }
 
     pub(crate) async fn discover(&self, query: Query) -> Result<SearchResults, FeedError> {

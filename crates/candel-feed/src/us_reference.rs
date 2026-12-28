@@ -40,6 +40,14 @@ impl LocalDirectory {
         }
         UsDirectory::parse(s).map(Self::Us)
     }
+    pub fn pair(first: Self, second: Self) -> Result<Self, FeedError> {
+        match (first, second) {
+            (Self::Us(a), Self::Us(b)) => UsDirectory::pair(a, b).map(Self::Us),
+            _ => Err(malformed(
+                "choose one SEC file, or one Nasdaq-listed and one other-listed US file together",
+            )),
+        }
+    }
     pub fn len(&self) -> usize {
         match self {
             Self::Sec(d) => d.len(),
@@ -181,12 +189,8 @@ impl Row {
 pub(crate) struct UsDirectory {
     rows: Vec<Row>,
     scope: &'static str,
-    source_id: &'static str,
-    created: String,
+    reports: Vec<DirectorySource>,
     raw: usize,
-    tests: usize,
-    skipped: usize,
-    conflicts: usize,
 }
 impl UsDirectory {
     fn parse(text: &str) -> Result<Self, FeedError> {
@@ -316,19 +320,51 @@ impl UsDirectory {
         if rows.is_empty() {
             return Err(malformed("no identifiable non-test listings in this file"));
         }
+        let note=format!("User-selected file; publisher-reported creation {created} (timezone not supplied). No prices or currencies in this file. {tests} test issues excluded, {skipped} unmapped rows, {conflicts} conflicting identities withheld.");
+        let report = DirectorySource {
+            id: source_id,
+            label: scope,
+            state: DirectorySourceState::Imported,
+            // Publisher's local *file creation day*, not trade/session day or UTC retrieval.
+            retrieved_unix_ms: None,
+            as_of_date: Some(created[..10].to_owned()),
+            raw_rows: Some(raw),
+            identifiable_rows: Some(rows.len()),
+            warning: Some(note),
+        };
         Ok(Self {
             rows,
             scope,
-            source_id,
-            created,
+            reports: vec![report],
             raw,
-            tests,
-            skipped,
-            conflicts,
         })
     }
+    fn pair(mut a: Self, mut b: Self) -> Result<Self, FeedError> {
+        if a.reports.len() != 1 || b.reports.len() != 1 || a.reports[0].id == b.reports[0].id {
+            return Err(malformed("choose one Nasdaq-listed and one other-listed file, not two versions of the same directory"));
+        }
+        // Each format's supported MIC set is disjoint. Preserve literal identifiers,
+        // per-source creation clocks and independent registry notes, with one stable order.
+        a.raw += b.raw;
+        a.scope = "Imported US listing directories";
+        a.rows.append(&mut b.rows);
+        a.rows.sort_by(|x, y| {
+            x.hit
+                .symbol
+                .ticker
+                .cmp(&y.hit.symbol.ticker)
+                .then_with(|| x.hit.symbol.exchange.cmp(&y.hit.symbol.exchange))
+        });
+        a.reports.append(&mut b.reports);
+        a.reports.sort_by_key(|r| r.id);
+        Ok(a)
+    }
     fn note(&self) -> String {
-        format!("User-selected file; publisher-reported creation {} (timezone not supplied). No prices or currencies in this file. {} test issues excluded, {} unmapped rows, {} conflicting identities withheld.",self.created,self.tests,self.skipped,self.conflicts)
+        self.reports
+            .iter()
+            .map(|r| format!("{}: {}", r.label, r.warning.as_deref().unwrap_or("")))
+            .collect::<Vec<_>>()
+            .join(" | ")
     }
     fn matches<'a>(&'a self, q: &Query, k: BrowseKind) -> Vec<(u8, &'a SearchHit)> {
         let mut rows: Vec<_> = self
@@ -393,18 +429,7 @@ impl UsDirectory {
             warning: Some(n.clone()),
             partial: false,
             stale: false,
-            sources: vec![DirectorySource {
-                id: self.source_id,
-                label: self.scope,
-                state: DirectorySourceState::Imported,
-                retrieved_unix_ms: None,
-                // Source column is file-creation local date, never a trade/session date
-                // or a claimed UTC retrieval instant. Full local stamp is retained above.
-                as_of_date: Some(self.created[..10].to_owned()),
-                raw_rows: Some(self.raw),
-                identifiable_rows: Some(self.rows.len()),
-                warning: Some(n),
-            }],
+            sources: self.reports.clone(),
         }
     }
 }
@@ -435,6 +460,77 @@ mod tests {
         assert!(d.browse(None, BrowseKind::All, 0, 2).sources[0]
             .retrieved_unix_ms
             .is_none());
+    }
+    #[tokio::test]
+    async fn two_files_browse_search_aliases_and_atomic_failure() {
+        let listed = format!("{LISTED}\nQQ|Q Holdings Common Stock|Q|N|N|100|N|N\nQETF|Exchange Fund|S|N|N|100|Y|N\nFile Creation Time: 1202202614:30|||||||\n");
+        let d = tempfile::tempdir().unwrap();
+        let other = d.path().join("otherlisted.txt");
+        let nas = d.path().join("nasdaqlisted.txt");
+        let bad = d.path().join("truncated.txt");
+        std::fs::write(&other, O).unwrap();
+        std::fs::write(&nas, listed).unwrap();
+        std::fs::write(&bad, LISTED).unwrap();
+        let router = crate::MarketRouter {
+            stocks: crate::StocksFeed::with_reference_cache(None),
+            ..Default::default()
+        };
+        let paths = [nas.clone(), other.clone()];
+        assert_eq!(router.load_listing_directories(&paths).await.unwrap(), 5);
+        let all = router
+            .browse_directory(BrowseKind::All, 0, 1)
+            .await
+            .unwrap();
+        assert_eq!(all.total, 5);
+        assert_eq!(all.sources.len(), 2);
+        assert!(all.sources.iter().all(|s| s.retrieved_unix_ms.is_none()));
+        assert_eq!(all.sources[0].as_of_date.as_deref(), Some("2026-12-02"));
+        assert_eq!(all.sources[1].as_of_date.as_deref(), Some("2026-12-01"));
+        assert_eq!(
+            router
+                .browse_directory(BrowseKind::Stocks, 0, 1)
+                .await
+                .unwrap()
+                .total,
+            2
+        );
+        assert_eq!(
+            router
+                .browse_directory(BrowseKind::Etfs, 1, 1)
+                .await
+                .unwrap()
+                .total,
+            2
+        );
+        let alias = router
+            .query_directory("TXSE:QApB", BrowseKind::All, 0, 100)
+            .await
+            .unwrap();
+        assert_eq!(alias.total, 1);
+        assert_eq!(alias.hits[0].symbol.ticker, "QA$B");
+        assert_eq!(alias.hits[0].market_provider_id(), Some("reference"));
+        assert_eq!(alias.hits[0].currency, None);
+        for bad_pair in [[other.clone(), bad], [nas.clone(), nas.clone()]] {
+            assert!(router.load_listing_directories(&bad_pair).await.is_err());
+            assert_eq!(
+                router
+                    .browse_directory(BrowseKind::All, 0, 100)
+                    .await
+                    .unwrap()
+                    .total,
+                5
+            );
+        }
+        assert_eq!(router.load_listing_directories(&[other]).await.unwrap(), 3);
+        assert_eq!(
+            router
+                .browse_directory(BrowseKind::All, 0, 100)
+                .await
+                .unwrap()
+                .sources
+                .len(),
+            1
+        );
     }
     #[test]
     fn conflicts_quarantined_partial_files_never_replace_previous_source() {
