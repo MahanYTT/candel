@@ -6,10 +6,11 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Pure-Rust TLS exchange REST and WebSocket market data adapters (Binance, Coinbase) for Candel."
+description = "Pure-Rust TLS exchange REST and WebSocket market data adapters (SEC, Twelve Data, Binance, Coinbase) for Candel."
 
 [dependencies]
 candel-core = { path = "../candel-core" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 futures-util.workspace = true
 reqwest.workspace = true
 serde.workspace = true

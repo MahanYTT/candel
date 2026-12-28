@@ -1,11 +1,14 @@
-// Candel (https://candel.app) — Copyright (C) 2026 MahanYTT
+// Candel (https://candel.app) - Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
 use crate::{
     binance::BinanceFeed,
     coinbase::CoinbaseFeed,
     event::FeedError,
-    stocks::{aggregate_candles, YahooStocksFeed},
+    search::{valid_exchange, valid_ticker, Query},
+    stocks::StocksFeed,
+    validated::{as_of, chronological},
+    SearchHit,
 };
 use candel_core::{Candle, Symbol, Timeframe};
 use serde::{Deserialize, Serialize};
@@ -16,6 +19,7 @@ pub enum AssetClass {
     Stock,
     Etf,
     Crypto,
+    Local,
 }
 
 impl AssetClass {
@@ -24,9 +28,9 @@ impl AssetClass {
             Self::Stock => "STOCK",
             Self::Etf => "ETF",
             Self::Crypto => "CRYPTO",
+            Self::Local => "LOCAL",
         }
     }
-
     pub fn is_equity(self) -> bool {
         matches!(self, Self::Stock | Self::Etf)
     }
@@ -37,7 +41,6 @@ pub struct InstrumentInfo {
     pub symbol: Symbol,
     pub name: &'static str,
     pub asset_class: AssetClass,
-    pub seed_price: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -49,380 +52,226 @@ pub struct LoadedSeries {
     pub is_live_source: bool,
 }
 
-/// Curated multi-asset catalog spanning US Equities, ETFs, and Crypto pairs.
-pub const DEFAULT_INSTRUMENTS: &[InstrumentInfo] = &[
-    // Flagship Stocks
-    InstrumentInfo {
-        symbol: Symbol {
-            exchange: String::new(),
-            ticker: String::new(),
-        },
-        name: "",
-        asset_class: AssetClass::Stock,
-        seed_price: 0.0,
-    },
-];
-
+/// Navigation shortcuts only. Never used as a listing database or price source.
 pub fn builtin_watchlist() -> Vec<InstrumentInfo> {
-    vec![
-        // Stocks & ETFs (Dec 2026 calibrated fallback levels)
-        InstrumentInfo {
-            symbol: Symbol::new("NASDAQ", "NVDA"),
-            name: "NVIDIA Corp.",
-            asset_class: AssetClass::Stock,
-            seed_price: 121.30,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("NASDAQ", "AAPL"),
-            name: "Apple Inc.",
-            asset_class: AssetClass::Stock,
-            seed_price: 327.68,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("NASDAQ", "MSFT"),
-            name: "Microsoft Corp.",
-            asset_class: AssetClass::Stock,
-            seed_price: 423.49,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("NASDAQ", "TSLA"),
-            name: "Tesla Inc.",
-            asset_class: AssetClass::Stock,
-            seed_price: 370.24,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("NASDAQ", "AMZN"),
-            name: "Amazon.com Inc.",
-            asset_class: AssetClass::Stock,
-            seed_price: 251.16,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("NASDAQ", "META"),
-            name: "Meta Platforms",
-            asset_class: AssetClass::Stock,
-            seed_price: 667.68,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("NASDAQ", "GOOGL"),
-            name: "Alphabet Inc.",
-            asset_class: AssetClass::Stock,
-            seed_price: 263.90,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("NASDAQ", "AMD"),
-            name: "AMD Inc.",
-            asset_class: AssetClass::Stock,
-            seed_price: 442.58,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("NASDAQ", "PLTR"),
-            name: "Palantir Tech.",
-            asset_class: AssetClass::Stock,
-            seed_price: 178.61,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("NASDAQ", "NFLX"),
-            name: "Netflix Inc.",
-            asset_class: AssetClass::Stock,
-            seed_price: 58.51,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("NASDAQ", "COIN"),
-            name: "Coinbase Global",
-            asset_class: AssetClass::Stock,
-            seed_price: 88.77,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("AMEX", "SPY"),
-            name: "SPDR S&P 500 ETF",
-            asset_class: AssetClass::Etf,
-            seed_price: 688.57,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("NASDAQ", "QQQ"),
-            name: "Invesco QQQ ETF",
-            asset_class: AssetClass::Etf,
-            seed_price: 626.53,
-        },
-        // Crypto Spot
-        InstrumentInfo {
-            symbol: Symbol::new("BINANCE", "BTCUSDT"),
-            name: "Bitcoin / USDT",
-            asset_class: AssetClass::Crypto,
-            seed_price: 43_853.0,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("BINANCE", "ETHUSDT"),
-            name: "Ethereum / USDT",
-            asset_class: AssetClass::Crypto,
-            seed_price: 1_369.0,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("BINANCE", "SOLUSDT"),
-            name: "Solana / USDT",
-            asset_class: AssetClass::Crypto,
-            seed_price: 55.01,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("BINANCE", "BNBUSDT"),
-            name: "BNB / USDT",
-            asset_class: AssetClass::Crypto,
-            seed_price: 426.55,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("BINANCE", "XRPUSDT"),
-            name: "XRP / USDT",
-            asset_class: AssetClass::Crypto,
-            seed_price: 0.733,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("BINANCE", "AVAXUSDT"),
-            name: "Avalanche / USDT",
-            asset_class: AssetClass::Crypto,
-            seed_price: 5.61,
-        },
-        InstrumentInfo {
-            symbol: Symbol::new("BINANCE", "DOGEUSDT"),
-            name: "Dogecoin / USDT",
-            asset_class: AssetClass::Crypto,
-            seed_price: 0.0437,
-        },
+    use AssetClass::{Crypto, Etf, Stock};
+    [
+        ("NASDAQ", "NVDA", "NVIDIA Corp.", Stock),
+        ("NASDAQ", "AAPL", "Apple Inc.", Stock),
+        ("NASDAQ", "MSFT", "Microsoft Corp.", Stock),
+        ("NASDAQ", "TSLA", "Tesla Inc.", Stock),
+        ("NASDAQ", "AMZN", "Amazon.com Inc.", Stock),
+        ("NASDAQ", "META", "Meta Platforms", Stock),
+        ("NASDAQ", "GOOGL", "Alphabet Inc.", Stock),
+        ("NASDAQ", "AMD", "AMD Inc.", Stock),
+        ("NASDAQ", "PLTR", "Palantir Tech.", Stock),
+        ("NASDAQ", "NFLX", "Netflix Inc.", Stock),
+        ("NASDAQ", "COIN", "Coinbase Global", Stock),
+        ("ARCX", "SPY", "SPDR S&P 500 ETF", Etf),
+        ("NASDAQ", "QQQ", "Invesco QQQ ETF", Etf),
+        ("BINANCE", "BTCUSDT", "Bitcoin / USDT", Crypto),
+        ("BINANCE", "ETHUSDT", "Ethereum / USDT", Crypto),
+        ("BINANCE", "SOLUSDT", "Solana / USDT", Crypto),
+        ("BINANCE", "BNBUSDT", "BNB / USDT", Crypto),
+        ("BINANCE", "XRPUSDT", "XRP / USDT", Crypto),
+        ("BINANCE", "AVAXUSDT", "Avalanche / USDT", Crypto),
+        ("BINANCE", "DOGEUSDT", "Dogecoin / USDT", Crypto),
+        ("COINBASE", "BTC-USD", "Bitcoin / USD", Crypto),
+        ("COINBASE", "ETH-USD", "Ethereum / USD", Crypto),
     ]
+    .into_iter()
+    .map(|(exchange, ticker, name, asset_class)| InstrumentInfo {
+        symbol: Symbol::new(exchange, ticker),
+        name,
+        asset_class,
+    })
+    .collect()
 }
 
-/// Classifies any `Symbol` into Stock, ETF, or Crypto.
+/// A routing hint, not proof of listing. Never choose a crypto provider from
+/// the suffix of a ticker already qualified to a stock exchange.
 pub fn classify_symbol(symbol: &Symbol) -> AssetClass {
-    let ex = symbol.exchange.to_uppercase();
-    let tk = symbol.ticker.to_uppercase();
-    if ex == "BINANCE"
-        || ex == "COINBASE"
-        || ex == "CRYPTO"
-        || (ex == "HYPERLIQUID" && !tk.starts_with("XYZ:"))
-        || tk.ends_with("USDT")
-        || tk.ends_with("USDC")
-        || tk.ends_with("-USD")
-    {
-        AssetClass::Crypto
-    } else if matches!(
-        tk.as_str(),
-        "SPY"
-            | "QQQ"
-            | "IWM"
-            | "DIA"
-            | "GLD"
-            | "TLT"
-            | "VOO"
-            | "SMH"
-            | "TQQQ"
-            | "SOXL"
-            | "XLE"
-            | "XBI"
-    ) {
-        AssetClass::Etf
-    } else {
-        AssetClass::Stock
+    match symbol.exchange.to_ascii_uppercase().as_str() {
+        "LOCAL" => AssetClass::Local,
+        "BINANCE" | "COINBASE" => AssetClass::Crypto,
+        _ => builtin_watchlist()
+            .into_iter()
+            .find(|i| i.symbol == *symbol)
+            .map(|i| i.asset_class)
+            .unwrap_or(AssetClass::Stock),
     }
 }
 
-/// Parses free-form user input (`"NVDA"`, `"NASDAQ:AAPL"`, `"SOLUSDT"`, `"BTC-USD"`, `"SAP.DE"`)
-/// into a canonical `Symbol`.
+/// Parse an explicit venue and ticker or a known shortcut. This is not a
+/// provider lookup. Use MarketRouter::search for all free-form input.
 pub fn parse_user_symbol(raw: &str) -> Option<Symbol> {
-    let trimmed = raw.trim().to_uppercase();
-    if trimmed.is_empty() {
+    let query = Query::parse(raw).ok()?;
+    let ticker = query.text.to_ascii_uppercase();
+    if !valid_ticker(&ticker) {
         return None;
     }
-    if let Some((ex, tk)) = trimmed.split_once(':') {
-        let ex = ex.trim();
-        let tk = tk.trim();
-        if !ex.is_empty() && !tk.is_empty() {
-            return Some(Symbol::new(ex, tk));
-        }
+    if let Some(ex) = query.exchange {
+        return Some(Symbol::new(ex, ticker));
     }
-
-    // Check builtin catalog first
-    for item in builtin_watchlist() {
-        if item.symbol.ticker == trimmed {
-            return Some(item.symbol);
-        }
-    }
-
-    if trimmed.ends_with("USDT") || trimmed.ends_with("USDC") {
-        Some(Symbol::new("BINANCE", trimmed))
-    } else if trimmed.ends_with("-USD") {
-        Some(Symbol::new("COINBASE", trimmed))
-    } else {
-        Some(Symbol::new("NASDAQ", trimmed))
-    }
+    builtin_watchlist()
+        .into_iter()
+        .find(|i| i.symbol.ticker == ticker)
+        .map(|i| i.symbol)
 }
 
-/// Unified multi-asset historical & live candle router across Stocks (Yahoo Finance)
-/// and Crypto (`data-api.binance.vision` primary with automatic `api.binance.com` & Coinbase fallback).
 #[derive(Debug, Clone, Default)]
 pub struct MarketRouter {
     pub binance: BinanceFeed,
     pub coinbase: CoinbaseFeed,
-    pub stocks: YahooStocksFeed,
+    pub stocks: StocksFeed,
 }
 
 impl MarketRouter {
     pub fn new() -> Self {
-        Self {
-            binance: BinanceFeed::new(),
-            coinbase: CoinbaseFeed::new(),
-            stocks: YahooStocksFeed::new(),
+        Self::default()
+    }
+
+    /// Use a directory chosen locally for this session; no web request on import.
+    pub async fn load_sec_directory(&self, path: &std::path::Path) -> Result<usize, FeedError> {
+        self.stocks.load_sec_directory(path).await
+    }
+
+    /// Match by issuer or ticker. Multiple venues remain separate choices.
+    pub async fn search(&self, raw: &str, limit: usize) -> Result<Vec<SearchHit>, FeedError> {
+        if limit == 0 {
+            return Err(FeedError::InvalidQuery("choose a positive result limit"));
         }
+        let query = Query::parse(raw)?;
+        if let Some(symbol) =
+            parse_user_symbol(raw).filter(|s| classify_symbol(s) == AssetClass::Crypto)
+        {
+            let hit = if symbol.exchange == "COINBASE" {
+                self.coinbase.lookup_product(&symbol.ticker).await
+            } else {
+                self.binance.lookup_pair(&symbol.ticker).await
+            };
+            return match hit {
+                Ok(hit) => Ok(vec![hit]),
+                Err(FeedError::NoData(_)) => Ok(Vec::new()),
+                Err(err) => Err(err),
+            };
+        }
+        if query
+            .exchange
+            .as_deref()
+            .is_some_and(|ex| matches!(ex, "BINANCE" | "COINBASE" | "LOCAL"))
+        {
+            return Err(FeedError::InvalidQuery(
+                "enter an exact trading pair on its venue",
+            ));
+        }
+        self.stocks.search(&query, limit.min(120)).await
+    }
+
+    pub async fn fetch_listing(
+        &self,
+        hit: &SearchHit,
+        tf: Timeframe,
+        limit: usize,
+    ) -> Result<LoadedSeries, FeedError> {
+        if classify_symbol(&hit.symbol).is_equity() {
+            return self.stocks.history(&hit.symbol, Some(hit), tf, limit).await;
+        }
+        self.fetch_candles(&hit.symbol, tf, limit).await
     }
 
     pub async fn fetch_candles(
         &self,
         symbol: &Symbol,
-        timeframe: Timeframe,
+        tf: Timeframe,
         limit: usize,
     ) -> Result<LoadedSeries, FeedError> {
+        if limit == 0 || !valid_ticker(&symbol.ticker) || !valid_exchange(&symbol.exchange) {
+            return Err(FeedError::InvalidQuery(
+                "select a valid listing and positive history length",
+            ));
+        }
         let class = classify_symbol(symbol);
         match class {
             AssetClass::Stock | AssetClass::Etf => {
-                let (mut candles, meta) = self
-                    .stocks
-                    .fetch_historical_candles(&symbol.ticker, timeframe)
-                    .await?;
-                if candles.len() > limit {
-                    candles = candles[candles.len() - limit..].to_vec();
-                }
-                let ex_label = if meta.exchange_name.is_empty() {
-                    symbol.exchange.clone()
+                self.stocks.history(symbol, None, tf, limit).await
+            }
+            AssetClass::Local => Err(FeedError::InvalidQuery(
+                "reopen the selected CSV for local history",
+            )),
+            AssetClass::Crypto => {
+                // Never replace an unavailable market or quote currency with
+                // another venue's product. Only use native exchange intervals.
+                let (mut bars, source) = if symbol.exchange.eq_ignore_ascii_case("COINBASE") {
+                    (
+                        self.coinbase
+                            .fetch_historical_candles(&symbol.ticker, tf)
+                            .await?,
+                        "Coinbase",
+                    )
                 } else {
-                    meta.exchange_name
+                    (
+                        self.binance
+                            .fetch_historical_klines(&symbol.ticker, tf, limit.min(1000))
+                            .await?,
+                        "Binance",
+                    )
                 };
+                chronological(&mut bars, source)?;
+                if bars.len() > limit {
+                    bars.drain(..bars.len() - limit);
+                }
                 Ok(LoadedSeries {
                     symbol: symbol.clone(),
                     asset_class: class,
-                    source_label: format!("YAHOO · {ex_label}"),
-                    candles,
-                    is_live_source: true,
+                    source_label: format!(
+                        "{source} · {} · {} · snapshot",
+                        symbol.ticker,
+                        as_of(&bars, false)?
+                    ),
+                    candles: bars,
+                    is_live_source: false,
                 })
             }
-            AssetClass::Crypto => {
-                if symbol.exchange.eq_ignore_ascii_case("COINBASE") {
-                    let product = to_coinbase_product(&symbol.ticker);
-                    let candles = self
-                        .fetch_coinbase_with_4h(&product, timeframe, limit)
-                        .await?;
-                    return Ok(LoadedSeries {
-                        symbol: symbol.clone(),
-                        asset_class: AssetClass::Crypto,
-                        source_label: "COINBASE · LIVE".into(),
-                        candles,
-                        is_live_source: true,
-                    });
-                }
-
-                // Try Binance Vision / Binance primary, fallback to Coinbase automatically
-                let binance_ticker = symbol.ticker.replace(['-', '/'], "");
-                match self
-                    .binance
-                    .fetch_historical_klines(&binance_ticker, timeframe, limit.min(1000))
-                    .await
-                {
-                    Ok(candles) if !candles.is_empty() => Ok(LoadedSeries {
-                        symbol: symbol.clone(),
-                        asset_class: AssetClass::Crypto,
-                        source_label: "BINANCE · LIVE".into(),
-                        candles,
-                        is_live_source: true,
-                    }),
-                    Err(primary_err) => {
-                        let product = to_coinbase_product(&symbol.ticker);
-                        match self
-                            .fetch_coinbase_with_4h(&product, timeframe, limit)
-                            .await
-                        {
-                            Ok(candles) if !candles.is_empty() => Ok(LoadedSeries {
-                                symbol: symbol.clone(),
-                                asset_class: AssetClass::Crypto,
-                                source_label: "COINBASE · LIVE".into(),
-                                candles,
-                                is_live_source: true,
-                            }),
-                            _ => Err(primary_err),
-                        }
-                    }
-                    Ok(_) => Err(FeedError::MalformedPayload("empty klines response".into())),
-                }
-            }
         }
-    }
-
-    async fn fetch_coinbase_with_4h(
-        &self,
-        product_id: &str,
-        timeframe: Timeframe,
-        limit: usize,
-    ) -> Result<Vec<Candle>, FeedError> {
-        let mut candles = match timeframe {
-            Timeframe::Hours(4) => {
-                let h1 = self
-                    .coinbase
-                    .fetch_historical_candles(product_id, Timeframe::Hours(1))
-                    .await?;
-                aggregate_candles(&h1, 4)
-            }
-            Timeframe::Weeks(1) => {
-                let d1 = self
-                    .coinbase
-                    .fetch_historical_candles(product_id, Timeframe::Days(1))
-                    .await?;
-                aggregate_candles(&d1, 7)
-            }
-            other => {
-                self.coinbase
-                    .fetch_historical_candles(product_id, other)
-                    .await?
-            }
-        };
-        if candles.len() > limit {
-            candles = candles[candles.len() - limit..].to_vec();
-        }
-        Ok(candles)
-    }
-}
-
-pub fn to_coinbase_product(ticker: &str) -> String {
-    let up = ticker.trim().to_uppercase();
-    if up.contains('-') {
-        return up;
-    }
-    if let Some(base) = up.strip_suffix("USDT") {
-        format!("{base}-USD")
-    } else if let Some(base) = up.strip_suffix("USDC") {
-        format!("{base}-USD")
-    } else if let Some(base) = up.strip_suffix("USD") {
-        format!("{base}-USD")
-    } else {
-        format!("{up}-USD")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn classifies_and_parses_stocks_and_crypto_cleanly() {
-        let nvda = parse_user_symbol("nvda").unwrap();
-        assert_eq!(nvda, Symbol::new("NASDAQ", "NVDA"));
-        assert_eq!(classify_symbol(&nvda), AssetClass::Stock);
-
-        let spy = parse_user_symbol("SPY").unwrap();
-        assert_eq!(classify_symbol(&spy), AssetClass::Etf);
-
-        let sol = parse_user_symbol("solusdt").unwrap();
-        assert_eq!(sol, Symbol::new("BINANCE", "SOLUSDT"));
-        assert_eq!(classify_symbol(&sol), AssetClass::Crypto);
-        assert_eq!(to_coinbase_product("SOLUSDT"), "SOL-USD");
-
-        let custom = parse_user_symbol("NYSE:BRK-B").unwrap();
-        assert_eq!(custom, Symbol::new("NYSE", "BRK-B"));
-        assert_eq!(classify_symbol(&custom), AssetClass::Stock);
+    fn unknown_text_is_not_a_nasdaq_listing_or_crypto_shortcut() {
+        for value in [
+            "spacex",
+            "Imaginary shop",
+            "NY:",
+            "bad:venue:ticker",
+            "http://x",
+            "AAPL?x=1",
+            "FAKEUSDT",
+        ] {
+            assert!(parse_user_symbol(value).is_none());
+        }
+        assert_eq!(
+            parse_user_symbol("nvda").unwrap(),
+            Symbol::new("NASDAQ", "NVDA")
+        );
+        assert_eq!(
+            parse_user_symbol("NYSE:BRK-B").unwrap(),
+            Symbol::new("NYSE", "BRK-B")
+        );
+        assert_eq!(
+            classify_symbol(&Symbol::new("NASDAQ", "USDC")),
+            AssetClass::Stock
+        );
+        assert_eq!(
+            classify_symbol(&parse_user_symbol("spy").unwrap()),
+            AssetClass::Etf
+        );
+        assert_eq!(
+            classify_symbol(&parse_user_symbol("btcusdt").unwrap()),
+            AssetClass::Crypto
+        );
     }
 }

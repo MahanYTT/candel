@@ -1,4 +1,4 @@
-// Candel (https://candel.app) — Copyright (C) 2026 MahanYTT
+// Candel (https://candel.app) - Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
 use candel_core::{Candle, Symbol, Tick, Timeframe};
@@ -7,6 +7,28 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum FeedError {
+    #[error("Invalid query: {0}")]
+    InvalidQuery(&'static str),
+    #[error("SEC directory access limited. Open a local SEC directory, import daily CSV or configure Twelve Data.")]
+    SecRestricted,
+    #[error(
+        "Stock history needs TWELVE_DATA_API_KEY. The SEC directory provides names, not prices."
+    )]
+    MissingKey,
+    #[error("{0}: authentication failed. Check your API key.")]
+    Authentication(&'static str),
+    #[error("{0}: access denied for this resource. Check provider access or plan.")]
+    Forbidden(&'static str),
+    #[error("{0}: request limit reached. Try again later.")]
+    RateLimited(&'static str),
+    #[error("{0}: service unavailable. No data loaded.")]
+    Unavailable(&'static str),
+    #[error("{0}: no data for this instrument or interval.")]
+    NoData(&'static str),
+    #[error("{0}: returned instrument, venue or timeframe did not match. No chart loaded.")]
+    IdentityMismatch(&'static str),
+    #[error("Local CSV: {0}")]
+    InvalidCsv(String),
     #[error("HTTP request error: {0}")]
     Http(#[from] reqwest::Error),
     #[error("JSON parse error: {0}")]

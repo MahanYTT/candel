@@ -1,284 +1,740 @@
-// Candel (https://candel.app) — Copyright (C) 2026 MahanYTT
+// Candel (https://candel.app) - Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod chart;
+mod desk;
+mod editor;
+mod glyphs;
+mod inference;
+mod plot;
+#[cfg(feature = "native-qa")]
+mod qa;
+mod view;
 
+// Keep original backend regression tests available without booting an HTTP server.
+#[cfg(all(test, feature = "legacy-api-tests"))]
 mod paper;
+#[cfg(all(test, feature = "legacy-api-tests"))]
 mod server;
+#[cfg(all(test, feature = "legacy-api-tests"))]
 mod updater;
 
-use tao::{
-    dpi::{LogicalSize, PhysicalSize},
-    event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder},
-    window::{CursorIcon, Icon, ResizeDirection, Window, WindowBuilder},
+use crate::{
+    chart::{Action, Chart},
+    editor::TextInput,
+    inference::Turn,
 };
-use wry::{http::Request, WebContext, WebViewBuilder};
+use candel_core::{Symbol, Timeframe};
+use candel_feed::{LoadedSeries, MarketRouter, SearchHit};
+use gpui::{
+    prelude::*, px, size, App, Bounds, Context, Entity, Focusable, PathPromptOptions, ScrollHandle,
+    TitlebarOptions, Window, WindowBounds, WindowOptions,
+};
+use std::{borrow::Cow, path::PathBuf, sync::Arc, time::Instant};
+use tokio::{runtime::Handle, sync::mpsc, task::AbortHandle};
 
-const ICON_64_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HitZone {
-    Client,
-    Left,
-    Right,
-    Top,
-    Bottom,
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
+// Cancelling work aborts the HTTP task and invalidates any queued completion.
+// Search, data and inference have independent generation counters.
+#[derive(Default)]
+struct Lane {
+    generation: u64,
+    task: Option<AbortHandle>,
+}
+impl Lane {
+    fn stop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        self.generation = self.generation.wrapping_add(1);
+    }
+    fn begin(&mut self, task: AbortHandle) -> u64 {
+        self.stop();
+        self.task = Some(task);
+        self.generation
+    }
+    fn current(&self, id: u64) -> bool {
+        self.task.is_some() && self.generation == id
+    }
+    fn finish(&mut self, id: u64) -> bool {
+        if !self.current(id) {
+            return false;
+        }
+        self.task = None;
+        true
+    }
+}
+impl Drop for Lane {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
-impl HitZone {
-    fn apply_cursor(self, window: &Window) {
-        window.set_cursor_icon(match self {
-            Self::Left => CursorIcon::WResize,
-            Self::Right => CursorIcon::EResize,
-            Self::Top => CursorIcon::NResize,
-            Self::Bottom => CursorIcon::SResize,
-            Self::TopLeft => CursorIcon::NwResize,
-            Self::TopRight => CursorIcon::NeResize,
-            Self::BottomLeft => CursorIcon::SwResize,
-            Self::BottomRight => CursorIcon::SeResize,
-            Self::Client => CursorIcon::Default,
+struct Terminal {
+    runtime: Handle,
+    router: Arc<MarketRouter>,
+    search: Entity<TextInput>,
+    composer: Entity<TextInput>,
+    directory: Lane,
+    matches: Vec<SearchHit>,
+    active_match: Option<usize>,
+    last_query: String,
+    search_note: String,
+    results_open: bool,
+    watch: Vec<SearchHit>,
+    listing: Option<SearchHit>,
+    local_path: Option<PathBuf>,
+    fetch: Lane,
+    timeframe: Timeframe,
+    chart: Option<Chart>,
+    data_error: String,
+    bar_style: bool,
+    desk: desk::Desk,
+    root_focus: gpui::FocusHandle,
+    model_lookup: Lane,
+    models: Vec<String>,
+    model: Option<String>,
+    setup: bool,
+    model_note: String,
+    generation: Lane,
+    context: u64,
+    turns: Vec<Turn>,
+    scroll: ScrollHandle,
+    reduced: bool,
+    chat_open: bool,
+    #[cfg(feature = "native-qa")]
+    qa_files: Option<qa::Files>,
+    line_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<gpui::Pixels>>>>,
+}
+impl Terminal {
+    fn new(runtime: Handle, cx: &mut Context<Self>) -> Self {
+        Self {
+            runtime,
+            router: Arc::new(MarketRouter::new()),
+            search: cx.new(|cx| TextInput::new("Search company or ticker", cx)),
+            composer: cx.new(|cx| TextInput::new("Ask about the chart…", cx)),
+            directory: Lane::default(),
+            matches: vec![],
+            active_match: None,
+            last_query: String::new(),
+            search_note: String::new(),
+            results_open: false,
+            watch: vec![],
+            listing: None,
+            local_path: None,
+            fetch: Lane::default(),
+            timeframe: Timeframe::Days(1),
+            chart: None,
+            data_error: String::new(),
+            bar_style: true,
+            desk: desk::Desk::default(),
+            root_focus: cx.focus_handle(),
+            model_lookup: Lane::default(),
+            models: vec![],
+            model: None,
+            setup: false,
+            model_note: String::new(),
+            generation: Lane::default(),
+            context: 0,
+            turns: vec![],
+            scroll: ScrollHandle::new(),
+            reduced: false,
+            chat_open: true,
+            #[cfg(feature = "native-qa")]
+            qa_files: None,
+            line_bounds: Default::default(),
+        }
+    }
+
+    fn lookup(&mut self, query: String, cx: &mut Context<Self>) {
+        self.lookup_request(query, None, cx);
+    }
+    fn lookup_request(&mut self, query: String, exact: Option<Symbol>, cx: &mut Context<Self>) {
+        if self.chart.as_ref().is_some_and(|c| c.flight.is_some()) {
+            self.cancel();
+        }
+        self.directory.stop();
+        self.matches.clear();
+        self.active_match = None;
+        self.results_open = true;
+        cx.notify();
+        let query = query.trim().to_owned();
+        if query.is_empty() || query.len() > 128 {
+            self.search_note = "Enter a company name or ticker, up to 128 bytes.".into();
+            return;
+        }
+        self.last_query = query.clone();
+        self.search_note = format!("Looking up {query}…");
+        let router = self.router.clone();
+        let job = self
+            .runtime
+            .spawn(async move { router.search(&query, 20).await.map_err(|e| e.to_string()) });
+        let id = self.directory.begin(job.abort_handle());
+        cx.spawn(async move |entity, cx| {
+            let outcome = job
+                .await
+                .unwrap_or_else(|_| Err("Directory lookup interrupted.".into()));
+            let _ = entity.update(cx, |this, cx| {
+                if !this.directory.finish(id) {
+                    return;
+                }
+                match outcome {
+                    Ok(hits) => {
+                        if let Some(expected) = exact {
+                            if hits.len() == 1
+                                && hits[0].symbol == expected
+                                && hits[0].currency.as_deref() == Some("USD")
+                            {
+                                this.open_listing(hits[0].clone(), cx);
+                            } else {
+                                this.search_note =
+                                    "Coinbase did not verify BTC-USD. No chart was loaded.".into();
+                                cx.notify();
+                            }
+                            return;
+                        }
+                        this.matches = hits;
+                        this.search_note = if this.matches.is_empty() {
+                            "No match in this directory. Try a ticker or exchange.".into()
+                        } else {
+                            "Choose a listing · check the venue and currency".into()
+                        };
+                    }
+                    Err(err) => this.search_note = err,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_listing(&mut self, hit: SearchHit, cx: &mut Context<Self>) {
+        self.listing = Some(hit);
+        self.local_path = None;
+        self.load(Timeframe::Days(1), cx);
+    }
+    fn import_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+        {
+            self.desk
+                .notice("Choose a .csv file containing daily OHLCV bars.");
+            cx.notify();
+            return;
+        }
+        let source = path.clone();
+        let job = self.runtime.spawn(async move {
+            tokio::task::spawn_blocking(move || candel_feed::read_daily_csv(&source))
+                .await
+                .map_err(|_| "CSV import interrupted.".to_string())?
+                .map_err(|e| e.to_string())
+                .and_then(|series| Chart::new(series, Timeframe::Days(1)))
         });
-    }
-
-    fn begin_resize(self, window: &Window) {
-        let dir = match self {
-            Self::Left => Some(ResizeDirection::West),
-            Self::Right => Some(ResizeDirection::East),
-            Self::Top => Some(ResizeDirection::North),
-            Self::Bottom => Some(ResizeDirection::South),
-            Self::TopLeft => Some(ResizeDirection::NorthWest),
-            Self::TopRight => Some(ResizeDirection::NorthEast),
-            Self::BottomLeft => Some(ResizeDirection::SouthWest),
-            Self::BottomRight => Some(ResizeDirection::SouthEast),
-            Self::Client => None,
-        };
-        if let Some(d) = dir {
-            let _ = window.drag_resize_window(d);
-        }
-    }
-}
-
-fn hit_test_border(window_size: PhysicalSize<u32>, css_x: i32, css_y: i32, scale: f64) -> HitZone {
-    const RESIZE_INSET_LOGICAL: f64 = 5.0;
-    let px = ((css_x as f64) * scale).round() as i32;
-    let py = ((css_y as f64) * scale).round() as i32;
-    let inset = (RESIZE_INSET_LOGICAL * scale).round() as i32;
-    let w = window_size.width as i32;
-    let h = window_size.height as i32;
-
-    let left = px < inset;
-    let right = px >= (w - inset);
-    let top = py < inset;
-    let bottom = py >= (h - inset);
-
-    match (left, right, top, bottom) {
-        (true, _, true, _) => HitZone::TopLeft,
-        (_, true, true, _) => HitZone::TopRight,
-        (true, _, _, true) => HitZone::BottomLeft,
-        (_, true, _, true) => HitZone::BottomRight,
-        (true, _, _, _) => HitZone::Left,
-        (_, true, _, _) => HitZone::Right,
-        (_, _, true, _) => HitZone::Top,
-        (_, _, _, true) => HitZone::Bottom,
-        _ => HitZone::Client,
-    }
-}
-
-enum ShellEvent {
-    Minimize,
-    ToggleMaximize,
-    DragWindow,
-    CloseWindow,
-    BorderMouseDown(i32, i32),
-    BorderMouseMove(i32, i32),
-}
-
-fn load_window_icon() -> Option<Icon> {
-    if ICON_64_RGBA.len() == 64 * 64 * 4 {
-        Icon::from_rgba(ICON_64_RGBA.to_vec(), 64, 64).ok()
-    } else {
-        None
-    }
-}
-
-fn main() {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("failed to initialize tokio runtime");
-
-    let addr = rt
-        .block_on(server::start_loopback_server())
-        .expect("failed to start Candel loopback engine");
-    let boot_path = std::env::var("CANDEL_BOOT_PATH")
-        .ok()
-        .filter(|s| s.starts_with('/'))
-        .unwrap_or_else(|| "/".to_string());
-    let app_url = format!("http://{addr}{boot_path}");
-
-    let event_loop = EventLoopBuilder::<ShellEvent>::with_user_event().build();
-    let window = WindowBuilder::new()
-        .with_title("Candel")
-        .with_decorations(false)
-        .with_inner_size(LogicalSize::new(1500.0, 920.0))
-        .with_min_inner_size(LogicalSize::new(1040.0, 660.0))
-        .with_window_icon(load_window_icon())
-        .build(&event_loop)
-        .expect("failed to create Candel native window");
-
-    let webview_profile_dir = server::app_data_dir().join("webview_profile");
-    let _ = std::fs::create_dir_all(&webview_profile_dir);
-    let mut web_context = WebContext::new(Some(webview_profile_dir));
-
-    let proxy = event_loop.create_proxy();
-    let ipc_handler = move |req: Request<String>| {
-        let raw = req.body().trim();
-        let mut parts = raw.split([':', ',']);
-        match parts.next().unwrap_or_default() {
-            "minimize" => {
-                let _ = proxy.send_event(ShellEvent::Minimize);
-            }
-            "maximize" => {
-                let _ = proxy.send_event(ShellEvent::ToggleMaximize);
-            }
-            "drag_window" => {
-                let _ = proxy.send_event(ShellEvent::DragWindow);
-            }
-            "close" => {
-                let _ = proxy.send_event(ShellEvent::CloseWindow);
-            }
-            "mousedown" => {
-                if let (Some(Ok(x)), Some(Ok(y))) = (
-                    parts.next().map(str::parse::<i32>),
-                    parts.next().map(str::parse::<i32>),
-                ) {
-                    let _ = proxy.send_event(ShellEvent::BorderMouseDown(x, y));
+        let generation = self.fetch.begin(job.abort_handle());
+        cx.notify();
+        cx.spawn(async move |entity, cx| {
+            let outcome = job
+                .await
+                .unwrap_or_else(|_| Err("CSV import interrupted.".into()));
+            let _ = entity.update(cx, |this, cx| {
+                if !this.fetch.finish(generation) {
+                    return;
                 }
-            }
-            "mousemove" => {
-                if let (Some(Ok(x)), Some(Ok(y))) = (
-                    parts.next().map(str::parse::<i32>),
-                    parts.next().map(str::parse::<i32>),
-                ) {
-                    let _ = proxy.send_event(ShellEvent::BorderMouseMove(x, y));
-                }
-            }
-            _ => {}
-        }
-    };
-
-    let builder = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_url(&app_url)
-        .with_background_color((0, 0, 0, 255))
-        .with_ipc_handler(ipc_handler)
-        .with_accept_first_mouse(true)
-        .with_devtools(cfg!(debug_assertions));
-
-    #[cfg(any(
-        target_os = "windows",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android"
-    ))]
-    let webview = builder
-        .build(&window)
-        .expect("failed to initialize native OS webview");
-
-    #[cfg(not(any(
-        target_os = "windows",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android"
-    )))]
-    let webview = {
-        use tao::platform::unix::WindowExtUnix;
-        use wry::WebViewBuilderExtUnix;
-        let vbox = window
-            .default_vbox()
-            .expect("GTK window default_vbox unavailable");
-        builder
-            .build_gtk(vbox)
-            .expect("failed to initialize WebKit2GTK webview")
-    };
-
-    let mut webview_slot = Some(webview);
-    let mut last_maximized = window.is_maximized();
-
-    // Keep tokio runtime alive for the full application lifetime
-    let _rt_guard = rt;
-
-    event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
-
-        match event {
-            Event::WindowEvent {
-                event: WindowEvent::CloseRequested,
-                ..
-            }
-            | Event::UserEvent(ShellEvent::CloseWindow) => {
-                let _ = webview_slot.take();
-                *control_flow = ControlFlow::Exit;
-            }
-            Event::WindowEvent {
-                event: WindowEvent::Resized(_),
-                ..
-            } => {
-                let is_max = window.is_maximized();
-                if is_max != last_maximized {
-                    last_maximized = is_max;
-                    if let Some(wv) = &webview_slot {
-                        let script = format!(
-                            "window.__candelOnWindowState && window.__candelOnWindowState({{\"maximized\":{is_max}}});"
-                        );
-                        let _ = wv.evaluate_script(&script);
+                match outcome {
+                    Ok(chart) => {
+                        this.invalidate();
+                        this.directory.stop();
+                        this.results_open = false;
+                        this.matches.clear();
+                        this.active_match = None;
+                        this.desk.reset_tool();
+                        this.desk.playing = false;
+                        this.desk.recalc = true;
+                        this.desk.drawer = None;
+                        this.listing = None;
+                        this.local_path = Some(path);
+                        this.timeframe = Timeframe::Days(1);
+                        this.chart = Some(chart);
+                        this.data_error.clear();
                     }
-                }
-            }
-            Event::UserEvent(ev) => match ev {
-                ShellEvent::Minimize => {
-                    window.set_minimized(true);
-                }
-                ShellEvent::ToggleMaximize => {
-                    let target = !window.is_maximized();
-                    window.set_maximized(target);
-                    last_maximized = target;
-                    if let Some(wv) = &webview_slot {
-                        let script = format!(
-                            "window.__candelOnWindowState && window.__candelOnWindowState({{\"maximized\":{target}}});"
-                        );
-                        let _ = wv.evaluate_script(&script);
-                    }
-                }
-                ShellEvent::DragWindow => {
-                    if !window.is_maximized() {
-                        let _ = window.drag_window();
-                    }
-                }
-                ShellEvent::BorderMouseDown(x, y) => {
-                    if !window.is_maximized() {
-                        let zone =
-                            hit_test_border(window.inner_size(), x, y, window.scale_factor());
-                        if zone != HitZone::Client {
-                            zone.begin_resize(&window);
+                    Err(err) => {
+                        if this.chart.is_some() {
+                            this.desk.notice(format!("CSV not opened: {err}"));
+                        } else {
+                            this.data_error = err;
                         }
                     }
                 }
-                ShellEvent::BorderMouseMove(x, y) => {
-                    if !window.is_maximized() {
-                        hit_test_border(window.inner_size(), x, y, window.scale_factor())
-                            .apply_cursor(&window);
-                    } else {
-                        window.set_cursor_icon(CursorIcon::Default);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn edit_chart(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.cancel();
+        self.desk.reset_tool();
+        self.desk.playing = false;
+        self.context = self.context.wrapping_add(1);
+        for turn in &mut self.turns {
+            turn.offer = None;
+        }
+        let result = if let Some(c) = &mut self.chart {
+            c.clear_preview();
+            c.apply(action, false, Instant::now())
+        } else {
+            Err("Open a chart to edit drawings.".to_string())
+        };
+        if let Ok(Some(note)) | Err(note) = result {
+            self.desk.notice(note);
+        }
+        cx.notify();
+    }
+    fn import(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "native-qa")]
+        if let Some(path) = self.qa_files.as_ref().map(|f| f.csv.clone()) {
+            self.import_path(path, cx);
+            return;
+        }
+        let response = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open daily OHLCV CSV".into()),
+        });
+        cx.spawn(async move |entity, cx| match response.await {
+            Ok(Ok(Some(paths))) => {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.import_path(path, cx);
+                    });
+                }
+            }
+            Ok(Ok(None)) => {}
+            _ => {
+                let _ = entity.update(cx, |this, cx| {
+                    this.results_open = true;
+                    this.matches.clear();
+                    this.search_note = "The file picker could not open.".into();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+    fn load(&mut self, tf: Timeframe, cx: &mut Context<Self>) {
+        let requested = self.listing.clone();
+        let path = self.local_path.clone();
+        if requested.is_none() && path.is_none() {
+            return;
+        }
+        self.directory.stop();
+        self.results_open = false;
+        self.invalidate();
+        self.desk.reset_tool();
+        self.desk.playing = false;
+        self.desk.recalc = true;
+        self.desk.drawer = None;
+        self.chart = None;
+        self.timeframe = tf;
+        self.data_error.clear();
+        let router = self.router.clone();
+        let job = self.runtime.spawn(async move {
+            if let Some(path) = path {
+                if !path
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
+                {
+                    return Err("Choose a .csv file containing daily OHLCV bars.".to_owned());
+                }
+                return tokio::task::spawn_blocking(move || candel_feed::read_daily_csv(&path))
+                    .await
+                    .map_err(|_| "CSV import interrupted.".to_owned())?
+                    .map_err(|e| e.to_string());
+            }
+            let hit = requested.ok_or_else(|| "Select an instrument first.".to_owned())?;
+            let result = router
+                .fetch_listing(&hit, tf, 300)
+                .await
+                .map_err(|e| e.to_string())?;
+            if !matches_symbol(&result, &hit.symbol) {
+                return Err("Provider returned a different listing. Chart withheld.".into());
+            }
+            Ok(result)
+        });
+        let id = self.fetch.begin(job.abort_handle());
+        cx.notify();
+        cx.spawn(async move |entity, cx| {
+            let result = job
+                .await
+                .unwrap_or_else(|_| Err("Series request interrupted.".into()));
+            let _ = entity.update(cx, |this, cx| {
+                if !this.fetch.finish(id) {
+                    return;
+                }
+                match result.and_then(|series| Chart::new(series, tf)) {
+                    Ok(chart) => {
+                        this.chart = Some(chart);
+                    }
+                    Err(err) => {
+                        this.data_error = err;
                     }
                 }
-                ShellEvent::CloseWindow => {}
-            },
-            _ => {}
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn watch_toggle(&mut self) {
+        if let Some(hit) = &self.listing {
+            if let Some(index) = self.watch.iter().position(|h| h.symbol == hit.symbol) {
+                self.watch.remove(index);
+            } else {
+                self.watch.push(hit.clone());
+            }
         }
+    }
+    fn discover(&mut self, cx: &mut Context<Self>) {
+        self.setup = true;
+        self.models.clear();
+        self.model_note = "Checking 127.0.0.1:11434…".into();
+        let job = self.runtime.spawn(inference::models());
+        let id = self.model_lookup.begin(job.abort_handle());
+        cx.spawn(async move |entity, cx| {
+            let result = job
+                .await
+                .unwrap_or_else(|_| Err("Ollama lookup interrupted.".into()));
+            let _ = entity.update(cx, |this, cx| {
+                if !this.model_lookup.finish(id) {
+                    return;
+                }
+                match result {
+                    Ok(models) => {
+                        this.models = models;
+                        this.model_note = "Choose a model to start chatting.".into();
+                    }
+                    Err(err) => this.model_note = err,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn busy(&self) -> bool {
+        self.generation.task.is_some() || self.chart.as_ref().is_some_and(|c| c.flight.is_some())
+    }
+    fn cancel(&mut self) {
+        if self.busy() {
+            self.generation.stop();
+            if let Some(chart) = &mut self.chart {
+                chart.cancel();
+            }
+            if let Some(last) = self.turns.last_mut() {
+                last.stop("Stopped");
+            }
+        }
+    }
+    fn invalidate(&mut self) {
+        self.cancel();
+        self.context = self.context.wrapping_add(1);
+        for turn in &mut self.turns {
+            turn.offer = None;
+        }
+    }
+    fn pan(&mut self, step: isize, count: usize) {
+        self.invalidate();
+        self.desk.recalc = false;
+        self.desk.first = None;
+        self.desk.second = None;
+        if let Some(chart) = &mut self.chart {
+            chart.reposition(step, count);
+        }
+    }
+    fn apply(&mut self, action: Action) {
+        if self.chart.is_some() {
+            self.directory.stop();
+            self.results_open = false;
+        }
+        if let Some(chart) = &mut self.chart {
+            chart.clear_preview();
+            chart.settings.hidden = false;
+        }
+        self.desk.reset_tool();
+        self.desk.playing = false;
+        let result = self
+            .chart
+            .as_mut()
+            .ok_or_else(|| "Choose a listing or open a CSV first.".to_owned())
+            .and_then(|c| c.apply(action, !self.reduced, Instant::now()));
+        if let Some(t) = self.turns.last_mut() {
+            match result {
+                Ok(Some(detail)) => {
+                    t.answer = detail;
+                    t.status = "Chart".into();
+                }
+                Ok(None) => t.status = format!("Drawing · {}", action.label()),
+                Err(err) => {
+                    t.answer = err;
+                    t.stop("No change");
+                }
+            }
+        }
+        self.scroll.scroll_to_bottom();
+    }
+    fn finish_flight(&mut self, now: Instant) {
+        if let Some(reply) = self
+            .chart
+            .as_mut()
+            .and_then(|chart| chart.finish(now, self.reduced))
+        {
+            if let Some(t) = self.turns.last_mut() {
+                t.status = "Placed on chart".into();
+                t.answer = reply;
+            }
+            self.scroll.scroll_to_bottom();
+        }
+    }
+    fn draw(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        self.setup = false;
+        self.chat_open = true;
+        self.new_turn(action.label());
+        self.apply(action);
+        cx.notify();
+    }
+    fn new_turn(&mut self, prompt: String) {
+        self.desk.floating = Some((String::new(), Instant::now()));
+        if self.turns.len() >= 60 {
+            self.turns.remove(0);
+        }
+        self.turns.push(Turn::new(prompt, self.context));
+        self.scroll.scroll_to_bottom();
+    }
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() || self.composer.read(cx).marked_range.is_some() {
+            return;
+        }
+        let prompt = self.composer.read(cx).content.trim().to_string();
+        if prompt.is_empty() {
+            return;
+        }
+        self.composer
+            .update(cx, |input, cx| input.reset(window, cx));
+        self.setup = false;
+        self.new_turn(prompt.clone());
+        cx.notify();
+        if let Some(action) = Action::parse(&prompt) {
+            self.apply(action);
+            return;
+        }
+        let Some(model) = self.model.clone() else {
+            if let Some(last) = self.turns.last_mut() {
+                last.status = "Chart commands".into();
+                last.answer="Use “mark high and low”, “ema 20”, “sma 50”, “summary” or “undo”. For free-form questions, connect a local Ollama model.".into();
+            }
+            self.composer.update(cx, |input, cx| {
+                use gpui::EntityInputHandler;
+                input.replace_text_in_range(None, &prompt, window, cx);
+            });
+            return;
+        };
+        let snapshot = self
+            .chart
+            .as_ref()
+            .map(Chart::summary)
+            .unwrap_or_else(|| "No chart loaded.".into());
+        let history = self
+            .turns
+            .iter()
+            .rev()
+            .skip(1)
+            .filter(|t| {
+                t.context == self.context && !t.error && t.from_model && !t.answer.trim().is_empty()
+            })
+            .take(6)
+            .map(|t| {
+                (
+                    t.prompt.chars().take(1200).collect(),
+                    t.answer.chars().take(2400).collect(),
+                )
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if let Some(last) = self.turns.last_mut() {
+            last.status = "Waiting for Ollama…".into();
+            last.from_model = true;
+        }
+        let (tx, mut rx) = mpsc::channel(24);
+        let job = self
+            .runtime
+            .spawn(inference::chat(model, snapshot, history, prompt, tx));
+        let id = self.generation.begin(job.abort_handle());
+        cx.spawn(async move |entity, cx| {
+            while let Some(mut chunk) = rx.recv().await {
+                while let Ok(next) = rx.try_recv() {
+                    chunk.push_str(&next);
+                }
+                if entity
+                    .update(cx, |this, cx| {
+                        if !this.generation.current(id) {
+                            return false;
+                        }
+                        let pinned = this.scroll.max_offset().y + this.scroll.offset().y <= px(48.);
+                        if let Some(t) = this.turns.last_mut() {
+                            t.answer.push_str(&chunk);
+                            t.status = "Responding".into();
+                        }
+                        if pinned {
+                            this.scroll.scroll_to_bottom();
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .ok()
+                    != Some(true)
+                {
+                    return;
+                }
+            }
+            let result = job
+                .await
+                .unwrap_or_else(|_| Err("Model task ended unexpectedly.".into()));
+            let _ = entity.update(cx, |this, cx| {
+                if !this.generation.finish(id) {
+                    return;
+                }
+                if let Some(t) = this.turns.last_mut() {
+                    match result {
+                        Ok(()) => t.finish_model(),
+                        Err(err) => t.stop(&err),
+                    }
+                    if this.chart.is_none() {
+                        t.offer = None;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+fn matches_symbol(series: &LoadedSeries, requested: &Symbol) -> bool {
+    series.symbol == *requested
+}
+
+fn main() {
+    let verify = std::env::args_os().any(|arg| arg == "--verify-native");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("Tokio runtime");
+    let handle = runtime.handle().clone();
+    gpui_platform::application().run(move |cx: &mut App| {
+        editor::bind(cx);
+        let fonts: Vec<Cow<'static, [u8]>> = vec![
+            Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf").as_slice()),
+            Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf").as_slice()),
+            Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf").as_slice()),
+        ];
+        if let Err(e) = cx.text_system().add_fonts(fonts) {
+            eprintln!("Using system fonts: {e}");
+        }
+        let mut frame = if verify {
+            size(px(1420.), px(860.))
+        } else {
+            size(px(1500.), px(920.))
+        };
+        if let Some(display) = cx.primary_display() {
+            let bounds = display.bounds();
+            frame.width = frame.width.min(bounds.size.width * 0.94);
+            frame.height = frame.height.min(bounds.size.height * 0.88);
+        }
+        #[cfg(feature = "native-qa")]
+        if verify && std::env::args_os().any(|a| a == "--compact") {
+            frame = size(px(900.), px(590.));
+        }
+        let bounds = Bounds::centered(None, frame, cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let opening = cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Candel".into()),
+                    appears_transparent: cfg!(target_os = "windows"),
+                    ..Default::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(860.), px(560.))),
+                show: !verify,
+                focus: !verify,
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(|cx| {
+                    let app = Terminal::new(handle, cx);
+                    if !verify {
+                        app.root_focus.focus(window, cx);
+                    }
+                    app
+                })
+            },
+        );
+        cx.spawn(async move |cx| {
+            let handle = opening.await.expect("GPUI window");
+            if verify {
+                cx.update_window(handle.into(), |_, window, _| window.resize(frame))
+                    .expect("Size hidden surface");
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(160))
+                    .await;
+                cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))
+                    .expect("Native draw");
+                #[cfg(feature = "native-qa")]
+                {
+                    if std::env::args_os().any(|a| a == "--flow") {
+                        qa::flows(handle, cx).await;
+                    } else {
+                        qa::exercise(handle, cx);
+                    }
+                }
+                cx.update(|cx| cx.quit());
+            } else {
+                cx.update(|cx| cx.activate(true));
+            }
+        })
+        .detach();
     });
+    runtime.shutdown_background();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn stale_cancelled_and_duplicate_completions_are_discarded() {
+        let mut lane = Lane::default();
+        let a = tokio::spawn(std::future::pending::<()>());
+        let b = tokio::spawn(async {});
+        let old = lane.begin(a.abort_handle());
+        let fresh = lane.begin(b.abort_handle());
+        assert!(a.await.unwrap_err().is_cancelled());
+        assert!(!lane.finish(old));
+        assert!(lane.finish(fresh));
+        assert!(!lane.finish(fresh));
+        let c = tokio::spawn(async {});
+        let pending = lane.begin(c.abort_handle());
+        lane.stop();
+        assert!(!lane.finish(pending));
+    }
 }

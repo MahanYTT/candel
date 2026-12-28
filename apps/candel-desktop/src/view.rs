@@ -1,0 +1,2223 @@
+// Copyright (C) 2026 MahanYTT, AGPL-3.0-or-later.
+use super::*;
+use crate::{
+    chart::{price, stamp},
+    plot::{DOWN, UP},
+};
+use crate::{
+    chart::{Anchor, Guide},
+    desk::{Drag, Drawer, Panel},
+    glyphs::glyph,
+};
+use gpui::{
+    canvas, div, rgb, ClipboardItem, Div, ElementId, FontWeight, KeyDownEvent, SharedString,
+    Stateful,
+};
+use gpui::{rgba, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent, WindowControlArea};
+use std::time::Duration;
+
+const ACCENT: u32 = 0xb4c5ff;
+const BG: u32 = 0x0b0c10;
+const PANEL: u32 = 0x0a0a0a;
+const TILE: u32 = 0x1b1b1b;
+const LINE: u32 = 0x1d1d1d;
+const TEXT: u32 = 0xffffff;
+const DIM: u32 = 0xbabaBA;
+const ACTIVE: u32 = 0x282e3f;
+fn row() -> Div {
+    div().flex().flex_row().items_center()
+}
+fn col() -> Div {
+    div().flex().flex_col().min_w_0().min_h_0()
+}
+fn muted(label: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(12.))
+        .line_height(px(18.))
+        .text_color(rgb(DIM))
+        .child(label.into())
+}
+fn bold(label: impl Into<SharedString>) -> Div {
+    div().font_weight(FontWeight::SEMIBOLD).child(label.into())
+}
+fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool) -> Stateful<Div> {
+    row()
+        .id(id)
+        .justify_center()
+        .h(px(30.))
+        .px(px(10.))
+        .rounded(px(7.))
+        .flex_shrink_0()
+        .cursor_pointer()
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .bg(rgb(if active { ACTIVE } else { TILE }))
+        .text_color(rgb(if active { ACCENT } else { TEXT }))
+        .hover(move |e| e.bg(rgb(if active { 0x343b53 } else { 0x303030 })))
+        .child(label.into())
+}
+fn primary(id: &'static str, label: &'static str) -> Stateful<Div> {
+    button(id, label, false)
+        .bg(rgb(ACCENT))
+        .text_color(rgb(0x0b101b))
+        .hover(|e| e.bg(rgb(0xc6d3ff)))
+}
+fn input(entity: &Entity<TextInput>, window: &Window, cx: &App) -> Div {
+    let focus = entity.read(cx).focus_handle(cx).is_focused(window);
+    row()
+        .flex_1()
+        .min_w_0()
+        .h(px(36.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(rgb(if focus { 0x7d8cae } else { LINE }))
+        .px(px(6.))
+        .bg(rgb(BG))
+        .child(entity.clone())
+}
+
+impl Terminal {
+    fn load_directory_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.results_open = true;
+        self.matches.clear();
+        self.active_match = None;
+        self.search_note = "Loading SEC directory…".into();
+        let router = self.router.clone();
+        let job = self.runtime.spawn(async move {
+            router
+                .load_sec_directory(&path)
+                .await
+                .map_err(|e| e.to_string())
+        });
+        let id = self.directory.begin(job.abort_handle());
+        cx.notify();
+        cx.spawn(async move|entity,cx|{
+            let result=job.await.unwrap_or_else(|_|Err("Directory import interrupted.".into()));
+            let _=entity.update(cx,|this,cx|{
+                if this.directory.finish(id){
+                    this.search_note=match result{
+                        Ok(count)=>format!("Imported {count} listings for this session. Search by company or ticker."),
+                        Err(err)=>err
+                    };cx.notify();
+                }
+            });
+        }).detach();
+    }
+    pub(super) fn open_directory_file(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "native-qa")]
+        if let Some(path) = self.qa_files.as_ref().map(|f| f.sec.clone()) {
+            self.load_directory_path(path, cx);
+            return;
+        }
+        let response = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open SEC company_tickers_exchange.json".into()),
+        });
+        cx.spawn(async move |entity, cx| {
+            if let Ok(Ok(Some(paths))) = response.await {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = entity.update(cx, |this, cx| this.load_directory_path(path, cx));
+                }
+            }
+        })
+        .detach();
+    }
+    fn dismiss_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.directory.stop();
+        self.matches.clear();
+        self.results_open = false;
+        self.active_match = None;
+        self.root_focus.focus(w, cx);
+        cx.notify();
+    }
+    fn results(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+        col()
+            .child(row().gap_2().child(input(&self.search, w, cx)).child(
+                primary("lookup", "Search").on_click(cx.listener(|this, _, _, cx| {
+                    this.lookup(this.search.read(cx).content.to_string(), cx)
+                })),
+            ))
+            .h_full()
+            .p_4()
+            .gap_3()
+            .child(
+                row()
+                    .justify_between()
+                    .child(bold("Instruments").text_size(px(19.)))
+                    .child(
+                        button("close-results", "Close", false)
+                            .on_click(cx.listener(|this, _, w, cx| this.dismiss_search(w, cx))),
+                    ),
+            )
+            .child(muted(self.search_note.clone()))
+            .child(
+                col()
+                    .id("results")
+                    .overflow_y_scroll()
+                    .flex_1()
+                    .gap_1()
+                    .children(self.matches.iter().enumerate().map(|(i, hit)| {
+                        let selected = hit.clone();
+                        col()
+                            .id(("listing", i))
+                            .flex_shrink_0()
+                            .rounded(px(7.))
+                            .cursor_pointer()
+                            .p_3()
+                            .gap_1()
+                            .bg(rgb(if self.active_match == Some(i) {
+                                ACTIVE
+                            } else {
+                                PANEL
+                            }))
+                            .hover(|e| e.bg(rgb(TILE)))
+                            .child(
+                                row()
+                                    .gap_3()
+                                    .child(
+                                        bold(hit.symbol.to_string())
+                                            .text_color(rgb(ACCENT))
+                                            .truncate(),
+                                    )
+                                    .child(muted(hit.kind.clone()).truncate())
+                                    .child(
+                                        muted(
+                                            hit.currency
+                                                .clone()
+                                                .unwrap_or_else(|| "Currency not supplied".into()),
+                                        )
+                                        .truncate(),
+                                    ),
+                            )
+                            .child(div().child(hit.name.clone()))
+                            .child(muted(format!("{} · {}", hit.exchange_name, hit.source)))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.dismiss_search(w, cx);
+                                this.open_listing(selected.clone(), cx)
+                            }))
+                    })),
+            )
+            .child(
+                row()
+                    .gap_2()
+                    .child(
+                        button("sec-file", "Import SEC index", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_directory_file(cx))),
+                    )
+                    .child(muted("Listing metadata only. Price history is separate.")),
+            )
+    }
+    fn welcome(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let loading = self.fetch.task.is_some();
+        let problem = !self.data_error.is_empty();
+        let pinned = self
+            .listing
+            .as_ref()
+            .is_some_and(|h| self.watch.iter().any(|w| w.symbol == h.symbol));
+        let title = if loading {
+            "Loading history…"
+        } else if problem {
+            "History unavailable"
+        } else {
+            "Open a chart"
+        };
+        let detail = if loading {
+            "Checking the selected instrument and returned bars.".to_owned()
+        } else if problem {
+            self.data_error.clone()
+        } else {
+            "Search by company, ticker or exchange. Choose the exact listing before loading price history.".into()
+        };
+        col().id("welcome").flex_1().overflow_y_scroll().items_center().p_4().child(div().flex_1())
+        .child(col().max_w(px(550.)).w_full().gap_4().flex_shrink_0()
+            .when_some(self.listing.as_ref(),|e,item|e.child(bold(format!("{}   {}",item.symbol,item.name)).text_color(rgb(ACCENT))))
+            .child(bold(title).text_size(px(27.)).line_height(px(34.)))
+            .child(div().text_color(rgb(if problem{0xffb594}else{DIM})).line_height(px(21.)).child(detail))
+            .when(!loading,|e|e.child(row().gap_2().flex_wrap()
+                .when(problem && self.listing.is_some() && self.timeframe!=Timeframe::Days(1),|e|e.child(button("daily","Daily",true).on_click(cx.listener(|this,_,_,cx|this.load(Timeframe::Days(1),cx)))))
+                .when(problem&&(self.listing.is_some()||self.local_path.is_some()),|e|e.child(primary("retry","Retry").on_click(cx.listener(|this,_,_,cx|this.load(this.timeframe,cx)))))
+                .when(!problem||self.listing.is_none(),|e|e.child(primary("focus-search","Find listing").on_click(cx.listener(|this,_,w,cx|this.show_search(w,cx)))))
+                .when(!problem,|e|e.child(button("coinbase","Load Coinbase BTC-USD",false).on_click(cx.listener(|this,_,w,cx|{
+                    use gpui::EntityInputHandler;
+                    let pair="COINBASE:BTC-USD";
+                    this.search.update(cx,|field,cx|{field.reset(w,cx);field.replace_text_in_range(None,pair,w,cx);});
+                    this.lookup_request(pair.to_string(),Some(Symbol::new("COINBASE","BTC-USD")),cx);
+                }))))
+                .child(button("csv","Open daily CSV",false).on_click(cx.listener(|this,_,_,cx|this.import(cx))))
+                .when(self.listing.is_some(),|e|e.child(button("pin-unloaded",if pinned{"Watching"}else{"+ Watch"},pinned).on_click(cx.listener(|this,_,_,cx|{this.watch_toggle();cx.notify();}))))))
+            .when(loading,|e|e.child(button("stop-load","Cancel",false).on_click(cx.listener(|this,_,_,cx|{this.fetch.stop();this.data_error="Request cancelled.".into();cx.notify();}))))
+            .when(!loading,|e|e.child(col().pt_4().border_t_1().border_color(rgb(LINE)).gap_2()
+                .child(bold("Data sources"))
+                .child(muted("US directory: SEC. For global listings and stock history set TWELVE_DATA_API_KEY before launch. Crypto pairs use the selected exchange."))
+                .child(muted("Offline CSV: Date, Open, High, Low, Close, Volume. Use one session per row and YYYY-MM-DD dates."))))
+        ).child(div().flex_1())
+    }
+    fn assistant(&self, w: &Window, cx: &mut Context<Self>, width: f32) -> Div {
+        let busy = self.busy();
+        let model = self
+            .model
+            .clone()
+            .unwrap_or_else(|| "Chart commands".into());
+        col()
+            .w(px(width))
+            .h_full()
+            .flex_shrink_0()
+            .bg(rgb(PANEL))
+            .child(
+                row()
+                    .px_3()
+                    .h(px(54.))
+                    .flex_shrink_0()
+                    .gap_2()
+                    .justify_between()
+                    .child(
+                        col()
+                            .child(
+                                row()
+                                    .gap_1()
+                                    .text_color(rgb(ACCENT))
+                                    .child(glyph("inlineAiToggleBtn", 14.).text_color(rgb(ACCENT)))
+                                    .child(bold("Copilot")),
+                            )
+                            .child(muted(model).truncate()),
+                    )
+                    .child(
+                        button(
+                            "model",
+                            if self.setup { "Done" } else { "Model" },
+                            self.setup,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.setup = !this.setup;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(div().h(px(1.)).bg(rgb(LINE)))
+            .when(self.setup, |e| e.child(self.setup_body(cx)))
+            .when(!self.setup, |e| e.child(self.timeline(cx)))
+            .child(
+                col()
+                    .p_3()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(
+                        row()
+                            .gap_1()
+                            .child(input(&self.composer, w, cx))
+                            .when(busy, |e| {
+                                e.child(button("stop", "Stop", true).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.cancel();
+                                        cx.notify();
+                                    },
+                                )))
+                            })
+                            .when(!busy, |e| {
+                                e.child(
+                                    primary("send", "Send")
+                                        .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
+                                )
+                            }),
+                    )
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(
+                                button(
+                                    "motion",
+                                    if self.reduced {
+                                        "Motion off"
+                                    } else {
+                                        "Motion on"
+                                    },
+                                    !self.reduced,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.reduced = !this.reduced;
+                                        this.finish_flight(Instant::now());
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(button("clear", "New chat", false).on_click(cx.listener(
+                                |this, _, w, cx| {
+                                    this.cancel();
+                                    this.turns.clear();
+                                    this.composer.update(cx, |i, cx| i.reset(w, cx));
+                                    cx.notify();
+                                },
+                            ))),
+                    ),
+            )
+    }
+    fn setup_body(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        col().id("models").flex_1().overflow_y_scroll().gap_3().p_4()
+            .child(bold("Ollama on this computer"))
+            .child(muted("Connect to 127.0.0.1:11434. Messages, recent chat and the visible chart summary go to the model you select. Choose a trusted local model."))
+            .child(button("find-models","Find installed models",true).on_click(cx.listener(|this,_,_,cx|this.discover(cx))))
+            .child(muted(self.model_note.clone()))
+            .child(button("disconnect","Chart commands only",self.model.is_none()).on_click(cx.listener(|this,_,_,cx|{
+                this.invalidate();this.model=None;this.setup=false;cx.notify();
+            })))
+            .children(self.models.iter().enumerate().map(|(i,m)|{
+                let name=m.clone();
+                button(("model",i),m.clone(),self.model.as_ref()==Some(m)).overflow_hidden()
+                    .on_click(cx.listener(move|this,_,_,cx|{this.invalidate();this.model=Some(name.clone());this.setup=false;cx.notify();}))
+            }))
+    }
+    fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        col().id("turns").track_scroll(&self.scroll).flex_1().overflow_y_scroll().p_3().gap_4()
+        .when(self.turns.is_empty()&&self.chart.is_none()&&!self.setup,|e|e.child(col().gap_3().flex_shrink_0().pt_3()
+            .child(bold("A workspace for your chart").text_size(px(17.)))
+            .child(muted("Open a listing or daily CSV. Copilot can mark price levels, explain the visible bars and draw moving averages."))
+            .child(button("copilot-open","Open daily CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
+            .child(button("copilot-find","Find a listing",false).on_click(cx.listener(|s,_,w,cx|s.show_search(w,cx))))))
+        .when(self.turns.is_empty()&&self.chart.is_some(),|e|e.child(col().gap_3().flex_shrink_0().pt_3()
+            .child(bold("Work with this chart").text_size(px(17.)))
+            .child(muted("Draw levels and indicators from actual bars. Press Esc to stop a drawing."))
+            .children([("Mark high and low",Action::Range),("Trace EMA 20",Action::Ema(20)),("Summarize this view",Action::Summary)].into_iter().enumerate().map(|(i,(label,action))|
+                button(("suggestion",i),label,false).justify_start().on_click(cx.listener(move|this,_,_,cx|this.draw(action,cx)))))
+            .when(self.model.is_none(),|e|e.child(button("set-model","Connect local chat",true).on_click(cx.listener(|this,_,_,cx|this.discover(cx)))))))
+        .children(self.turns.iter().enumerate().map(|(i,t)|{
+            let last=i+1==self.turns.len();
+            let text=t.answer.clone();let amount=if last{self.desk.floating.as_ref().map(|(_,start)|1.-(1.-(start.elapsed().as_secs_f32()/0.16).clamp(0.,1.)).powi(3)).unwrap_or(1.)}else{1.};
+            col().gap_2().flex_shrink_0().text_size(px(12.5)).opacity(amount).pt(px(4.*(1.-amount)))
+                .child(div().ml_5().p(px(11.)).rounded(px(12.)).bg(rgb(0x1e222b)).border_1().border_color(rgb(0x343947)).line_height(px(18.)).child(t.prompt.clone()))
+                .child(row().gap_2()
+                    .child(div().size(px(6.)).rounded_full().bg(rgb(if t.error{DOWN}else{UP})))
+                    .child(muted(t.status.clone()).flex_1())
+                    .when(!t.answer.is_empty(),|e|e.child(button(("copy",i),"Copy",false).h(px(23.))
+                        .on_click(cx.listener(move|_,_,_,cx|cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))))))
+                .when(!t.answer.is_empty(),|e|e.child(div().line_height(px(18.)).bg(rgb(0x141414)).p(px(11.)).border_1().border_color(rgb(LINE)).rounded(px(12.)).child(t.answer.clone())))
+                .when_some(t.offer.filter(|_|last && t.context==self.context && !self.busy()),|e,action|
+                    e.child(button(("approve",i),format!("Draw: {}",action.label()),true).on_click(cx.listener(move|this,_,_,cx|{
+                        if this.turns.last().is_some_and(|t|t.context==this.context && t.offer==Some(action)){
+                            this.draw(action,cx);
+                        }
+                    }))))
+        }))
+    }
+
+    fn show_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.cancel();
+        if self.desk.drag.is_some() || self.desk.tool.is_some() {
+            self.tool(None);
+        }
+        self.directory.stop();
+        self.active_match = None;
+        self.desk.playing = false;
+        self.results_open = true;
+        self.search_note = "Enter a company, exact ticker or exchange:ticker.".into();
+        self.matches.clear();
+        self.search.read(cx).focus_handle(cx).focus(w, cx);
+        cx.notify();
+    }
+    fn presentation(&mut self, panel: Panel, w: &Window, cx: &mut Context<Self>) {
+        self.desk.show_right = true;
+        self.desk.panel = panel;
+        if w.viewport_size().width < px(1190.) {
+            self.chat_open = false;
+        }
+        cx.notify();
+    }
+    fn toggle_chat(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.chat_open = !self.chat_open;
+        if self.chat_open {
+            self.composer.read(cx).focus_handle(cx).focus(w, cx);
+        } else {
+            self.root_focus.focus(w, cx);
+        }
+        cx.notify();
+    }
+    fn keys(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if event.is_held {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let m = &event.keystroke.modifiers;
+        let typing = self.composer.read(cx).focus_handle(cx).is_focused(w)
+            || self.search.read(cx).focus_handle(cx).is_focused(w);
+        if key == "escape" {
+            if self.results_open {
+                self.dismiss_search(w, cx);
+            } else if self.setup {
+                self.setup = false;
+            } else if self.busy() {
+                self.cancel();
+            } else if self.fetch.task.is_some() {
+                self.fetch.stop();
+                if self.chart.is_some() {
+                    self.desk.notice("Request cancelled.");
+                } else {
+                    self.data_error = "Request cancelled.".into();
+                }
+            } else if self.desk.tool.is_some() || self.desk.drag.is_some() {
+                self.tool(None);
+                self.desk.message = None;
+            } else {
+                self.desk.drawer = None;
+                self.desk.playing = false;
+            }
+            self.root_focus.focus(w, cx);
+        } else if m.control || m.platform {
+            match key {
+                "k" => self.show_search(w, cx),
+                "j" => self.toggle_chat(w, cx),
+                "o" => self.import(cx),
+                "z" if !typing => {
+                    self.edit_chart(if m.shift { Action::Redo } else { Action::Undo }, cx)
+                }
+                "y" if !typing => self.edit_chart(Action::Redo, cx),
+                "," => {
+                    self.chat_open = true;
+                    self.setup = true;
+                }
+                _ => return,
+            }
+        } else if self.results_open && matches!(key, "up" | "down") && !self.matches.is_empty() {
+            self.active_match = Some(match (key, self.active_match) {
+                ("up", Some(i)) => i.saturating_sub(1),
+                ("down", Some(i)) => (i + 1).min(self.matches.len() - 1),
+                _ => 0,
+            });
+            cx.stop_propagation();
+        } else if key == "enter" {
+            if self.search.read(cx).focus_handle(cx).is_focused(w)
+                && self.search.read(cx).marked_range.is_none()
+            {
+                if let Some(hit) = self
+                    .active_match
+                    .and_then(|i| self.matches.get(i))
+                    .cloned()
+                    .filter(|_| self.search.read(cx).content.trim() == self.last_query)
+                {
+                    self.dismiss_search(w, cx);
+                    self.open_listing(hit, cx);
+                } else {
+                    self.lookup(self.search.read(cx).content.to_string(), cx);
+                }
+            } else if self.composer.read(cx).focus_handle(cx).is_focused(w) {
+                self.submit(w, cx);
+            }
+        } else if !typing {
+            match key {
+                "/" => self.presentation(Panel::Indicators, w, cx),
+                "left" => self.scroll(-1, 1.),
+                "right" => self.scroll(1, 1.),
+                "t" if m.alt => self.tool(Some(Guide::Trend)),
+                "h" if m.alt => self.tool(Some(Guide::Horizontal)),
+                "delete" if self.desk.objects.is_some() => {
+                    self.edit_chart(Action::Remove(self.desk.objects.unwrap()), cx)
+                }
+                _ => return,
+            }
+        }
+        cx.notify();
+    }
+    fn scroll(&mut self, step: isize, zoom: f32) {
+        if let Some(chart) = &self.chart {
+            let count = ((chart.count() as f32 * zoom).round() as usize).clamp(5, 500);
+            self.pan(step, count);
+        }
+    }
+    fn tool(&mut self, t: Option<Guide>) {
+        self.cancel();
+        self.desk.reset_tool();
+        self.desk.playing = false;
+        if let Some(c) = &mut self.chart {
+            c.clear_preview();
+            if t.is_some() {
+                c.settings.hidden = false;
+            }
+        }
+        if let Some(tool) = t {
+            if self.chart.is_none() {
+                self.desk.notice("Open a market or CSV before drawing.");
+                return;
+            }
+            self.desk
+                .notice(format!("{} · choose a point on the chart", tool.label()));
+        }
+        self.desk.tool = t;
+    }
+    fn desk_action(&mut self, drawer: Drawer) {
+        if self.desk.drawer != Some(drawer) {
+            self.desk.drawer = Some(drawer);
+        } else {
+            self.desk.drawer = None;
+        }
+        self.desk.playing = false;
+    }
+    fn header(&self, w: &Window, cx: &mut Context<Self>, r: f32) -> Div {
+        let width = f32::from(w.viewport_size().width);
+        let full = width >= 1380.;
+        let mid = width >= 1150.;
+        let label = self
+            .chart
+            .as_ref()
+            .map(|c| c.series.symbol.ticker.clone())
+            .or_else(|| self.listing.as_ref().map(|s| s.symbol.ticker.clone()))
+            .unwrap_or_else(|| "Search".into());
+        let category = self.chart.as_ref().map(|c| c.series.asset_class.badge());
+        let local = self.local_path.is_some();
+        let coinbase = self
+            .listing
+            .as_ref()
+            .is_some_and(|h| h.symbol.exchange == "COINBASE");
+        let choices = [
+            Timeframe::Minutes(1),
+            Timeframe::Minutes(5),
+            Timeframe::Minutes(15),
+            Timeframe::Minutes(30),
+            Timeframe::Hours(1),
+            Timeframe::Hours(4),
+            Timeframe::Days(1),
+            Timeframe::Weeks(1),
+        ];
+        island(r, PANEL)
+            .h(px(44.))
+            .flex_shrink_0()
+            .flex_row()
+            .items_center()
+            .pl(px(10.))
+            .pr(px(8.))
+            .gap(px(3.))
+            .child(
+                row()
+                    .id("home")
+                    .cursor_pointer()
+                    .gap(px(7.))
+                    .pl(px(4.))
+                    .pr(px(7.))
+                    .h(px(30.))
+                    .rounded(px(8.))
+                    .hover(|e| e.bg(rgb(TILE)))
+                    .child(glyph("brand", 20.))
+                    .when(mid, |e| e.child(bold("Candel").text_size(px(13.5))))
+                    .on_click(cx.listener(|s, _, w, cx| s.show_search(w, cx))),
+            )
+            .child(sep())
+            .child(
+                row()
+                    .id("symbol")
+                    .h(px(30.))
+                    .px(px(10.))
+                    .gap(px(7.))
+                    .rounded(px(8.))
+                    .bg(rgb(TILE))
+                    .cursor_pointer()
+                    .hover(|e| e.bg(rgb(0x282828)))
+                    .child(glyph("symbolSearchBtn", 13.))
+                    .child(
+                        bold(label)
+                            .max_w(px(if mid { 108. } else { 72. }))
+                            .truncate(),
+                    )
+                    .when_some(category.filter(|_| mid), |e, k| {
+                        e.child(
+                            bold(k)
+                                .text_size(px(9.5))
+                                .px(px(5.))
+                                .rounded(px(5.))
+                                .bg(rgb(ACTIVE))
+                                .text_color(rgb(ACCENT)),
+                        )
+                    })
+                    .on_click(cx.listener(|s, _, w, cx| s.show_search(w, cx))),
+            )
+            .child(icon("compareBtn", "", false).on_click(cx.listener(|s, _, _, cx| s.import(cx))))
+            .child(sep())
+            .child(
+                row()
+                    .gap(px(1.))
+                    .bg(rgb(0x141414))
+                    .p(px(2.))
+                    .rounded(px(9.))
+                    .children(
+                        choices
+                            .into_iter()
+                            .enumerate()
+                            .filter(|(_, tf)| {
+                                mid || matches!(
+                                    tf,
+                                    Timeframe::Minutes(5)
+                                        | Timeframe::Minutes(15)
+                                        | Timeframe::Hours(1)
+                                        | Timeframe::Days(1)
+                                )
+                            })
+                            .map(|(i, tf)| {
+                                let selected = tf == self.timeframe;
+                                let supported = (!local || tf == Timeframe::Days(1))
+                                    && (!coinbase
+                                        || !matches!(
+                                            tf,
+                                            Timeframe::Weeks(_)
+                                                | Timeframe::Hours(4)
+                                                | Timeframe::Minutes(30)
+                                        ));
+                                tab(("interval", i), tf.label().replace('h', "H"), selected)
+                                    .h(px(24.))
+                                    .px(px(5.5))
+                                    .when(selected, |e| {
+                                        e.bg(rgb(ACCENT)).text_color(rgb(0x0b101b)).hover(|e| {
+                                            e.bg(rgb(0xc5d2ff)).text_color(rgb(0x0b101b))
+                                        })
+                                    })
+                                    .when(!supported, |e| e.opacity(0.35))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        if !supported {
+                                            s.desk.notice(
+                                                "This source does not provide that interval.",
+                                            );
+                                        } else if s.listing.is_none() && !local {
+                                            s.desk.notice("Choose a listing first.");
+                                        } else if !selected {
+                                            s.load(tf, cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                            }),
+                    ),
+            )
+            .child(sep())
+            .child(
+                icon(
+                    "chartTypeBtn",
+                    if !mid {
+                        ""
+                    } else if self.bar_style {
+                        "Candles"
+                    } else {
+                        "Line"
+                    },
+                    false,
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.bar_style = !s.bar_style;
+                    cx.notify();
+                })),
+            )
+            .child(
+                icon(
+                    "indicatorsModalBtn",
+                    if mid { "Indicators" } else { "" },
+                    self.desk.panel == Panel::Indicators && self.desk.show_right,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.presentation(Panel::Indicators, w, cx))),
+            )
+            .child(
+                icon(
+                    "vpvrToggleBtn",
+                    if full { "VPVR" } else { "" },
+                    self.chart.as_ref().is_some_and(|c| c.settings.vpvr),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.flip_indicator(5);
+                    cx.notify();
+                })),
+            )
+            .child(
+                icon(
+                    "replayModeBtn",
+                    if full { "Replay" } else { "" },
+                    self.desk.drawer == Some(Drawer::Replay),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.desk_action(Drawer::Replay);
+                    cx.notify();
+                })),
+            )
+            .when(full, |e| {
+                e.child(
+                    icon(
+                        "topQuantHubBtn",
+                        "Statistics",
+                        self.desk.drawer == Some(Drawer::Stats),
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.desk_action(Drawer::Stats);
+                        cx.notify();
+                    })),
+                )
+            })
+            .child(
+                div()
+                    .h_full()
+                    .min_w(px(18.))
+                    .flex_1()
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .child(
+                icon("inlineAiToggleBtn", "Ask AI", false)
+                    .bg(rgb(ACCENT))
+                    .text_color(rgb(0x0b101b))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .hover(|e| e.bg(rgb(0xc6d3ff)).text_color(rgb(0x0b101b)))
+                    .on_click(cx.listener(|s, _, w, cx| s.toggle_chat(w, cx))),
+            )
+            .child(sep())
+            .child(
+                icon("undoBtn", "", false)
+                    .on_click(cx.listener(|s, _, _, cx| s.edit_chart(Action::Undo, cx))),
+            )
+            .child(
+                icon("redoBtn", "", false)
+                    .on_click(cx.listener(|s, _, _, cx| s.edit_chart(Action::Redo, cx))),
+            )
+            .when(width >= 1440., |e| {
+                e.child(
+                    muted("v6.1.0")
+                        .font_family("JetBrains Mono")
+                        .text_size(px(11.))
+                        .px_1(),
+                )
+            })
+            .child(
+                icon("aiSettingsBtn", "", self.setup).on_click(cx.listener(|s, _, _, cx| {
+                    s.chat_open = true;
+                    s.setup = !s.setup;
+                    cx.notify();
+                })),
+            )
+            .child(
+                icon(
+                    "sidebarToggleBtn",
+                    "",
+                    self.desk.show_right && (!self.chat_open || width >= 1190.),
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if width < 1190. && s.chat_open {
+                        s.chat_open = false;
+                        s.desk.show_right = true;
+                    } else {
+                        s.desk.show_right = !s.desk.show_right;
+                    }
+                    cx.notify();
+                })),
+            )
+            .when(cfg!(target_os = "windows"), |e| {
+                e.child(sep()).child(
+                    row()
+                        .gap(px(2.))
+                        .ml(px(2.))
+                        .child(
+                            icon("winMinBtn", "", false)
+                                .size(px(26.))
+                                .on_click(|_, w, _| w.minimize_window()),
+                        )
+                        .child(
+                            icon("winMaxBtn", "", false)
+                                .size(px(26.))
+                                .window_control_area(WindowControlArea::Max)
+                                .on_click(|_, w, _| w.zoom_window()),
+                        )
+                        .child(
+                            icon("winCloseBtn", "", false)
+                                .size(px(26.))
+                                .hover(|e| e.bg(rgb(0xe81123)))
+                                .on_click(|_, w, _| w.remove_window()),
+                        ),
+                )
+            })
+    }
+    fn rail(&self, r: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        island(r, PANEL)
+            .id("rail")
+            .w(px(46.))
+            .h_full()
+            .flex_shrink_0()
+            .py(px(6.))
+            .gap(px(3.))
+            .items_center()
+            .overflow_y_scroll()
+            .child(
+                rail("cursor", self.desk.tool.is_none()).on_click(cx.listener(|s, _, _, cx| {
+                    s.tool(None);
+                    cx.notify();
+                })),
+            )
+            .child(hsep())
+            .children(
+                [
+                    ("trend_line", Guide::Trend),
+                    ("ray", Guide::Ray),
+                    ("horizontal_line", Guide::Horizontal),
+                    ("horizontal_ray", Guide::Hray),
+                    ("parallel_channel", Guide::Channel),
+                    ("fib_retracement", Guide::Fib),
+                    ("rectangle", Guide::Rectangle),
+                    ("measure", Guide::Measure),
+                ]
+                .into_iter()
+                .map(|(id, tool)| {
+                    rail(id, self.desk.tool == Some(tool)).on_click(cx.listener(
+                        move |s, _, w, cx| {
+                            s.root_focus.focus(w, cx);
+                            s.tool(if s.desk.tool == Some(tool) {
+                                None
+                            } else {
+                                Some(tool)
+                            });
+                            cx.notify();
+                        },
+                    ))
+                }),
+            )
+            .child(hsep())
+            .child(
+                rail(
+                    "anchored_vwap",
+                    self.chart.as_ref().is_some_and(|c| c.settings.vwap),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.flip_indicator(2);
+                    cx.notify();
+                })),
+            )
+            .child(
+                rail("frvp", self.chart.as_ref().is_some_and(|c| c.settings.vpvr)).on_click(
+                    cx.listener(|s, _, _, cx| {
+                        s.flip_indicator(5);
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                rail("advToolsBtn", false)
+                    .on_click(cx.listener(|s, _, w, cx| s.presentation(Panel::Objects, w, cx))),
+            )
+            .child(hsep())
+            .child(
+                rail("magnetBtn", self.desk.magnet).on_click(cx.listener(|s, _, _, cx| {
+                    s.desk.magnet = !s.desk.magnet;
+                    s.desk.notice(if s.desk.magnet {
+                        "Snap to closest OHLC"
+                    } else {
+                        "Free price anchors"
+                    });
+                    cx.notify();
+                })),
+            )
+            .child(
+                rail("railAiStructureBtn", false)
+                    .on_click(cx.listener(|s, _, _, cx| s.draw(Action::Range, cx))),
+            )
+            .child(
+                rail(
+                    "hideDrawingsBtn",
+                    self.chart.as_ref().is_some_and(|c| c.settings.hidden),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    if let Some(c) = &mut s.chart {
+                        c.settings.hidden = !c.settings.hidden;
+                    }
+                    cx.notify();
+                })),
+            )
+            .child(
+                rail("clearDrawingsBtn", false)
+                    .on_click(cx.listener(|s, _, _, cx| s.edit_chart(Action::Clear, cx))),
+            )
+    }
+    fn flip_indicator(&mut self, n: usize) {
+        let Some(c) = self.chart.as_mut() else {
+            self.desk.notice("Open a chart to configure indicators.");
+            return;
+        };
+        let state = match n {
+            0 => &mut c.settings.ema20,
+            1 => &mut c.settings.ema50,
+            2 => &mut c.settings.vwap,
+            3 => &mut c.settings.volume,
+            4 => &mut c.settings.rsi,
+            _ => &mut c.settings.vpvr,
+        };
+        *state = !*state;
+    }
+
+    fn sidebar(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let p = self.desk.panel;
+        let tabs = row()
+            .flex_shrink_0()
+            .pt(px(8.))
+            .px(px(10.))
+            .pb(px(6.))
+            .gap(px(2.))
+            .children(
+                [
+                    (Panel::Markets, "Markets"),
+                    (Panel::Details, "Details"),
+                    (Panel::Indicators, "Indicators"),
+                    (Panel::Objects, "Objects"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (key, label))| {
+                    tab(("panel", i), label, key == p)
+                        .flex_1()
+                        .px(px(3.))
+                        .h(px(27.))
+                        .on_click(cx.listener(move |s, _, w, cx| s.presentation(key, w, cx)))
+                }),
+            );
+        let mut frame = col().w(px(330.)).h_full().child(tabs);
+        if p == Panel::Markets {
+            let pinned = self
+                .listing
+                .as_ref()
+                .is_some_and(|h| self.watch.iter().any(|w| w.symbol == h.symbol));
+            let list = candel_feed::builtin_watchlist();
+            let market_filter = self.desk.filter;
+            frame = frame
+                .child(
+                    col()
+                        .flex_shrink_0()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .gap(px(7.))
+                        .border_y_1()
+                        .border_color(rgb(LINE))
+                        .child(
+                            row()
+                                .rounded(px(9.))
+                                .p(px(2.))
+                                .bg(rgb(TILE))
+                                .gap(px(1.))
+                                .children(
+                                    ["All", "Stocks", "ETFs", "Crypto", "Pinned"]
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(i, t)| {
+                                            tab(("filter", i), t, i == market_filter)
+                                                .flex_1()
+                                                .px(px(3.))
+                                                .h(px(23.))
+                                                .when(market_filter == i, |e| {
+                                                    e.bg(rgb(ACCENT))
+                                                        .text_color(rgb(0x0b101b))
+                                                        .hover(|e| {
+                                                            e.bg(rgb(0xc6d3ff))
+                                                                .text_color(rgb(0x0b101b))
+                                                        })
+                                                })
+                                                .on_click(cx.listener(move |s, _, _, cx| {
+                                                    s.desk.filter = i;
+                                                    cx.notify();
+                                                }))
+                                        }),
+                                ),
+                        )
+                        .when(!self.results_open, |e| {
+                            e.child(
+                                row()
+                                    .gap_1()
+                                    .child(input(&self.search, w, cx).h(px(30.)))
+                                    .child(button("submit-listing", "Find", false).on_click(
+                                        cx.listener(|s, _, _, cx| {
+                                            s.lookup(s.search.read(cx).content.to_string(), cx)
+                                        }),
+                                    ))
+                                    .when(self.listing.is_some(), |e| {
+                                        e.child(
+                                            button(
+                                                "toggle-pin",
+                                                if pinned { "Unpin" } else { "Pin" },
+                                                pinned,
+                                            )
+                                            .on_click(
+                                                cx.listener(|s, _, _, cx| {
+                                                    s.watch_toggle();
+                                                    s.desk.filter = 4;
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        )
+                                    }),
+                            )
+                        }),
+                )
+                .child(
+                    col()
+                        .id(("tickers", market_filter))
+                        .overflow_y_scroll()
+                        .flex_1()
+                        .when(market_filter == 4 && self.watch.is_empty(), |e| {
+                            e.child(
+                                muted("Select a listing, then pin it here for this session.").p_3(),
+                            )
+                        })
+                        .when(market_filter == 4, |e| {
+                            e.children(self.watch.iter().enumerate().map(|(i, hit)| {
+                                let h = hit.clone();
+                                self.market_row(
+                                    ("pinned", i),
+                                    &hit.symbol,
+                                    &hit.name,
+                                    "Open",
+                                    &hit.kind,
+                                )
+                                .on_click(
+                                    cx.listener(move |s, _, _, cx| s.open_listing(h.clone(), cx)),
+                                )
+                            }))
+                        })
+                        .when(market_filter != 4, |e| {
+                            e.children(
+                                list.iter()
+                                    .enumerate()
+                                    .filter(|(_, info)| {
+                                        market_filter == 0
+                                            || info.asset_class.badge()
+                                                == ["", "STOCK", "ETF", "CRYPTO"][market_filter]
+                                    })
+                                    .map(|(i, info)| {
+                                        let query = if info.asset_class
+                                            == candel_feed::AssetClass::Crypto
+                                        {
+                                            format!(
+                                                "{}:{}",
+                                                info.symbol.exchange, info.symbol.ticker
+                                            )
+                                        } else {
+                                            info.symbol.ticker.clone()
+                                        };
+                                        self.market_row(
+                                            ("shortcut", i),
+                                            &info.symbol,
+                                            info.name,
+                                            "Look up",
+                                            info.asset_class.badge(),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |s, _, w, cx| {
+                                                use gpui::EntityInputHandler;
+                                                s.search.update(cx, |field, cx| {
+                                                    field.reset(w, cx);
+                                                    field
+                                                        .replace_text_in_range(None, &query, w, cx);
+                                                });
+                                                s.lookup(query.clone(), cx)
+                                            }),
+                                        )
+                                    }),
+                            )
+                        }),
+                );
+            if let Some(chart) = self.chart.as_ref() {
+                frame = frame.child(self.stats_tile(chart));
+            }
+            return frame;
+        }
+        let mut panel = col()
+            .id("side-detail")
+            .overflow_y_scroll()
+            .flex_1()
+            .gap_3()
+            .p_3();
+        let Some(c) = self.chart.as_ref() else {
+            return frame.child(
+                panel
+                    .child(muted("Choose a listing or open a price file first."))
+                    .child(
+                        button("choose-market", "Find a listing", true)
+                            .on_click(cx.listener(|s, _, w, cx| s.show_search(w, cx))),
+                    ),
+            );
+        };
+        let latest = c.latest();
+        panel = panel
+            .child(
+                row()
+                    .gap_2()
+                    .child(
+                        bold(c.series.symbol.ticker.clone())
+                            .text_size(px(15.))
+                            .truncate(),
+                    )
+                    .child(muted(c.series.symbol.exchange.clone())),
+            )
+            .child(muted(c.series.source_label.clone()));
+        match p {
+            Panel::Details => {
+                panel = panel
+                    .child(
+                        bold(price(latest.close.to_f64()))
+                            .font_family("JetBrains Mono")
+                            .text_size(px(23.))
+                            .line_height(px(30.)),
+                    )
+                    .child(muted(format!("Last visible bar · {}", stamp(latest, c.tf))))
+                    .child(div().child(c.summary()).line_height(px(22.)))
+                    .child(
+                        button("details-refresh", "Reload from source", false)
+                            .on_click(cx.listener(|s, _, _, cx| s.load(s.timeframe, cx))),
+                    );
+            }
+            Panel::Indicators => {
+                let t = &c.settings;
+                panel=panel.children([("EMA 20",t.ema20,0xf59e0b),("EMA 50",t.ema50,0x38bdf8),("Daily VWAP · intraday only",t.vwap,ACCENT),("Volume",t.volume,UP),("RSI 14",t.rsi,0xa78bfa),("Volume profile",t.vpvr,0x459ad1)].into_iter().enumerate().map(|(i,(label,on,color))|
+                    row().id(("study",i)).cursor_pointer().rounded(px(8.)).p_2().gap_2().flex_shrink_0().hover(|e|e.bg(rgb(TILE)))
+                    .child(div().size(px(8.)).rounded_full().bg(rgb(color))).child(bold(label).flex_1())
+                    .child(muted(if on{"On"}else{"Off"}).text_color(rgb(if on{ACCENT}else{DIM})))
+                    .on_click(cx.listener(move|s,_,_,cx|{s.flip_indicator(i);cx.notify();}))))
+                    .child(muted("VWAP resets at 00:00 UTC. Volume profile estimates the price distribution from visible bars, not order book data."))
+                    .child(muted("Custom moving averages are managed under Objects."));
+            }
+            Panel::Objects => {
+                panel=panel.child(row().justify_between().child(bold(format!("Drawings · {}/6",c.overlays.len())))
+                    .child(tab("show-all",if c.settings.hidden{"Show all"}else{"Hide all"},false)
+                        .on_click(cx.listener(|s,_,_,cx|{if let Some(c)=&mut s.chart{c.settings.hidden=!c.settings.hidden;}cx.notify();}))))
+                    .when(c.overlays.is_empty(),|e|e.child(muted("Select a drawing tool in the left rail, then click the chart to place its anchors.")))
+                    .children(c.overlays.iter().enumerate().map(|(i,study)|{
+                        let selected=self.desk.objects==Some(i);
+                        col().p_2().flex_shrink_0().gap_2().rounded(px(10.)).bg(rgb(if selected{ACTIVE}else{TILE}))
+                            .child(row().gap_2().child(div().size(px(8.)).rounded_full().bg(rgb(study.color)))
+                                .child(tab(("choose-object",i),study.action.label(),false).flex_1().justify_start()
+                                    .on_click(cx.listener(move|s,_,w,cx|{s.root_focus.focus(w,cx);s.desk.objects=if selected{None}else{Some(i)};cx.notify();})))
+                                .child(tab(("remove-object",i),"Remove",false).on_click(cx.listener(move|s,_,_,cx|s.draw(Action::Remove(i),cx)))))
+                            .when(selected,|e|e.child(row().gap_2().children([0xf59e0b,0x38bdf8,UP,DOWN,0xa78bfa,ACCENT].into_iter().enumerate().map(|(j,color)|
+                                div().id(("recolor",i*6+j)).size(px(21.)).rounded_full().bg(rgb(color)).cursor_pointer()
+                                    .on_click(cx.listener(move|s,_,_,cx|{if let Some(c)=&mut s.chart{c.recolor(i,color);}cx.notify();}))))))
+                    }));
+            }
+            Panel::Markets => {}
+        }
+        frame.child(panel)
+    }
+    fn stats_tile(&self, c: &Chart) -> Div {
+        let last = c.latest();
+        let close = last.close.to_f64();
+        let base = if c.end > 1 {
+            c.series.candles[c.end - 2].close.to_f64()
+        } else {
+            last.open.to_f64()
+        };
+        let change = (close / base - 1.) * 100.;
+        let [a, b, vwap, rsi] = plot::readouts(c, c.end - 1);
+        let low = last.low.to_f64();
+        let high = last.high.to_f64();
+        let value = if high > low {
+            ((close - low) / (high - low)).clamp(0., 1.) as f32
+        } else {
+            0.5
+        };
+        let ink = if change >= 0. { UP } else { DOWN };
+        let pair = |label: &'static str, number: Option<f64>| {
+            row()
+                .flex_1()
+                .justify_between()
+                .gap_1()
+                .child(muted(label).text_size(px(10.5)))
+                .child(
+                    div()
+                        .child(number.map(price).unwrap_or_else(|| "—".into()))
+                        .truncate(),
+                )
+        };
+        col()
+            .h(px(133.))
+            .flex_shrink_0()
+            .p_3()
+            .gap_1()
+            .bg(rgb(0x141414))
+            .border_t_1()
+            .border_color(rgb(0x272727))
+            .child(
+                row()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        col()
+                            .flex_1()
+                            .child(
+                                bold(format!(
+                                    "{} · {}",
+                                    c.series.symbol.ticker, c.series.symbol.exchange
+                                ))
+                                .truncate(),
+                            )
+                            .child(muted(stamp(last, c.tf)).text_size(px(10.5)).truncate()),
+                    )
+                    .child(
+                        col()
+                            .items_end()
+                            .font_family("JetBrains Mono")
+                            .child(bold(price(close)).text_size(px(16.)).line_height(px(19.)))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(ink))
+                                    .child(format!("{change:+.2}%")),
+                            ),
+                    ),
+            )
+            .child(
+                row()
+                    .font_family("JetBrains Mono")
+                    .text_size(px(10.))
+                    .text_color(rgb(0x929292))
+                    .justify_between()
+                    .child(format!("L {}", price(low)))
+                    .child("Bar range")
+                    .child(format!("H {}", price(high))),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .h(px(4.))
+                    .bg(rgb(UP))
+                    .rounded_full()
+                    .child(
+                        div()
+                            .h_full()
+                            .bg(rgb(0xd75868))
+                            .rounded_full()
+                            .w(gpui::relative(value)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .rounded_full()
+                            .size(px(8.))
+                            .left(gpui::relative(value))
+                            .ml(px(-4.))
+                            .top(px(-2.))
+                            .bg(rgb(TEXT))
+                            .border_1()
+                            .border_color(rgb(PANEL)),
+                    ),
+            )
+            .child(
+                col()
+                    .mt_1()
+                    .font_family("JetBrains Mono")
+                    .text_size(px(10.5))
+                    .child(
+                        row()
+                            .gap_3()
+                            .child(pair("VWAP (D)", vwap))
+                            .child(pair("RSI (14)", rsi)),
+                    )
+                    .child(
+                        row()
+                            .gap_3()
+                            .child(pair("EMA (20)", a))
+                            .child(pair("EMA (50)", b)),
+                    ),
+            )
+    }
+    fn market_row(
+        &self,
+        id: impl Into<ElementId>,
+        symbol: &Symbol,
+        name: &str,
+        hint: &'static str,
+        class: &str,
+    ) -> Stateful<Div> {
+        let active = self.chart.as_ref().filter(|c| &c.series.symbol == symbol);
+        let last = active.map(|c| price(c.latest().close.to_f64()));
+        let tone = active
+            .map(|c| {
+                if c.latest().close.to_f64() >= c.latest().open.to_f64() {
+                    UP
+                } else {
+                    DOWN
+                }
+            })
+            .unwrap_or(DIM);
+        row()
+            .id(id)
+            .px_3()
+            .h(px(42.))
+            .flex_shrink_0()
+            .gap(px(5.))
+            .cursor_pointer()
+            .bg(rgb(if active.is_some() { 0x1b1d26 } else { PANEL }))
+            .hover(|e| e.bg(rgb(0x1d1d1e)))
+            .child(
+                col()
+                    .flex_1()
+                    .child(
+                        row()
+                            .gap(px(5.))
+                            .child(bold(symbol.ticker.clone()).truncate())
+                            .child(
+                                muted(class.to_string())
+                                    .truncate()
+                                    .text_size(px(8.5))
+                                    .line_height(px(13.))
+                                    .bg(rgb(0x1d1d1d))
+                                    .px(px(4.))
+                                    .rounded(px(4.))
+                                    .text_color(rgb(match class {
+                                        "CRYPTO" => 0xf5bd63,
+                                        "ETF" => 0x86deb9,
+                                        _ => ACCENT,
+                                    })),
+                            ),
+                    )
+                    .child(
+                        muted(name.to_string())
+                            .text_size(px(10.5))
+                            .text_color(rgb(0x848484))
+                            .truncate(),
+                    ),
+            )
+            .child(
+                muted(symbol.exchange.clone())
+                    .w(px(60.))
+                    .text_size(px(10.5))
+                    .truncate(),
+            )
+            .child(
+                muted(last.unwrap_or_else(|| hint.to_string()))
+                    .text_color(rgb(tone))
+                    .w(px(80.))
+                    .text_right()
+                    .truncate(),
+            )
+    }
+
+    fn drawer(&self, cx: &mut Context<Self>, height: f32, r: f32) -> Div {
+        let active = self.desk.drawer;
+        let mut shell = island(r, PANEL).h(px(height)).flex_shrink_0().child(
+            row()
+                .h(px(32.))
+                .flex_shrink_0()
+                .gap(px(2.))
+                .px(px(6.))
+                .children(
+                    [
+                        (Drawer::Bars, "Bars"),
+                        (Drawer::Stats, "Statistics"),
+                        (Drawer::Replay, "Replay"),
+                        (Drawer::Data, "Data"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (d, t))| {
+                        tab(("drawer", i), t, active == Some(d))
+                            .text_size(px(10.8))
+                            .px(px(6.))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.desk_action(d);
+                                cx.notify();
+                            }))
+                    }),
+                )
+                .child(div().flex_1())
+                .when_some(self.chart.as_ref(), |e, c| {
+                    e.child(
+                        tab("percent", "%", c.settings.percent).on_click(cx.listener(
+                            |s, _, _, cx| {
+                                if let Some(c) = &mut s.chart {
+                                    c.settings.percent = !c.settings.percent;
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(tab("log", "Log", c.settings.log).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            if let Some(c) = &mut s.chart {
+                                c.settings.log = !c.settings.log;
+                            }
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        tab("auto", "Fit", false).on_click(cx.listener(|s, _, _, cx| {
+                            s.desk.recalc = true;
+                            cx.notify();
+                        })),
+                    )
+                })
+                .when(active.is_some(), |e| {
+                    e.child(tab("collapse-drawer", "×", false).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.desk.playing = false;
+                            s.desk.drawer = None;
+                            cx.notify();
+                        },
+                    )))
+                }),
+        );
+        let Some(key) = active else { return shell };
+        let mut content = col()
+            .id("drawer-content")
+            .overflow_y_scroll()
+            .flex_1()
+            .px_3()
+            .py_2()
+            .gap_2();
+        if key == Drawer::Data {
+            content=content.child(row().gap_2().flex_wrap().child(button("data-csv","Daily CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
+                .child(button("data-sec","SEC directory",false).on_click(cx.listener(|s,_,_,cx|s.open_directory_file(cx))))
+                .when(self.listing.is_some()||self.local_path.is_some(),|e|e.child(button("data-reload","Reload",false).on_click(cx.listener(|s,_,_,cx|s.load(s.timeframe,cx))))))
+                .child(muted("Daily CSV: Date, Open, High, Low, Close, Volume. SEC directories provide listings only. For stock history configure TWELVE_DATA_API_KEY."))
+                .child(muted("Ctrl K   Find market      Ctrl O   Open CSV      Ctrl J   Copilot      Ctrl Z / Y   Undo / redo      Esc   Cancel"));
+        } else if let Some(c) = &self.chart {
+            let end = c.end;
+            let n = c.series.candles.len();
+            content = content.child(muted(c.series.source_label.clone()));
+            match key {
+                Drawer::Bars => {
+                    content = content
+                        .child(bold(
+                            "Time   ·   Open   ·   High   ·   Low   ·   Close   ·   Volume",
+                        ))
+                        .children(c.visible().iter().rev().map(|b| {
+                            div()
+                                .font_family("JetBrains Mono")
+                                .text_size(px(11.5))
+                                .line_height(px(21.))
+                                .text_color(rgb(if b.close.to_f64() >= b.open.to_f64() {
+                                    UP
+                                } else {
+                                    DOWN
+                                }))
+                                .child(format!(
+                                    "{}    {}    {}    {}    {}    {}",
+                                    stamp(b, c.tf),
+                                    price(b.open.to_f64()),
+                                    price(b.high.to_f64()),
+                                    price(b.low.to_f64()),
+                                    price(b.close.to_f64()),
+                                    price(b.volume.to_f64())
+                                ))
+                        }));
+                }
+                Drawer::Stats => {
+                    content = content.child(div().child(c.summary()).line_height(px(22.)))
+                }
+                Drawer::Replay => {
+                    content=content.child(bold(format!("Historical replay · {end} of {n} bars · {}",stamp(c.latest(),c.tf))))
+                        .child(row().gap_2().flex_wrap()
+                            .child(button("begin","Restart",false).on_click(cx.listener(move|s,_,_,cx|{s.desk.playing=false;s.pan(-(end as isize),n.min(30));cx.notify();})))
+                            .child(button("advance",if self.desk.playing{"Pause"}else{"Play"},true).on_click(cx.listener(move|s,_,_,cx|{
+                                if s.desk.playing{s.desk.playing=false;}else if n>1{
+                                    if end==n{s.pan(-(end as isize),30.min(n/2));}s.desk.playing=true;s.desk.next=Instant::now()+Duration::from_millis(450);
+                                }cx.notify();
+                            })))
+                            .child(button("tick","Step",false).on_click(cx.listener(|s,_,_,cx|{s.desk.playing=false;s.scroll(1,1.);cx.notify();})))
+                            .child(button("resume","Latest",false).on_click(cx.listener(move|s,_,_,cx|{s.desk.playing=false;s.scroll(n as isize,1.);s.desk.recalc=true;cx.notify();}))))
+                        .child(muted("Review historical bars only. Existing annotations can reference later data."));
+                }
+                Drawer::Data => {}
+            }
+        } else {
+            content = content.child(muted("Open a market or a daily CSV to inspect its bars."));
+        }
+        shell = shell.child(content);
+        shell
+    }
+
+    fn pointer_anchor(&self, x: f32, y: f32) -> Option<Anchor> {
+        let c = self.chart.as_ref()?;
+        let b = self.line_bounds.get()?;
+        let available = f32::from(b.size.height) - 26.;
+        let height = available
+            - if c.settings.rsi {
+                122f32.min((available * 0.52).floor())
+            } else {
+                0.
+            };
+        if y < f32::from(b.top()) || y > f32::from(b.top()) + height {
+            return None;
+        }
+        let at = plot::index(b, c, x)?;
+        let mut value = plot::price_at(b, c, y);
+        if self.desk.magnet {
+            let bar = &c.series.candles[at];
+            value = [bar.open, bar.high, bar.low, bar.close]
+                .into_iter()
+                .map(|p| p.to_f64())
+                .min_by(|a, b| (value - *a).abs().total_cmp(&(value - *b).abs()))?;
+        }
+        Some(Anchor { at, value })
+    }
+    fn place_anchor(&mut self, mark: Anchor, commit: bool) {
+        let Some(tool) = self.desk.tool else { return };
+        let Some(chart) = &mut self.chart else { return };
+        let single = matches!(tool, Guide::Horizontal | Guide::Hray);
+        let first = self.desk.first.unwrap_or(mark);
+        if !single && self.desk.first.is_none() {
+            if commit {
+                self.desk.first = Some(mark);
+                self.desk.notice("Click the second anchor · Esc to cancel");
+            }
+            return;
+        }
+        let outcome = if tool == Guide::Channel {
+            if let Some(second) = self.desk.second {
+                chart.channel(first, second, mark, commit)
+            } else {
+                if commit {
+                    if first.at == mark.at {
+                        self.desk.notice("Choose a different bar.");
+                        return;
+                    }
+                    self.desk.second = Some(mark);
+                    self.desk
+                        .notice("Click the third anchor to set channel width");
+                }
+                let _ = chart.guide(tool, first, mark, false);
+                return;
+            }
+        } else {
+            chart.guide(tool, first, mark, commit)
+        };
+        if commit {
+            match outcome {
+                Ok(()) => {
+                    self.desk.reset_tool();
+                    self.desk.message = None;
+                }
+                Err(note) => self.desk.notice(note),
+            }
+        }
+    }
+    fn chart_press(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.results_open {
+            return;
+        }
+        self.root_focus.focus(w, cx);
+        self.desk.playing = false;
+        let x = f32::from(event.position.x);
+        let y = f32::from(event.position.y);
+        if self.desk.tool.is_some() {
+            if let Some(mark) = self.pointer_anchor(x, y) {
+                self.place_anchor(mark, true);
+            }
+        } else if let (Some(b), Some(c)) = (self.line_bounds.get(), self.chart.as_ref()) {
+            if let Some((object, point)) = plot::handle_at(b, c, x, y) {
+                self.desk.objects = Some(object);
+                self.desk.drag = Some(Drag::Anchor { object, point });
+                cx.notify();
+                return;
+            }
+            self.desk.objects = None;
+            let width = (f32::from(b.size.width) - 76.).max(1.);
+            let (_, step) = plot::bar_positions(width, c.count());
+            self.desk.drag = Some(Drag::Pan {
+                origin: x,
+                end: c.end,
+                step,
+            });
+        }
+        cx.notify();
+    }
+    fn drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.desk.drag else { return };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.desk.drag = None;
+            if let Some(c) = &mut self.chart {
+                c.clear_preview();
+            }
+            cx.notify();
+            return;
+        }
+        let x = f32::from(event.position.x);
+        match drag {
+            Drag::Grip { origin, width } => {
+                self.desk.chat_size = (width + x - origin).clamp(256., 490.)
+            }
+            Drag::Anchor { object, point } => {
+                if let Some(anchor) = self.pointer_anchor(x, event.position.y.into()) {
+                    if let Some(c) = &mut self.chart {
+                        let _ = c.move_anchor(object, point, anchor, false);
+                    }
+                }
+            }
+            Drag::Pan { origin, end, step } => {
+                if let Some(c) = &self.chart {
+                    let new = end
+                        .saturating_add_signed(((origin - x) / step).round() as isize)
+                        .clamp(c.count(), c.series.candles.len());
+                    if new == c.end {
+                        return;
+                    }
+                    self.pan(new as isize - c.end as isize, c.count());
+                }
+            }
+        }
+        cx.notify();
+    }
+    fn release_drag(&mut self, event: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.desk.drag.take() else {
+            return;
+        };
+        if let Drag::Anchor { object, point } = drag {
+            let at = self.pointer_anchor(event.position.x.into(), event.position.y.into());
+            if let Some(c) = &mut self.chart {
+                c.clear_preview();
+                if let Some(anchor) = at {
+                    if let Err(note) = c.move_anchor(object, point, anchor, true) {
+                        self.desk.notice(note);
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+    fn chart_surface(
+        &self,
+        c: &Chart,
+        cx: &mut Context<Self>,
+        width: f32,
+        height: f32,
+    ) -> impl IntoElement {
+        let tiny = height < 330.;
+        let cell = self.line_bounds.clone();
+        let view = cx.weak_entity();
+        let idx = c
+            .hover
+            .filter(|i| (c.start..c.end).contains(i))
+            .unwrap_or(c.end - 1);
+        let b = &c.series.candles[idx];
+        let tone = if b.close.to_f64() >= b.open.to_f64() {
+            UP
+        } else {
+            DOWN
+        };
+        let settings = &c.settings;
+        let [a, b50, vwap, rsi] = plot::readouts(c, idx);
+        let prev = if idx > 0 {
+            c.series.candles[idx - 1].close.to_f64()
+        } else {
+            b.open.to_f64()
+        };
+        let change = b.close.to_f64() - prev;
+        let volume = b.volume.to_f64();
+        let v = if volume >= 1e9 {
+            format!("{:.1}B", volume / 1e9)
+        } else if volume >= 1e6 {
+            format!("{:.1}M", volume / 1e6)
+        } else if volume >= 1e3 {
+            format!("{:.1}K", volume / 1e3)
+        } else {
+            price(volume)
+        };
+        let title = format!(
+            "{} · {} · {}",
+            c.series.symbol.ticker,
+            c.series.symbol.exchange,
+            c.tf.label()
+        );
+        let shown = [
+            ("Vol", settings.volume, UP, Some(v)),
+            ("EMA 20", settings.ema20, 0xf59e0b, a.map(price)),
+            ("EMA 50", settings.ema50, 0x38bdf8, b50.map(price)),
+            (
+                "VWAP (UTC)",
+                settings.vwap && vwap.is_some(),
+                ACCENT,
+                vwap.map(price),
+            ),
+            ("RSI 14", settings.rsi, 0xa78bfa, rsi.map(price)),
+        ];
+        div()
+            .id("plot")
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .cursor(CursorStyle::Crosshair)
+            .child(
+                canvas(
+                    move |b, _, _| cell.set(Some(b)),
+                    move |b, _, w, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            if let Some(c) = &this.chart {
+                                plot::paint(b, c, this.bar_style, this.desk.objects, w, cx);
+                            }
+                        });
+                    },
+                )
+                .size_full(),
+            )
+            .child(
+                col()
+                    .absolute()
+                    .left(px(12.))
+                    .top(px(10.))
+                    .gap(px(2.))
+                    .items_start()
+                    .max_w(px((width - 105.).max(180.)))
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .rounded(px(8.))
+                            .px(px(8.))
+                            .py(px(3.))
+                            .gap(px(7.))
+                            .bg(rgba(0x0a0a0dc8))
+                            .child(div().size(px(6.)).rounded_full().bg(rgb(0xf59e0b)))
+                            .child(bold(title).text_size(px(13.)).truncate())
+                            .when(width > 840., |e| {
+                                e.child(
+                                    muted(c.series.source_label.clone())
+                                        .max_w(px(258.))
+                                        .text_size(px(11.))
+                                        .truncate(),
+                                )
+                            })
+                            .child(
+                                row()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(px(11.5))
+                                    .gap(px(6.))
+                                    .text_color(rgb(tone))
+                                    .children(
+                                        [
+                                            ("O", b.open),
+                                            ("H", b.high),
+                                            ("L", b.low),
+                                            ("C", b.close),
+                                        ]
+                                        .into_iter()
+                                        .filter(|(k, _)| *k == "C" || (!tiny && width > 550.))
+                                        .map(|(k, v)| {
+                                            row()
+                                                .gap(px(1.))
+                                                .child(div().text_color(rgb(0x878787)).child(k))
+                                                .child(price(v.to_f64()))
+                                        }),
+                                    )
+                                    .when(width > 620. && !tiny, |e| {
+                                        e.child(format!(
+                                            "{change:+.2} ({:+.2}%)",
+                                            change / prev * 100.
+                                        ))
+                                    }),
+                            ),
+                    )
+                    .when(width <= 840. || c.hover.is_some(), |e| {
+                        e.child(
+                            muted(format!(
+                                "{}   ·   {}",
+                                stamp(b, c.tf),
+                                c.series.source_label
+                            ))
+                            .text_size(px(10.8))
+                            .truncate()
+                            .px_2()
+                            .bg(rgba(0x0a0a0db8))
+                            .rounded(px(6.)),
+                        )
+                    })
+                    .when(!tiny, |e| {
+                        e.children(shown.into_iter().filter(|(_, on, _, _)| *on).map(
+                            |(name, _, color, value)| {
+                                row()
+                                    .gap(px(7.))
+                                    .px(px(7.))
+                                    .h(px(22.))
+                                    .rounded(px(6.))
+                                    .bg(rgba(0x0a0a0da0))
+                                    .child(div().size(px(7.)).rounded_full().bg(rgb(color)))
+                                    .child(muted(name).text_size(px(11.5)))
+                                    .child(
+                                        div()
+                                            .font_family("JetBrains Mono")
+                                            .text_color(rgb(color))
+                                            .text_size(px(11.5))
+                                            .child(value.unwrap_or_else(|| "—".into())),
+                                    )
+                            },
+                        ))
+                    }),
+            )
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::chart_press))
+            .on_mouse_move(cx.listener(|s, event: &MouseMoveEvent, _, cx| {
+                if s.desk.drag.is_some() {
+                    return;
+                }
+                let x = f32::from(event.position.x);
+                let y = f32::from(event.position.y);
+                if let (Some(b), Some(c)) = (s.line_bounds.get(), s.chart.as_mut()) {
+                    c.hover = plot::index(b, c, x);
+                    c.settings.mouse_y = Some(y);
+                }
+                if s.desk.tool.is_some() {
+                    if let Some(mark) = s.pointer_anchor(x, y) {
+                        s.place_anchor(mark, false);
+                    }
+                }
+                cx.notify();
+            }))
+            .on_hover(cx.listener(|s, inside: &bool, _, cx| {
+                if !*inside && !matches!(s.desk.drag, Some(Drag::Anchor { .. })) {
+                    if let Some(c) = &mut s.chart {
+                        c.hover = None;
+                        c.settings.mouse_y = None;
+                        c.draft = None;
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_scroll(cx.listener(|s, event: &gpui::ScrollEvent, _, cx| {
+                if s.results_open || s.desk.drag.is_some() {
+                    return;
+                }
+                let delta = event.delta.pixel_delta(px(30.));
+                let x = f32::from(delta.x);
+                let y = f32::from(delta.y);
+                s.desk.playing = false;
+                if x.abs() > y.abs() {
+                    s.scroll((-x / 9.).round() as isize, 1.);
+                } else if y != 0. {
+                    s.scroll(0, (-y.clamp(-90., 90.) / 240.).exp());
+                }
+                cx.notify();
+            }))
+    }
+}
+
+fn island(radius: f32, bg: u32) -> Div {
+    col()
+        .rounded(px(radius))
+        .border_1()
+        .border_color(rgb(LINE))
+        .bg(rgb(bg))
+        .overflow_hidden()
+}
+fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
+    row()
+        .id(id)
+        .h(px(24.))
+        .px(px(7.))
+        .rounded(px(7.))
+        .justify_center()
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .text_color(rgb(if selected { TEXT } else { DIM }))
+        .when(selected, |e| e.bg(rgb(0x303030)))
+        .hover(|e| e.bg(rgb(0x292929)).text_color(rgb(TEXT)))
+        .active(|e| e.bg(rgb(0x393939)))
+        .child(label.into())
+}
+fn sep() -> Div {
+    div()
+        .w(px(1.))
+        .h(px(18.))
+        .mx(px(3.))
+        .bg(rgb(0x282828))
+        .flex_shrink_0()
+}
+fn hsep() -> Div {
+    div()
+        .w(px(24.))
+        .h(px(1.))
+        .my(px(3.))
+        .bg(rgb(0x232323))
+        .flex_shrink_0()
+}
+struct Tip(&'static str);
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded(px(6.))
+            .bg(rgb(0x232323))
+            .border_1()
+            .border_color(rgb(0x383838))
+            .text_color(rgb(TEXT))
+            .text_size(px(12.))
+            .child(self.0)
+    }
+}
+fn hint(id: &str) -> &'static str {
+    match id {
+        "symbolSearchBtn" => "Search · Ctrl K",
+        "compareBtn" => "Open daily CSV · Ctrl O",
+        "chartTypeBtn" => "Switch candles / line",
+        "indicatorsModalBtn" => "Indicators · /",
+        "vpvrToggleBtn" | "frvp" => "Visible range volume profile",
+        "replayModeBtn" => "Historical replay",
+        "topQuantHubBtn" => "Statistics",
+        "inlineAiToggleBtn" => "Toggle Copilot · Ctrl J",
+        "undoBtn" => "Undo · Ctrl Z",
+        "redoBtn" => "Redo · Ctrl Y",
+        "aiSettingsBtn" => "Chat & motion settings",
+        "sidebarToggleBtn" => "Toggle markets panel",
+        "winMinBtn" => "Minimize",
+        "winMaxBtn" => "Maximize or restore",
+        "winCloseBtn" => "Close",
+        "cursor" => "Crosshair and drag to pan",
+        "trend_line" => "Trend line · Alt T",
+        "ray" => "Ray",
+        "horizontal_line" => "Horizontal line · Alt H",
+        "horizontal_ray" => "Horizontal ray",
+        "parallel_channel" => "Parallel channel · 3 anchors",
+        "fib_retracement" => "Fibonacci retracement",
+        "rectangle" => "Rectangle",
+        "measure" => "Measure",
+        "anchored_vwap" => "Daily VWAP · UTC days",
+        "advToolsBtn" => "Objects",
+        "magnetBtn" => "Snap to nearest OHLC",
+        "railAiStructureBtn" => "Draw visible high and low",
+        "hideDrawingsBtn" => "Show or hide drawings",
+        "clearDrawingsBtn" => "Clear drawings",
+        _ => "Candel",
+    }
+}
+fn icon(id: &'static str, label: &'static str, selected: bool) -> Stateful<Div> {
+    row()
+        .id(id)
+        .h(px(28.))
+        .min_w(px(28.))
+        .gap(px(6.))
+        .justify_center()
+        .rounded(px(8.))
+        .cursor_pointer()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .text_size(px(11.8))
+        .text_color(rgb(if selected { ACCENT } else { TEXT }))
+        .when(selected, |e| e.bg(rgb(ACTIVE)))
+        .hover(|e| e.bg(rgb(0x262626)))
+        .active(|e| e.bg(rgb(0x303030)))
+        .child(glyph(id, 15.))
+        .when(!label.is_empty(), |e| e.px(px(8.)).child(label))
+        .tooltip(move |_, cx| cx.new(|_| Tip(hint(id))).into())
+}
+fn rail(id: &'static str, selected: bool) -> Stateful<Div> {
+    let mode = matches!(
+        id,
+        "cursor"
+            | "trend_line"
+            | "ray"
+            | "horizontal_line"
+            | "horizontal_ray"
+            | "parallel_channel"
+            | "fib_retracement"
+            | "rectangle"
+            | "measure"
+    );
+    let ink = if selected && mode {
+        0x0b101b
+    } else {
+        match id {
+            "anchored_vwap" => 0x38bdf8,
+            "frvp" => 0xf59e0b,
+            "advToolsBtn" => 0xa78bfa,
+            "railAiStructureBtn" => ACCENT,
+            _ => DIM,
+        }
+    };
+    row()
+        .id(SharedString::from(format!("tool-{id}")))
+        .size(px(34.))
+        .flex_shrink_0()
+        .justify_center()
+        .rounded(px(9.))
+        .cursor_pointer()
+        .text_color(rgb(if selected { ACCENT } else { DIM }))
+        .when(selected, |e| e.bg(rgb(if mode { ACCENT } else { ACTIVE })))
+        .hover(move |e| e.bg(rgb(if selected && mode { 0xc6d3ff } else { 0x262626 })))
+        .active(move |e| e.bg(rgb(if selected && mode { 0x9caee8 } else { 0x303030 })))
+        .child(glyph(id, 16.).text_color(rgb(ink)))
+        .tooltip(move |_, cx| cx.new(|_| Tip(hint(id))).into())
+}
+impl Render for Terminal {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        self.finish_flight(now);
+        let width = f32::from(w.viewport_size().width);
+        let height = f32::from(w.viewport_size().height);
+        let max = w.is_maximized();
+        let (r, g, p) = if max { (0., 1., 0.) } else { (14., 6., 6.) };
+        let (left, right, lower) =
+            self.desk
+                .layout(width, height, self.chat_open, self.reduced, now);
+        let center = (width
+            - 2. * p
+            - 46.
+            - g
+            - if left > 0. { left + g } else { 0. }
+            - if right > 0. { right + g } else { 0. })
+        .max(1.);
+        if self.desk.playing
+            && (!self.results_open
+                && self
+                    .chart
+                    .as_ref()
+                    .is_some_and(|c| c.end < c.series.candles.len())
+                && !self.busy())
+        {
+            if now >= self.desk.next {
+                self.scroll(1, 1.);
+                self.desk.next = now + Duration::from_millis(450);
+            }
+        } else {
+            self.desk.playing = false;
+        }
+        if self.desk.recalc && !self.desk.moving() && !self.busy() && self.chart.is_some() {
+            let plot_width = (center - 78.).max(1.);
+            let count = plot::fit_count(plot_width);
+            self.pan(0, count);
+        }
+        if self.desk.floating.as_ref().is_some_and(|(_, time)| {
+            self.reduced || now.saturating_duration_since(*time) > Duration::from_millis(160)
+        }) {
+            self.desk.floating = None;
+        }
+        if self.desk.moving()
+            || self.desk.floating.is_some()
+            || self.chart.as_ref().is_some_and(|c| c.flight.is_some())
+        {
+            w.request_animation_frame();
+        }
+        if (self.desk.playing || self.desk.message.is_some()) && !self.desk.ticking {
+            self.desk.ticking = true;
+            let delay = if self.desk.playing {
+                self.desk.next.saturating_duration_since(now)
+            } else {
+                Duration::from_millis(220)
+            };
+            cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = view.update(cx, |s, cx| {
+                    s.desk.ticking = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let chart = island(r, BG)
+            .relative()
+            .flex_1()
+            .when_some(self.chart.as_ref(), |e, c| {
+                e.child(self.chart_surface(c, cx, center, height - lower - 66.))
+            })
+            .when(self.chart.is_none(), |e| e.child(self.welcome(cx)))
+            .when_some(self.desk.message.as_ref(), |e, (note, _)| {
+                e.child(
+                    row()
+                        .absolute()
+                        .left(px(14.))
+                        .bottom(px(36.))
+                        .max_w(px((center - 28.).max(60.)))
+                        .rounded(px(8.))
+                        .px_3()
+                        .py_2()
+                        .bg(rgb(ACTIVE))
+                        .text_color(rgb(ACCENT))
+                        .child(note.clone()),
+                )
+            });
+        let mut work = row()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .items_start()
+            .child(self.rail(r, cx))
+            .child(div().w(px(g)).flex_shrink_0());
+        if left > 0. {
+            work = work
+                .child(
+                    island(r, PANEL)
+                        .w(px(left))
+                        .h_full()
+                        .flex_shrink_0()
+                        .child(self.assistant(w, cx, (left - 2.).max(254.))),
+                )
+                .child(
+                    row()
+                        .id("grip")
+                        .w(px(g))
+                        .h_full()
+                        .flex_shrink_0()
+                        .justify_center()
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .hover(|e| e.bg(rgb(ACTIVE)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, event: &MouseDownEvent, _, cx| {
+                                s.desk.drag = Some(Drag::Grip {
+                                    origin: f32::from(event.position.x),
+                                    width: left,
+                                });
+                                cx.notify();
+                            }),
+                        ),
+                );
+        }
+        work = work.child(
+            col()
+                .flex_1()
+                .h_full()
+                .gap(px(g))
+                .child(chart)
+                .child(self.drawer(cx, lower, r)),
+        );
+        if right > 0. {
+            work = work.child(div().w(px(g)).flex_shrink_0()).child(
+                island(r, PANEL)
+                    .w(px(right))
+                    .h_full()
+                    .flex_shrink_0()
+                    .child(self.sidebar(w, cx)),
+            );
+        }
+        col()
+            .size_full()
+            .bg(rgb(0))
+            .p(px(p))
+            .gap(px(g))
+            .font_family("Inter")
+            .text_color(rgb(TEXT))
+            .text_size(px(12.5))
+            .line_height(px(18.))
+            .track_focus(&self.root_focus)
+            .on_key_down(cx.listener(Self::keys))
+            .on_mouse_move(cx.listener(Self::drag))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::release_drag))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    if s.desk.drag.take().is_some() {
+                        if let Some(chart) = &mut s.chart {
+                            chart.clear_preview();
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(self.header(w, cx, r))
+            .child(work)
+            .when(self.results_open, |e| {
+                e.child(
+                    row()
+                        .id("search-scrim")
+                        .absolute()
+                        .inset_0()
+                        .bg(rgba(0x00000086))
+                        .justify_center()
+                        .items_start()
+                        .pt(px(73.))
+                        .occlude()
+                        .child(
+                            island(14., 0x141414)
+                                .w(px((width - 36.).clamp(300., 650.)))
+                                .h(px((height - 110.).clamp(330., 485.)))
+                                .border_color(rgb(0x303036))
+                                .child(self.results(w, cx)),
+                        ),
+                )
+            })
+    }
+}

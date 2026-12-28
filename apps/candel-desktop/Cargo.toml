@@ -6,40 +6,73 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Native desktop charting, L2 orderflow, accounts, E2EE CRDT sync & AI trading terminal for Candel (candel.app)."
+description = "Candel native GPUI market charts and local chart assistant."
 
 [dependencies]
-axum.workspace = true
-base64.workspace = true
-candel-ai = { path = "../../crates/candel-ai" }
-candel-auth = { path = "../../crates/candel-auth" }
-candel-backtest = { path = "../../crates/candel-backtest" }
-candel-broker = { path = "../../crates/candel-broker" }
-candel-compute = { path = "../../crates/candel-compute" }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 candel-core = { path = "../../crates/candel-core" }
 candel-feed = { path = "../../crates/candel-feed" }
-candel-intel = { path = "../../crates/candel-intel" }
-candel-orderflow = { path = "../../crates/candel-orderflow" }
-candel-script = { path = "../../crates/candel-script" }
-candel-store = { path = "../../crates/candel-store" }
-candel-sync = { path = "../../crates/candel-sync" }
-candel-lake = { path = "../../crates/candel-lake" }
-candel-options = { path = "../../crates/candel-options" }
-candel-exec = { path = "../../crates/candel-exec" }
-candel-alpha = { path = "../../crates/candel-alpha" }
-candel-macro = { path = "../../crates/candel-macro" }
-candel-fix = { path = "../../crates/candel-fix" }
-candel-stream = { path = "../../crates/candel-stream" }
-candel-wasm = { path = "../../crates/candel-wasm" }
-reqwest.workspace = true
+candel-compute = { path = "../../crates/candel-compute" }
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["x11", "wayland"] }
+reqwest = { workspace = true, features = ["stream"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-tao.workspace = true
 tokio.workspace = true
-uuid.workspace = true
-webbrowser.workspace = true
-wry.workspace = true
+unicode-segmentation = "1.12"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+# The former local API remains independently testable. It is not started or linked
+# by the native terminal. No webview runtime is required in either configuration.
+axum = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+candel-ai = { path = "../../crates/candel-ai", optional = true }
+candel-auth = { path = "../../crates/candel-auth", optional = true }
+candel-backtest = { path = "../../crates/candel-backtest", optional = true }
+candel-broker = { path = "../../crates/candel-broker", optional = true }
+candel-intel = { path = "../../crates/candel-intel", optional = true }
+candel-orderflow = { path = "../../crates/candel-orderflow", optional = true }
+candel-script = { path = "../../crates/candel-script", optional = true }
+candel-store = { path = "../../crates/candel-store", optional = true }
+candel-sync = { path = "../../crates/candel-sync", optional = true }
+candel-lake = { path = "../../crates/candel-lake", optional = true }
+candel-options = { path = "../../crates/candel-options", optional = true }
+candel-exec = { path = "../../crates/candel-exec", optional = true }
+candel-alpha = { path = "../../crates/candel-alpha", optional = true }
+candel-macro = { path = "../../crates/candel-macro", optional = true }
+candel-fix = { path = "../../crates/candel-fix", optional = true }
+candel-stream = { path = "../../crates/candel-stream", optional = true }
+candel-wasm = { path = "../../crates/candel-wasm", optional = true }
+sha2 = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+webbrowser = { workspace = true, optional = true }
+
+[features]
+native-qa = ["gpui/test-support", "gpui_platform/test-support","dep:image"]
+legacy-api-tests = [
+    "dep:axum",
+    "dep:base64",
+    "dep:candel-ai",
+    "dep:candel-auth",
+    "dep:candel-backtest",
+    "dep:candel-broker",
+    "dep:candel-intel",
+    "dep:candel-orderflow",
+    "dep:candel-script",
+    "dep:candel-store",
+    "dep:candel-sync",
+    "dep:candel-lake",
+    "dep:candel-options",
+    "dep:candel-exec",
+    "dep:candel-alpha",
+    "dep:candel-macro",
+    "dep:candel-fix",
+    "dep:candel-stream",
+    "dep:candel-wasm",
+    "dep:sha2",
+    "dep:uuid",
+    "dep:webbrowser",
+]
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

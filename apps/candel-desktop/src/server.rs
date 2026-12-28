@@ -39,9 +39,8 @@ use candel_compute::{
     Rsi, Sma, Stochastic, Supertrend, VolumeProfileResult, Vwap, Wma,
 };
 use candel_core::{
-    generate_synthetic_candles, Actor, AnchorPoint, Candle, ChartCommand, ChartState, ChartType,
-    CommandBus, CommandEnvelope, DrawingObject, DrawingStyle, DrawingTool, Price, Symbol,
-    Timeframe,
+    Actor, AnchorPoint, Candle, ChartCommand, ChartState, ChartType, CommandBus, CommandEnvelope,
+    DrawingObject, DrawingStyle, DrawingTool, Price, Symbol, Timeframe,
 };
 use candel_exec::{simulate_execution_plan, ExecAlgoRequest, ExecSimulationReport};
 use candel_feed::{
@@ -106,12 +105,12 @@ pub struct WatchlistItemDto {
     pub symbol_key: String,
     pub name: String,
     pub asset_class: String,
-    pub price: f64,
-    pub change: f64,
-    pub change_pct: f64,
-    pub high: f64,
-    pub low: f64,
-    pub volume: f64,
+    pub price: Option<f64>,
+    pub change: Option<f64>,
+    pub change_pct: Option<f64>,
+    pub high: Option<f64>,
+    pub low: Option<f64>,
+    pub volume: Option<f64>,
     pub sparkline: Vec<f64>,
     pub is_live: bool,
 }
@@ -338,12 +337,12 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
                 symbol_key: key,
                 name: item.name.to_string(),
                 asset_class: item.asset_class.badge().to_string(),
-                price: item.seed_price,
-                change: 0.0,
-                change_pct: 0.0,
-                high: item.seed_price * 1.012,
-                low: item.seed_price * 0.988,
-                volume: 0.0,
+                price: None,
+                change: None,
+                change_pct: None,
+                high: None,
+                low: None,
+                volume: None,
                 sparkline: Vec::new(),
                 is_live: false,
             }
@@ -356,7 +355,16 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
 
-    for custom in persisted.custom_watchlist.into_iter().rev() {
+    for mut custom in persisted.custom_watchlist.into_iter().rev() {
+        // Old snapshots may contain invented levels. Restore metadata only.
+        custom.price = None;
+        custom.change = None;
+        custom.change_pct = None;
+        custom.high = None;
+        custom.low = None;
+        custom.volume = None;
+        custom.sparkline.clear();
+        custom.is_live = false;
         if !initial_watchlist
             .iter()
             .any(|w| w.symbol_key == custom.symbol_key)
@@ -848,7 +856,11 @@ async fn api_watchlist_add(
         return Ok(Json(existing));
     }
 
-    let (candles, _, is_live) = load_series(&state, &sym, Timeframe::Minutes(15), 96, false).await;
+    let (candles, label, is_live) =
+        load_series(&state, &sym, Timeframe::Minutes(15), 96, false).await;
+    if candles.is_empty() {
+        return Err((StatusCode::BAD_GATEWAY, label));
+    }
     let dto = build_quote_from_candles(&sym, &sym.ticker, class, &candles, is_live);
 
     {
@@ -1056,7 +1068,7 @@ async fn api_chart_data(
     let class = classify_symbol(&sym);
     let sym_key = format!("{}:{}", sym.exchange, sym.ticker);
 
-    if class == AssetClass::Crypto && req.is_primary_pane {
+    if sym.exchange == "BINANCE" && req.is_primary_pane {
         let binance_tk = sym.ticker.replace(['-', '/'], "");
         let _ = state.stream_switch_tx.send(binance_tk);
     }
@@ -1064,7 +1076,10 @@ async fn api_chart_data(
     let (full_candles, source_label, is_live_source) =
         load_series(&state, &sym, tf, limit, req.force_refresh).await;
 
-    if let Some(last) = full_candles.last() {
+    if full_candles.is_empty() {
+        return Err((StatusCode::BAD_GATEWAY, source_label));
+    }
+    if let Some(last) = full_candles.last().filter(|_| is_live_source) {
         check_alerts_paper_and_quote(&state, &sym.ticker, last.close.to_f64());
     }
 
@@ -1076,7 +1091,7 @@ async fn api_chart_data(
         let name = guard
             .watchlist
             .iter()
-            .find(|w| w.ticker == sym.ticker)
+            .find(|w| w.exchange == sym.exchange && w.ticker == sym.ticker)
             .map(|w| w.name.clone())
             .unwrap_or_else(|| sym.ticker.clone());
 
@@ -1096,7 +1111,11 @@ async fn api_chart_data(
         let dto =
             build_quote_from_candles(&sym, &instrument_name, class, &full_candles, is_live_source);
         let mut guard = state.inner.lock().expect("workspace mutex");
-        if let Some(slot) = guard.watchlist.iter_mut().find(|w| w.ticker == sym.ticker) {
+        if let Some(slot) = guard
+            .watchlist
+            .iter_mut()
+            .find(|w| w.exchange == sym.exchange && w.ticker == sym.ticker)
+        {
             *slot = dto;
         }
     }
@@ -3883,7 +3902,10 @@ async fn api_ai_mtf_prep(
     } else {
         "BEARISH (4H EMA20 < EMA50)"
     };
-    let spot = m15_bars.last().map(|c| c.close.to_f64()).unwrap_or(100.0);
+    let spot = m15_bars
+        .last()
+        .map(|c| c.close.to_f64())
+        .ok_or_else(|| (StatusCode::BAD_GATEWAY, "No market bars".to_owned()))?;
     let d1_poc = d1_vp.as_ref().map(|v| v.poc_price).unwrap_or(spot);
     let call_wall = gex.as_ref().map(|g| g.call_wall).unwrap_or(spot * 1.03);
     let put_wall = gex.as_ref().map(|g| g.put_wall).unwrap_or(spot * 0.97);
@@ -4016,14 +4038,14 @@ async fn load_series(
 
     if !force_refresh {
         if let Ok(guard) = state.inner.lock() {
-            if let Some((cached, label, live)) = guard.candle_cache.get(&cache_key) {
+            if let Some((cached, label, _)) = guard.candle_cache.get(&cache_key) {
                 if cached.len() >= limit.min(120) {
                     let slice = if cached.len() > limit {
                         cached[cached.len() - limit..].to_vec()
                     } else {
                         cached.clone()
                     };
-                    return (slice, label.clone(), *live);
+                    return (slice, format!("Cached snapshot: {label}"), false);
                 }
             }
         }
@@ -4049,21 +4071,8 @@ async fn load_series(
             };
             (slice, loaded.source_label, loaded.is_live_source)
         }
-        _ => {
-            if let Ok(stored) = state.store.load_recent(symbol, tf, limit) {
-                if stored.len() >= 20 {
-                    return (stored, "LOCAL CACHE".into(), false);
-                }
-            }
-            let seed = builtin_watchlist()
-                .into_iter()
-                .find(|i| i.symbol.ticker == symbol.ticker)
-                .map(|i| i.seed_price)
-                .unwrap_or(150.0);
-            let synth =
-                generate_synthetic_candles(limit.max(240), seed, timeframe_seconds(tf) as i64);
-            (synth, "OFFLINE SYNTHETIC".into(), false)
-        }
+        Ok(_) => (Vec::new(), "No bars returned".into(), false),
+        Err(error) => (Vec::new(), error.to_string(), false),
     }
 }
 
@@ -4088,12 +4097,16 @@ async fn refresh_watchlist_quotes(state: &DesktopServerState) {
             continue;
         }
         let dto = build_quote_from_candles(&sym, &name, class, &candles, is_live);
-        if let Some(last) = candles.last() {
+        if let Some(last) = candles.last().filter(|_| is_live) {
             check_alerts_paper_and_quote(state, &sym.ticker, last.close.to_f64());
         }
         {
             let mut guard = state.inner.lock().expect("workspace mutex");
-            if let Some(slot) = guard.watchlist.iter_mut().find(|w| w.ticker == sym.ticker) {
+            if let Some(slot) = guard
+                .watchlist
+                .iter_mut()
+                .find(|w| w.exchange == sym.exchange && w.ticker == sym.ticker)
+            {
                 *slot = dto.clone();
             }
         }
@@ -4112,7 +4125,23 @@ fn build_quote_from_candles(
     candles: &[Candle],
     is_live: bool,
 ) -> WatchlistItemDto {
-    let last = candles.last().map(|c| c.close.to_f64()).unwrap_or(100.0);
+    let Some(last) = candles.last().map(|c| c.close.to_f64()) else {
+        return WatchlistItemDto {
+            exchange: sym.exchange.clone(),
+            ticker: sym.ticker.clone(),
+            symbol_key: sym.to_string(),
+            name: name.to_string(),
+            asset_class: class.badge().to_string(),
+            price: None,
+            change: None,
+            change_pct: None,
+            high: None,
+            low: None,
+            volume: None,
+            sparkline: Vec::new(),
+            is_live: false,
+        };
+    };
     let lookback = candles.len().saturating_sub(24.min(candles.len()));
     let slice = if candles.is_empty() {
         &[]
@@ -4141,12 +4170,12 @@ fn build_quote_from_candles(
         symbol_key: format!("{}:{}", sym.exchange, sym.ticker),
         name: name.to_string(),
         asset_class: class.badge().to_string(),
-        price: last,
-        change,
-        change_pct,
-        high,
-        low,
-        volume,
+        price: Some(last),
+        change: Some(change),
+        change_pct: Some(change_pct),
+        high: Some(high),
+        low: Some(low),
+        volume: Some(volume),
         sparkline,
         is_live,
     }
@@ -4159,12 +4188,16 @@ fn check_alerts_paper_and_quote(state: &DesktopServerState, ticker: &str, price:
 
     if let Ok(mut guard) = state.inner.lock() {
         if let Some(item) = guard.watchlist.iter_mut().find(|w| w.ticker == ticker) {
-            let base = (item.price - item.change).max(1e-12);
-            item.price = price;
-            item.change = price - base;
-            item.change_pct = (item.change / base) * 100.0;
-            item.high = item.high.max(price);
-            item.low = item.low.min(price);
+            let base = item
+                .price
+                .zip(item.change)
+                .map(|(p, c)| p - c)
+                .filter(|v| *v > 0.0);
+            item.price = Some(price);
+            item.change = base.map(|open| price - open);
+            item.change_pct = base.map(|open| (price - open) / open * 100.0);
+            item.high = Some(item.high.map_or(price, |high| high.max(price)));
+            item.low = Some(item.low.map_or(price, |low| low.min(price)));
         }
 
         paper_events = guard.paper.on_price_update(ticker, price);
@@ -4802,12 +4835,12 @@ fn apply_crdt_into_workspace(guard: &mut WorkspaceInner) {
                     symbol_key: sw.symbol_key,
                     name: sw.name,
                     asset_class: sw.asset_class,
-                    price: 100.0,
-                    change: 0.0,
-                    change_pct: 0.0,
-                    high: 101.0,
-                    low: 99.0,
-                    volume: 0.0,
+                    price: None,
+                    change: None,
+                    change_pct: None,
+                    high: None,
+                    low: None,
+                    volume: None,
                     sparkline: Vec::new(),
                     is_live: false,
                 },
@@ -5584,7 +5617,10 @@ async fn api_exec_live_step(
     let tf = parse_timeframe(&req.tf)
         .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
     let (candles, _, _) = load_series(&state, &sym, tf, 120, false).await;
-    let last_px = candles.last().map(|c| c.close.to_f64()).unwrap_or(100.0);
+    let last_px = candles
+        .last()
+        .map(|c| c.close.to_f64())
+        .ok_or_else(|| (StatusCode::BAD_GATEWAY, "No market bars".to_owned()))?;
     let avg_vol = if candles.is_empty() {
         1_000.0
     } else {
