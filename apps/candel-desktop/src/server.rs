@@ -57,8 +57,8 @@ use candel_lake::{
 use candel_macro::{run_macro_intelligence_suite, MacroSuiteReport, MacroSuiteRequest};
 use candel_options::{calibrate_vol_surface, evaluate_multileg_strategy, MultiLegRequest};
 use candel_orderflow::{
-    compute_footprints, compute_liquidity_heatmap, compute_tpo_profiles,
-    DomLadderSnapshot, FootprintSeries, LiquidityHeatmapDto, TpoSessionProfile,
+    compute_footprints, compute_liquidity_heatmap, compute_tpo_profiles, DomLadderSnapshot,
+    FootprintSeries, LiquidityHeatmapDto, TpoSessionProfile,
 };
 use candel_script::{
     transpile_pine_v5, SandboxLimits, ScriptEngine, ScriptOutput, TranspiledPine,
@@ -2944,9 +2944,12 @@ fn default_dom_levels() -> usize {
     14
 }
 
-async fn api_orderflow_dom()->impl IntoResponse{
-    (StatusCode::NOT_IMPLEMENTED,Json(serde_json::json!({"code":"verified_depth_unavailable",
-        "message":"There is no verified symbol-and-venue depth connection here. No order book was synthesized."})))
+async fn api_orderflow_dom() -> impl IntoResponse {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(serde_json::json!({"code":"verified_depth_unavailable",
+        "message":"There is no verified symbol-and-venue depth connection here. No order book was synthesized."})),
+    )
 }
 
 #[derive(Deserialize)]
@@ -3319,7 +3322,6 @@ struct AuthActionResp {
     mailcow_configured: bool,
     mailcow_sent: bool,
     message: String,
-
 }
 
 async fn api_auth_status(State(state): State<DesktopServerState>) -> Json<serde_json::Value> {
@@ -3342,15 +3344,31 @@ async fn api_auth_register(
     State(state): State<DesktopServerState>,
     Json(req): Json<AuthRegisterReq>,
 ) -> Result<Json<AuthActionResp>, (StatusCode, String)> {
-    let mc = state.accounts.try_mailcow_config().map_err(|_|(StatusCode::SERVICE_UNAVAILABLE,"account storage unavailable".into()))?;
-    if !mc.is_ready(){return Err((StatusCode::SERVICE_UNAVAILABLE,"Email verification is not configured. No account was created.".into()));}
-    let (prof,otp)=state.accounts.register_pending(&req.email,&req.display_name,&req.password)
-        .map_err(|e|(StatusCode::BAD_REQUEST,e.to_string()))?;
+    let mc = state.accounts.try_mailcow_config().map_err(|_| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "account storage unavailable".into(),
+        )
+    })?;
+    if !mc.is_ready() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Email verification is not configured. No account was created.".into(),
+        ));
+    }
+    let (prof, otp) = state
+        .accounts
+        .register_pending(&req.email, &req.display_name, &req.password)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     send_mailcow_verification_email(&mc,&prof.email,&prof.display_name,&otp).await
         .map_err(|_|(StatusCode::SERVICE_UNAVAILABLE,"Verification email was not accepted by the mail server. Retry when delivery is available.".into()))?;
-    Ok(Json(AuthActionResp{profile:Some(prof),verification_required:true,mailcow_configured:true,
-        mailcow_sent:true,message:"Mail server accepted the verification email. Check your inbox.".into()}))
-
+    Ok(Json(AuthActionResp {
+        profile: Some(prof),
+        verification_required: true,
+        mailcow_configured: true,
+        mailcow_sent: true,
+        message: "Mail server accepted the verification email. Check your inbox.".into(),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -3386,15 +3404,37 @@ async fn api_auth_resend(
     State(state): State<DesktopServerState>,
     Json(req): Json<AuthResendReq>,
 ) -> Result<Json<AuthActionResp>, (StatusCode, String)> {
-    let mc = state.accounts.try_mailcow_config().map_err(|_|(StatusCode::SERVICE_UNAVAILABLE,"account storage unavailable".into()))?;
-    if !mc.is_ready(){return Err((StatusCode::SERVICE_UNAVAILABLE,"Email verification is not configured.".into()));}
-    let (prof,otp)=state.accounts.regenerate_otp(&req.email)
-        .map_err(|e|(StatusCode::BAD_REQUEST,e.to_string()))?;
-    send_mailcow_verification_email(&mc,&prof.email,&prof.display_name,&otp).await
-        .map_err(|_|(StatusCode::SERVICE_UNAVAILABLE,"Verification email delivery failed. Retry when delivery is available.".into()))?;
-    Ok(Json(AuthActionResp{profile:Some(prof),verification_required:true,mailcow_configured:true,
-        mailcow_sent:true,message:"Mail server accepted the new verification email. Check your inbox.".into()}))
-
+    let mc = state.accounts.try_mailcow_config().map_err(|_| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "account storage unavailable".into(),
+        )
+    })?;
+    if !mc.is_ready() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Email verification is not configured.".into(),
+        ));
+    }
+    let (prof, otp) = state
+        .accounts
+        .regenerate_otp(&req.email)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    send_mailcow_verification_email(&mc, &prof.email, &prof.display_name, &otp)
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Verification email delivery failed. Retry when delivery is available.".into(),
+            )
+        })?;
+    Ok(Json(AuthActionResp {
+        profile: Some(prof),
+        verification_required: true,
+        mailcow_configured: true,
+        mailcow_sent: true,
+        message: "Mail server accepted the new verification email. Check your inbox.".into(),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -3415,7 +3455,7 @@ async fn api_auth_login(
             mailcow_configured: mc_ready,
             mailcow_sent: false,
             message: "Signed in to Candel account.".into(),
-            })),
+        })),
         Err(AuthError::EmailNotVerified) => Ok(Json(AuthActionResp {
             profile: None,
             verification_required: true,
@@ -3423,7 +3463,7 @@ async fn api_auth_login(
             mailcow_sent: false,
             message: "Email not verified yet — enter your 6-digit Mailcow code or click Resend."
                 .into(),
-            })),
+        })),
         Err(e) => Err((StatusCode::UNAUTHORIZED, e.to_string())),
     }
 }
@@ -3535,8 +3575,14 @@ async fn api_mailcow_test(
     Ok(Json(rep))
 }
 
-async fn api_vault_list(State(state): State<DesktopServerState>) -> Json<Vec<VaultEntryUiDto>> {
-    Json(state.vault.list_ui_entries())
+async fn api_vault_list(
+    State(state): State<DesktopServerState>,
+) -> Result<Json<Vec<VaultEntryUiDto>>, (StatusCode, String)> {
+    state
+        .vault
+        .try_list_ui_entries()
+        .map(Json)
+        .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))
 }
 
 #[derive(Deserialize)]
@@ -5060,13 +5106,24 @@ async fn api_hub_publish(
             QuantHubKind::CandelStrategy
         }
     });
-    let author=req.author.filter(|s|!s.trim().is_empty())
-        .or_else(||state.accounts.active_profile().map(|p|p.display_name))
-        .ok_or((StatusCode::BAD_REQUEST,"a submitting author is required".into()))?;
-    let required = |value:Option<f64>| value.filter(|n|n.is_finite())
-        .ok_or((StatusCode::BAD_REQUEST,"complete measured performance metrics and dataset tag are required".to_owned()));
-    let dataset=req.dataset_tag.filter(|s|!s.trim().is_empty())
-        .ok_or((StatusCode::BAD_REQUEST,"measured dataset tag is required".to_owned()))?;
+    let author = req
+        .author
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| state.accounts.active_profile().map(|p| p.display_name))
+        .ok_or((
+            StatusCode::BAD_REQUEST,
+            "a submitting author is required".into(),
+        ))?;
+    let required = |value: Option<f64>| {
+        value.filter(|n| n.is_finite()).ok_or((
+            StatusCode::BAD_REQUEST,
+            "complete measured performance metrics and dataset tag are required".to_owned(),
+        ))
+    };
+    let dataset = req.dataset_tag.filter(|s| !s.trim().is_empty()).ok_or((
+        StatusCode::BAD_REQUEST,
+        "measured dataset tag is required".to_owned(),
+    ))?;
     let pkg = QuantHubPackage::new_signed(
         if slug.is_empty() {
             format!("strategy-{}", &Uuid::new_v4().to_string()[..8])
@@ -5122,9 +5179,14 @@ async fn api_mobile_status(State(state): State<DesktopServerState>) -> Json<serd
     }))
 }
 
-async fn api_mobile_kill_switch()->impl IntoResponse{
-    (StatusCode::NOT_IMPLEMENTED,Json(serde_json::json!({"ok":false,"code":"broker_control_unavailable",
-        "message":"The legacy terminal contains a paper simulator, not a connected brokerage. No orders were changed."})))
+async fn api_mobile_kill_switch() -> impl IntoResponse {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(
+            serde_json::json!({"ok":false,"code":"broker_control_unavailable",
+        "message":"The legacy terminal contains a paper simulator, not a connected brokerage. No orders were changed."}),
+        ),
+    )
 }
 
 // ============================================================================
