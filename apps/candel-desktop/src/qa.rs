@@ -430,7 +430,22 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
         .unwrap();
     }
     std::fs::write(&csv, source).unwrap();
-    std::fs::write(&sec,r#"{"fields":["cik","name","ticker","exchange"],"data":[[456,"QA Fixture Testing Corporation","QAFIX","Nasdaq"]]}"#).unwrap();
+    let mut instruments = vec![serde_json::json!([
+        456,
+        "QA Fixture Testing Corporation",
+        "QAFIX",
+        "Nasdaq"
+    ])];
+    for n in 1..=25 {
+        instruments.push(serde_json::json!([
+            1000 + n,
+            format!("Paging Fixture {n:02} Corporation"),
+            format!("QASET{n:02}"),
+            "Nasdaq"
+        ]));
+    }
+    let index = serde_json::json!({"fields":["cik","name","ticker","exchange"],"data":instruments});
+    std::fs::write(&sec, serde_json::to_vec(&index).unwrap()).unwrap();
     handle
         .update(cx, |app, w, cx| {
             assert!(
@@ -602,7 +617,7 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
     let invalid = dir.join("QA_INVALID.csv");
     std::fs::write(
         &invalid,
-        "Date,Open,High,Low,Close,Volume\\nnot-a-date,1,2,1,1,8\\n",
+        "Date,Open,High,Low,Close,Volume\nnot-a-date,1,2,1,1,8\n",
     )
     .unwrap();
     let original = handle
@@ -659,10 +674,82 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
     until(
         handle,
         cx,
-        |a, _, _| a.search_note.starts_with("Imported 1"),
+        |a, _, _| a.search_note.starts_with("Imported 26"),
         "local index import",
     )
     .await;
+    // Use only the local directory. Hold the original result's hitbox through an edit:
+    // accepting a vanished row must never change the selected instrument or chart.
+    fill(handle, cx, false, "QAFIX");
+    until(
+        handle,
+        cx,
+        |a, _, _| a.matches.len() == 1 && a.matches[0].symbol.ticker == "QAFIX",
+        "automatic input lookup",
+    )
+    .await;
+    cx.update_window(handle.into(), |_, w, cx| w.draw(cx).clear(cx))
+        .unwrap();
+    let hit = handle
+        .update(cx, |a, _, _| {
+            a.results_scroll
+                .bounds_for_item(0)
+                .expect("first listing is laid out")
+        })
+        .unwrap();
+    let (rx, ry) = (f32::from(hit.left()) + 12., f32::from(hit.top()) + 12.);
+    fill(handle, cx, false, "UNKNOWN-FIXTURE");
+    click(handle, cx, rx, ry);
+    assert!(
+        handle
+            .update(cx, |a, _, _| a.listing.is_none()
+                && a.chart
+                    .as_ref()
+                    .is_some_and(|c| c.series.symbol.exchange == "LOCAL"))
+            .unwrap(),
+        "a stale result changed the selected market"
+    );
+    key(handle, cx, "ctrl-k");
+    fill(handle, cx, false, "QAFIX");
+    key(handle, cx, "escape");
+    cx.background_executor()
+        .timer(Duration::from_millis(650))
+        .await;
+    assert!(
+        handle
+            .update(cx, |a, _, _| !a.results_open
+                && a.matches.is_empty()
+                && a.directory.task.is_none())
+            .unwrap(),
+        "a dismissed typeahead reopened or repopulated the dialog"
+    );
+    key(handle, cx, "ctrl-k");
+    fill(handle, cx, false, "QASET");
+    until(
+        handle,
+        cx,
+        |a, _, _| a.matches.len() == 25,
+        "all 25 local matches visible to paging",
+    )
+    .await;
+    for _ in 0..23 {
+        key(handle, cx, "down");
+    }
+    assert!(
+        handle
+            .update(cx, |a, _, _| a.active_match == Some(22)
+                && a.match_page == 1)
+            .unwrap(),
+        "keyboard navigation did not cross the pagination boundary"
+    );
+    key(handle, cx, "pageup");
+    assert!(
+        handle
+            .update(cx, |a, _, _| a.active_match == Some(2) && a.match_page == 0)
+            .unwrap(),
+        "page-up did not return to same relative position"
+    );
+    capture(handle, cx, "flow-09-paged-typeahead");
     fill(handle, cx, false, "UNKNOWN-FIXTURE");
     key(handle, cx, "enter");
     until(
@@ -730,5 +817,45 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
         "chart clipped at compact size: {chart_width}"
     );
     capture(handle, cx, "flow-08-compact");
-    std::fs::write(dir.join(if std::env::args_os().any(|a|a=="--compact"){"flow-compact-pass.txt"}else{"flow-regular-pass.txt"}),"first-start, CSV, keys, drawing/cancel, pan/zoom, overlay, offline directory, no-data recovery, compact").unwrap();
+    // Never touch the real system clipboard during QA. Verify the production input-method
+    // API returns only the mask, Escape clears the editor, and saving does not launch history.
+    const DUMMY: &str = "QA_TOKEN_IS_NOT_A_PROVIDER_CREDENTIAL";
+    handle
+        .update(cx, |a, w, cx| {
+            a.open_market_access(w, cx);
+            a.market_ui.key_input.update(cx, |f, cx| {
+                f.replace_text_in_range(None, DUMMY, w, cx);
+                let mut range = None;
+                let display = f.text_for_range(0..DUMMY.len(), &mut range, w, cx).unwrap();
+                assert_eq!(display, "*".repeat(DUMMY.len()));
+                assert_eq!(range, Some(0..DUMMY.len()));
+            });
+        })
+        .unwrap();
+    capture(handle, cx, "flow-10-session-input-mask");
+    key(handle, cx, "escape");
+    assert!(handle
+        .update(cx, |a, _, cx| !a.market_ui.access_open
+            && a.market_ui.key_input.read(cx).content.is_empty()
+            && a.router.stock_key_source().unwrap()
+                == candel_feed::StockKeySource::NotConfigured)
+        .unwrap());
+    handle
+        .update(cx, |a, w, cx| {
+            a.open_market_access(w, cx);
+            a.market_ui
+                .key_input
+                .update(cx, |f, cx| f.replace_text_in_range(None, DUMMY, w, cx));
+            a.save_market_key(w, cx);
+            assert!(a.market_ui.key_input.read(cx).content.is_empty());
+            assert_eq!(
+                a.router.stock_key_source().unwrap(),
+                candel_feed::StockKeySource::Session
+            );
+            assert!(a.fetch.task.is_none() && a.directory.task.is_none());
+            a.router.set_stock_key(None).unwrap();
+            a.close_market_access(w, cx);
+        })
+        .unwrap();
+    std::fs::write(dir.join(if std::env::args_os().any(|a|a=="--compact"){"flow-compact-pass.txt"}else{"flow-regular-pass.txt"}),"first-start, CSV, keys, drawing/cancel, pan/zoom, overlay, offline directory, no-data recovery, compact, typeahead, stale rows, paging, session credential mask").unwrap();
 }

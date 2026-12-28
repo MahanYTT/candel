@@ -32,6 +32,13 @@ foreach ($mode in $modes) {
                          'GEMINI_API_KEY','OPENROUTER_API_KEY','OLLAMA_HOST')) {
         $info.EnvironmentVariables.Remove($name)
     }
+    if ($Flows) {
+        # An erroneous provider fetch must not become an authenticated or public network test.
+        foreach ($proxy in @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY')) {
+            $info.EnvironmentVariables[$proxy] = 'http://127.0.0.1:1'
+        }
+        $info.EnvironmentVariables['NO_PROXY'] = '127.0.0.1,localhost,::1'
+    }
     $proc = [Diagnostics.Process]::Start($info)
     try {
         $stderr = $proc.StandardError.ReadToEndAsync()
@@ -48,7 +55,7 @@ foreach ($mode in $modes) {
         $marker = Join-Path $out "target/native-v3-qa/inputs/flow-$mode-pass.txt"
         if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "Flow assertions did not complete for $mode." }
         $frames = @(Get-ChildItem -LiteralPath (Join-Path $out "target/native-v3-qa/$mode") -Filter 'flow-*.png' -File)
-        if ($frames.Count -lt 8) { throw "Missing offscreen frames for $mode." }
+        if ($frames.Count -lt 10) { throw "Missing offscreen frames for $mode." }
         foreach ($frame in $frames) {
             $stream = [IO.File]::OpenRead($frame.FullName)
             try {
