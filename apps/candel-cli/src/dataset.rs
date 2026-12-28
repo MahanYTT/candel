@@ -3,8 +3,7 @@ use candel_core::{Candle, Price};
 use serde::Serialize;
 use std::{fs::File, io::Read, path::Path};
 
-pub(crate) const MAX_CSV: usize = 8 * 1024 * 1024;
-pub(crate) const MAX_ROWS: usize = 50_000;
+pub(crate) use candel_feed::ohlcv_csv::MAX_OHLCV_CSV_BYTES as MAX_CSV;
 pub(crate) const MAX_SCRIPT: usize = 64 * 1024;
 pub(crate) struct Dataset {
     pub bars: Vec<Candle>,
@@ -29,142 +28,11 @@ pub(crate) fn read_text(path: &Path, max: usize) -> Result<String, String> {
     Ok(buffer)
 }
 
-fn cell(s: &str) -> &str {
-    let s = s.trim();
-    s.strip_prefix('"')
-        .and_then(|v| v.strip_suffix('"'))
-        .unwrap_or(s)
-}
-
 pub(crate) fn parse(text: &str) -> Result<Dataset, String> {
-    if text.len() > MAX_CSV {
-        return Err("CSV exceeds 8 MiB.".into());
-    }
-    let mut lines = text.trim_start_matches('\u{feff}').lines();
-    let header: Vec<_> = lines
-        .next()
-        .unwrap_or_default()
-        .split(',')
-        .map(cell)
-        .map(str::to_ascii_lowercase)
-        .take(8)
-        .collect();
-    // Before canonical headers shipped, the browser exported daily rows under "timestamp".
-    // Reuse the native daily parser so they keep session-date semantics and raw close.
-    let first = lines
-        .clone()
-        .find(|line| !line.trim().is_empty())
-        .and_then(|line| line.split(',').next())
-        .map(cell)
-        .unwrap_or("");
-    let old_web_daily = header.len() == 6
-        && header[0] == "timestamp"
-        && header[1..] == ["open", "high", "low", "close", "volume"]
-        && first.len() == 10
-        && first.as_bytes().get(4) == Some(&b'-')
-        && first.as_bytes().get(7) == Some(&b'-');
-    if old_web_daily {
-        let (_, body) = text.split_once('\n').ok_or("Missing CSV rows.")?;
-        let normalized = format!("Date,Open,High,Low,Close,Volume\n{body}");
-        let d = candel_feed::parse_daily_csv("supplied", &normalized).map_err(|e| e.to_string())?;
-        return Ok(Dataset {
-            bars: d.candles,
-            time_basis: "exchange_session_date",
-        });
-    }
-    if header.first().is_some_and(|v| v == "date") {
-        let series = candel_feed::parse_daily_csv("supplied", text).map_err(|e| e.to_string())?;
-        return Ok(Dataset {
-            bars: series.candles,
-            time_basis: "exchange_session_date",
-        });
-    }
-    if header.len() != 6 || header[1..] != ["open", "high", "low", "close", "volume"] {
-        return Err("Expected Date,Open,High,Low,Close,[Adj Close,]Volume or timestamp_ms,open,high,low,close,volume.".into());
-    }
-    let multiplier: Option<i64> = match header[0].as_str() {
-        "timestamp_s" => Some(1_000_000_000),
-        "timestamp_ms" => Some(1_000_000),
-        "timestamp_us" => Some(1_000),
-        "timestamp_ns" => Some(1),
-        "timestamp" => None,
-        _ => return Err("Use Date, timestamp_s, timestamp_ms, timestamp_us or timestamp_ns in the first column.".into()),
-    };
-    let max_time = (chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
-        + chrono::TimeDelta::seconds(60))
-    .timestamp_nanos_opt()
-    .ok_or("Cannot validate timestamps against this clock.")?;
-    let mut encoding = None;
-    let mut bars = Vec::new();
-    for (i, line) in lines.enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if bars.len() == MAX_ROWS {
-            return Err("Maximum 50,000 bars.".into());
-        }
-        let row: Vec<_> = line.split(',').map(cell).take(7).collect();
-        let err = |why: &str| format!("CSV line {}: {why}", i + 2);
-        let [stamp, o, h, l, c, v] = row.as_slice() else {
-            return Err(err("expected six fields"));
-        };
-        if v.is_empty() {
-            return Err(err("volume is missing; the fixed-point Candle format requires observed volume, not an invented zero"));
-        }
-        let timestamped_iso = multiplier.is_none() && stamp.contains('T');
-        let ts = if timestamped_iso {
-            if encoding.replace(-1).is_some_and(|v| v != -1) {
-                return Err(err("inconsistent timestamp encodings"));
-            }
-            let point = chrono::DateTime::parse_from_rfc3339(stamp)
-                .map_err(|_| err("invalid RFC3339 timestamp or missing UTC offset"))?;
-            point
-                .timestamp_nanos_opt()
-                .ok_or_else(|| err("timestamp cannot fit in nanoseconds"))?
-        } else {
-            let unit = match multiplier {
-                Some(m) => m,
-                None => match stamp.trim_start_matches('-').len() {
-                    10 => 1_000_000_000,
-                    13 => 1_000_000,
-                    16 => 1_000,
-                    19 => 1,
-                    _ => {
-                        return Err(err(
-                            "ambiguous timestamp; use an explicit timestamp unit in the header",
-                        ))
-                    }
-                },
-            };
-            if encoding.replace(unit).is_some_and(|v| v != unit) {
-                return Err(err("inconsistent timestamp encodings"));
-            }
-            stamp
-                .parse::<i64>()
-                .ok()
-                .and_then(|n| n.checked_mul(unit))
-                .ok_or_else(|| err("invalid or unrepresentable timestamp"))?
-        };
-        if ts > max_time {
-            return Err(err("future market timestamp"));
-        }
-        let candle = candel_feed::parse_ohlcv_fields(ts, [o, h, l, c, v])
-            .map_err(|e| err(&e.to_string()))?;
-        bars.push(candle);
-    }
-    if bars.is_empty() {
-        return Err("No bars in CSV.".into());
-    }
-    bars.sort_unstable_by_key(|c| c.timestamp_ns);
-    if bars
-        .windows(2)
-        .any(|p| p[0].timestamp_ns == p[1].timestamp_ns)
-    {
-        return Err("Duplicate bar timestamp.".into());
-    }
+    let imported = candel_feed::parse_ohlcv_csv("supplied", text).map_err(|e| e.to_string())?;
     Ok(Dataset {
-        bars,
-        time_basis: "unix_instant",
+        bars: imported.series.candles,
+        time_basis: imported.time_basis.as_str(),
     })
 }
 

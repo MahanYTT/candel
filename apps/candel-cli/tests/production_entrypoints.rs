@@ -98,7 +98,6 @@ fn epoch_units_remain_distinct_and_exact_for_a_historical_bar() {
         ("timestamp_ms", "1700000000000"),
         ("timestamp_us", "1700000000000000"),
         ("timestamp_ns", "1700000000000000000"),
-        ("timestamp", "1700000000000"),
     ] {
         let path = dir.file(
             "ticks.csv",
@@ -113,6 +112,11 @@ fn epoch_units_remain_distinct_and_exact_for_a_historical_bar() {
 #[test]
 fn previous_browser_exports_keep_date_or_explicit_zone_semantics() {
     let dir = Fixture::new();
+    let numeric = dir.file(
+        "ambiguous.csv",
+        "timestamp,open,high,low,close,volume\n1700000000,1,2,1,2,0\n",
+    );
+    failed(run(&["inspect", "--csv", as_s(&numeric), "--json"]));
     let prefix = "timestamp,open,high,low,close,volume\n";
     for (timestamp, basis, ns) in [
         ("2024-01-02", "exchange_session_date", "1704153600000000000"),
