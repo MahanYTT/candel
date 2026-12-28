@@ -11,8 +11,26 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
+/// Who actually supplied this reference identity. This is not a price
+/// entitlement and is never inferred by parsing display labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceProvider {
+    #[serde(rename = "twelve")]
+    TwelveData,
+    Twse,
+    Sec,
+    NasdaqTrader,
+    Binance,
+    Coinbase,
+    #[serde(other)]
+    Unknown,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchHit {
+    /// Absent on legacy bookmarks and on user-entered/unverified requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_provider: Option<ReferenceProvider>,
     pub symbol: Symbol,
     pub exchange_name: String,
     /// Empty when the source provides no name. The ticker remains searchable.
@@ -21,6 +39,31 @@ pub struct SearchHit {
     /// Preserve case: GBp (pence) and GBP (pounds) are different units.
     pub currency: Option<String>,
     pub source: String,
+}
+
+impl SearchHit {
+    /// A price source that *may* support the exact listing, not evidence of
+    /// entitlement, current tradability, or available prices. "reference"
+    /// means discovery only. A requester must still revalidate all fields.
+    pub fn market_provider_id(&self) -> Option<&'static str> {
+        match self.reference_provider? {
+            ReferenceProvider::TwelveData
+                if valid_ticker(&self.symbol.ticker)
+                    && valid_mic(&self.symbol.exchange)
+                    && valid_exchange(&self.exchange_name)
+                    && self.currency.as_deref().is_some_and(currency_code)
+                    && equity_kind(&self.kind) =>
+            {
+                Some("twelve")
+            }
+            ReferenceProvider::Twse if crate::twse_eligibility(self) => Some("twse"),
+            ReferenceProvider::TwelveData
+            | ReferenceProvider::Twse
+            | ReferenceProvider::Sec
+            | ReferenceProvider::NasdaqTrader => Some("reference"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -439,6 +482,7 @@ impl Directory {
                         folded: fold(name),
                         ticker_key: ticker_key(ticker),
                         hit: SearchHit {
+                            reference_provider: Some(crate::ReferenceProvider::Sec),
                             symbol: Symbol::new(venue.clone(), ticker),
                             exchange_name: venue,
                             name: name.to_owned(),
@@ -582,6 +626,36 @@ impl Directory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn listing_provenance_roundtrips_and_market_eligibility_never_comes_from_label_text() {
+        let mut h = SearchHit {
+            reference_provider: None,
+            symbol: Symbol::new("XTAI", "1623"),
+            exchange_name: "TWSE".into(),
+            name: "Example".into(),
+            kind: "Listed issuer".into(),
+            currency: None,
+            source: "Twelve Data stock directory".into(),
+        };
+        let wire = serde_json::to_value(&h).unwrap();
+        assert!(wire.get("reference_provider").is_none());
+        let old: SearchHit = serde_json::from_value(wire).unwrap();
+        assert_eq!(old.market_provider_id(), None);
+        h.reference_provider = Some(ReferenceProvider::Twse);
+        assert_eq!(h.market_provider_id(), Some("reference"));
+        let saved = serde_json::to_value(&h).unwrap();
+        assert_eq!(saved["reference_provider"], "twse");
+        let saved: SearchHit = serde_json::from_value(saved).unwrap();
+        assert_eq!(saved, h);
+        h.kind = "Common Stock".into();
+        h.currency = Some("TWD".into());
+        assert_eq!(h.market_provider_id(), Some("twse"));
+        h.reference_provider = Some(ReferenceProvider::NasdaqTrader);
+        assert_eq!(h.market_provider_id(), Some("reference"));
+        h.reference_provider = Some(ReferenceProvider::TwelveData);
+        assert_eq!(h.market_provider_id(), Some("twelve"));
+    }
+
     #[test]
     fn exact_routing_preserves_suffix_and_class_identity() {
         let eu = Query::parse(" ASML.as ").unwrap();

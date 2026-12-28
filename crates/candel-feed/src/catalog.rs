@@ -766,6 +766,7 @@ impl Match<'_> {
             format!(" · {}", v.country)
         };
         SearchHit {
+            reference_provider: Some(crate::ReferenceProvider::TwelveData),
             symbol: Symbol::new(&v.mic, self.ticker),
             name: self.name.to_owned(),
             exchange_name: v.venue.clone(),

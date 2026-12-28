@@ -225,6 +225,7 @@ pub(super) fn exercise(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
             app.results_open = false;
             app.data_error = FeedError::MissingKey.to_string();
             app.listing = Some(SearchHit {
+                reference_provider: None,
                 symbol: Symbol::new("QA", "FIXTURE"),
                 exchange_name: "QA".into(),
                 name: "Test listing · not market data".into(),
@@ -961,6 +962,7 @@ async fn watch_restart_flow(handle: WindowHandle<Terminal>, cx: &mut AsyncApp, p
     let fixtures: Vec<_> = [("XLON", "GBp"), ("XLON", "GBP"), ("XETR", "EUR")]
         .into_iter()
         .map(|(venue, unit)| SearchHit {
+            reference_provider: None,
             symbol: Symbol::new(venue, "QA_FIXTURE"),
             name: "Synthetic watch-restart identity, no price".into(),
             exchange_name: venue.into(),

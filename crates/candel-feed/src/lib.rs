@@ -26,7 +26,7 @@ pub use router::{
     builtin_watchlist, classify_symbol, parse_user_symbol, supports_timeframe, AssetClass,
     InstrumentInfo, LoadedSeries, MarketRouter,
 };
-pub use search::{BrowseKind, DirectoryPage, DirectorySource, DirectorySourceState, SearchHit, SearchResults};
+pub use search::{BrowseKind, DirectoryPage, DirectorySource, DirectorySourceState, ReferenceProvider, SearchHit, SearchResults};
 pub use stocks::{StockHistoryIdentity, StockKeySource, StocksFeed};
 pub use twse::{
     twse_eligibility, PublishedClose, TwseFeed, TWSE_ATTRIBUTION, TWSE_DATASET_URL,

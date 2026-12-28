@@ -10,6 +10,7 @@ async fn actual_taiwan_common_stock_and_etf_cross_check_against_the_dated_govern
     let mut snapshot_clock = None;
     for (code, kind) in [("2330", "Common Stock"), ("0050", "ETF")] {
         let selected = SearchHit {
+            reference_provider: Some(candel_feed::ReferenceProvider::TwelveData),
             symbol: Symbol::new("XTAI", code),
             exchange_name: "TWSE".into(),
             currency: Some("TWD".into()),

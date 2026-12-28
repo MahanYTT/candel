@@ -51,6 +51,7 @@ const CASES: [Case; 16] = [
 
 fn listing() -> SearchHit {
     SearchHit {
+        reference_provider: Some(crate::ReferenceProvider::TwelveData),
         symbol: Symbol::new("XTSE", "EXM"),
         exchange_name: "TSX".into(),
         name: "Synthetic local fixture only".into(),

@@ -152,6 +152,7 @@ mod tests {
     }
     fn hit(venue: &str) -> SearchHit {
         SearchHit {
+            reference_provider: None,
             symbol: Symbol::new(venue, "TEST.B"),
             exchange_name: venue.into(),
             name: "Unit test listing".into(),

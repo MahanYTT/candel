@@ -1076,6 +1076,7 @@ mod tests {
     #[test]
     fn result_sort_preserves_provider_relevance_and_distinct_currencies() {
         let mk = |ex: &str, ticker: &str, ccy: &str| SearchHit {
+            reference_provider: None,
             symbol: Symbol::new(ex, ticker),
             exchange_name: ex.into(),
             name: ticker.into(),

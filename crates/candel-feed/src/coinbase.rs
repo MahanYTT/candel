@@ -101,6 +101,7 @@ impl CoinbaseFeed {
             return Err(FeedError::NoData("Coinbase"));
         }
         Ok(SearchHit {
+            reference_provider: Some(crate::ReferenceProvider::Coinbase),
             symbol: candel_core::Symbol::new("COINBASE", ticker),
             exchange_name: "COINBASE".into(),
             name: format!("{} / {}", row.base_currency, row.quote_currency),

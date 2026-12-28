@@ -120,6 +120,7 @@ impl BinanceFeed {
             return Err(FeedError::NoData("Binance"));
         }
         Ok(SearchHit {
+            reference_provider: Some(crate::ReferenceProvider::Binance),
             symbol: Symbol::new("BINANCE", pair),
             exchange_name: "BINANCE".into(),
             name: format!("{} / {}", row.base_asset, row.quote_asset),

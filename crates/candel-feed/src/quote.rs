@@ -160,6 +160,7 @@ mod tests {
     const NOW: i64 = 1_704_304_800;
     fn hit() -> SearchHit {
         SearchHit {
+            reference_provider: Some(crate::ReferenceProvider::TwelveData),
             symbol: Symbol::new("XTSE", "EXM"),
             exchange_name: "TSX".into(),
             name: "Example".into(),

@@ -766,6 +766,7 @@ mod tests {
     }
     fn hit() -> SearchHit {
         SearchHit {
+            reference_provider: Some(crate::ReferenceProvider::TwelveData),
             symbol: Symbol::new("XNAS", "EXM"),
             exchange_name: "NASDAQ".into(),
             name: "Example".into(),
@@ -896,6 +897,7 @@ mod tests {
         ));
         assert_eq!(venue_parameter(&h.symbol, Some(&h)), "mic_code");
         let sec = SearchHit {
+            reference_provider: Some(crate::ReferenceProvider::Sec),
             symbol: Symbol::new("NYSE", "EXM"),
             kind: "SEC directory".into(),
             ..h

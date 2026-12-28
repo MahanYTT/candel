@@ -393,6 +393,7 @@ impl CloseQuery {
             ));
         }
         let input = candel_feed::SearchHit {
+            reference_provider: None,
             symbol: Symbol::new(self.mic.clone(), self.ticker.clone()),
             exchange_name: "TWSE".into(),
             kind: self.kind.clone(),

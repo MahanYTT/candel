@@ -327,6 +327,7 @@ mod tests {
     const CHECKED: i64 = 1_704_304_800;
     fn hit() -> SearchHit {
         SearchHit {
+            reference_provider: Some(crate::ReferenceProvider::TwelveData),
             symbol: Symbol::new("XTAI", "2330"),
             exchange_name: "TWSE".into(),
             kind: "Common Stock".into(),

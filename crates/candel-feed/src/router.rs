@@ -401,6 +401,7 @@ mod tests {
     #[test]
     fn native_history_never_borrows_a_currency_kind_or_venue_from_a_stored_pin() {
         let q = SearchHit {
+            reference_provider: Some(crate::ReferenceProvider::Coinbase),
             symbol: Symbol::new("COINBASE", "BTC-USD"),
             name: "Bitcoin / USD".to_owned(),
             exchange_name: "COINBASE".to_owned(),

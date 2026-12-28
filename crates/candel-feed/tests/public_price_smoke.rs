@@ -45,6 +45,7 @@ async fn public_aapl_history_and_quote_match_one_live_listing() {
         })
         .expect("public NASDAQ AAPL listing");
     let hit = SearchHit {
+        reference_provider: Some(candel_feed::ReferenceProvider::TwelveData),
         symbol: Symbol::new(row["mic_code"].as_str().unwrap(), "AAPL"),
         exchange_name: "NASDAQ".into(),
         currency: Some("USD".into()),
