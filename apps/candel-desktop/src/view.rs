@@ -67,6 +67,25 @@ pub(super) fn button(
     label: impl Into<SharedString>,
     active: bool,
 ) -> Stateful<Div> {
+    let (bg, ink, hover) = if active {
+        (ACTIVE, ACCENT, 0x343b53)
+    } else {
+        (TILE, TEXT, 0x303030)
+    };
+    button_palette(id, label, bg, ink, hover)
+}
+pub(super) fn primary(id: &'static str, label: &'static str) -> Stateful<Div> {
+    button_palette(id, label, ACCENT, 0x0b101b, 0xc6d3ff)
+}
+// GPUI accepts exactly one hover style per element; composing a second hover
+// on an already styled button panics the first time a debug build renders.
+fn button_palette(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    bg: u32,
+    ink: u32,
+    hover: u32,
+) -> Stateful<Div> {
     let label: SharedString = label.into();
     keyboard_control(row().id(id), label.clone())
         .justify_center()
@@ -78,16 +97,10 @@ pub(super) fn button(
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
-        .bg(rgb(if active { ACTIVE } else { TILE }))
-        .text_color(rgb(if active { ACCENT } else { TEXT }))
-        .hover(move |e| e.bg(rgb(if active { 0x343b53 } else { 0x303030 })))
+        .bg(rgb(bg))
+        .text_color(rgb(ink))
+        .hover(move |e| e.bg(rgb(hover)))
         .child(label)
-}
-pub(super) fn primary(id: &'static str, label: &'static str) -> Stateful<Div> {
-    button(id, label, false)
-        .bg(rgb(ACCENT))
-        .text_color(rgb(0x0b101b))
-        .hover(|e| e.bg(rgb(0xc6d3ff)))
 }
 pub(super) fn input(entity: &Entity<TextInput>, window: &Window, cx: &App) -> Div {
     let focus = entity.read(cx).focus_handle(cx).is_focused(window);
@@ -1418,18 +1431,8 @@ impl Terminal {
                                         .into_iter()
                                         .enumerate()
                                         .map(|(i, t)| {
-                                            tab(("filter", i), t, i == market_filter)
-                                                .flex_1()
-                                                .px(px(3.))
-                                                .h(px(23.))
-                                                .when(market_filter == i, |e| {
-                                                    e.bg(rgb(ACCENT))
-                                                        .text_color(rgb(0x0b101b))
-                                                        .hover(|e| {
-                                                            e.bg(rgb(0xc6d3ff))
-                                                                .text_color(rgb(0x0b101b))
-                                                        })
-                                                })
+                                            tab_palette(("filter",i),t,i==market_filter,true)
+                                                .flex_1().px(px(3.)).h(px(23.))
                                                 .on_click(cx.listener(move |s, _, _, cx| {
                                                     s.set_market_filter(i,cx);
                                                 }))
@@ -2489,6 +2492,14 @@ fn island(radius: f32, bg: u32) -> Div {
         .overflow_hidden()
 }
 fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
+    tab_palette(id, label, selected, false)
+}
+fn tab_palette(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    accent: bool,
+) -> Stateful<Div> {
     let label: SharedString = label.into();
     keyboard_control(row().id(id), label.clone())
         .when(selected, |e| e.aria_description("Selected"))
@@ -2501,10 +2512,31 @@ fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool)
         .cursor_pointer()
         .whitespace_nowrap()
         .flex_shrink_0()
-        .text_color(rgb(if selected { TEXT } else { DIM }))
-        .when(selected, |e| e.bg(rgb(0x303030)))
-        .hover(|e| e.bg(rgb(0x292929)).text_color(rgb(TEXT)))
-        .active(|e| e.bg(rgb(0x393939)))
+        .text_color(rgb(if selected && accent {
+            0x0b101b
+        } else if selected {
+            TEXT
+        } else {
+            DIM
+        }))
+        .when(selected, |e| {
+            e.bg(rgb(if accent { ACCENT } else { 0x303030 }))
+        })
+        .hover(move |e| {
+            e.bg(rgb(if selected && accent {
+                0xc6d3ff
+            } else {
+                0x292929
+            }))
+            .text_color(rgb(if selected && accent { 0x0b101b } else { TEXT }))
+        })
+        .active(move |e| {
+            e.bg(rgb(if selected && accent {
+                0x9caee8
+            } else {
+                0x393939
+            }))
+        })
         .child(label)
 }
 fn sep() -> Div {
@@ -2918,5 +2950,19 @@ mod native_indicator_status_tests {
         assert_eq!(indicator_state(&one, 4, true, &data), "Needs 15 closes");
         assert_eq!(indicator_state(&one, 5, true, &data), "No visible volume");
         assert_eq!(indicator_state(&one, 0, false, &data), "Off");
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+    #[test]
+    fn cold_start_and_selected_market_buttons_compose_one_interactive_style() {
+        let _welcome = primary("welcome-action", "Find a listing");
+        let _plain = button("basic", "Pick", false);
+        for selected in [false, true] {
+            let _regular = tab(("panel-check", 0), "Details", selected);
+            let _market = tab_palette(("filter-check", 0), "Stocks", selected, true);
+        }
     }
 }
