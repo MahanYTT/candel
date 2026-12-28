@@ -87,6 +87,23 @@ pub fn read_bounded(path: &Path, max: usize) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+/// On Windows a short-lived reader without FILE_SHARE_DELETE (for example
+/// an OS indexer) can temporarily block even an atomic replacement. Retry
+/// sharing/lock contention only, with a bounded delay, never truncate/delete
+/// the destination or report success for a failed replacement.
+fn publish(tmp: &Path, dest: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    for ms in [5, 10, 20, 40, 80, 160, 320] {
+        match fs::rename(tmp, dest) {
+            Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => {
+                std::thread::sleep(std::time::Duration::from_millis(ms))
+            }
+            v => return v,
+        }
+    }
+    fs::rename(tmp, dest)
+}
+
 /// Publish only a complete file. Never truncate the previous file and never
 /// reuse a named scratch file left by another writer.
 pub fn replace_with<F>(path: &Path, write: F) -> io::Result<()>
@@ -106,7 +123,7 @@ where
     };
     let result = write(&mut file).and_then(|_| file.sync_all());
     drop(file);
-    if let Err(e) = result.and_then(|_| fs::rename(&tmp, path)) {
+    if let Err(e) = result.and_then(|_| publish(&tmp, path)) {
         let _ = fs::remove_file(tmp);
         return Err(e);
     }

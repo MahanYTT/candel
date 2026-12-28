@@ -7,10 +7,10 @@
 use base64::Engine as _;
 use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{net::IpAddr, sync::Arc};
 use thiserror::Error;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::TcpStream,
     time::{timeout, Duration},
 };
@@ -38,11 +38,11 @@ pub enum SmtpTlsMode {
     ImplicitTls,
     /// Port 587 `STARTTLS` submission (Mailcow Postfix `submission` standard)
     StartTls,
-    /// Unencrypted SMTP (strictly for localhost / LAN container relay or unit tests)
+    /// Unencrypted SMTP, accepted only for an explicitly local loopback peer.
     Plain,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct MailcowConfig {
     pub enabled: bool,
     pub smtp_host: String,
@@ -60,6 +60,14 @@ pub struct MailcowConfig {
     pub api_key: Option<String>,
 }
 
+impl std::fmt::Debug for MailcowConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MailcowConfig")
+            .field("enabled", &self.enabled)
+            .field("tls_mode", &self.tls_mode)
+            .finish_non_exhaustive()
+    }
+}
 impl Default for MailcowConfig {
     fn default() -> Self {
         let env_host = std::env::var("CANDEL_MAILCOW_HOST")
@@ -79,22 +87,27 @@ impl Default for MailcowConfig {
             if env_user.contains('@') {
                 env_user.clone()
             } else {
-                "noreply@candel.app".to_string()
+                String::new()
             }
         });
-        let tls_mode = if env_port == 587 {
-            SmtpTlsMode::StartTls
-        } else if env_port == 25 || env_port == 2525 {
-            SmtpTlsMode::Plain
-        } else {
-            SmtpTlsMode::ImplicitTls
+        let default_mode = match env_port {
+            587 => SmtpTlsMode::StartTls,
+            25 | 2525 => SmtpTlsMode::Plain,
+            _ => SmtpTlsMode::ImplicitTls,
         };
-
+        let explicit = std::env::var("CANDEL_MAILCOW_TLS_MODE").ok();
+        let tls_mode = match explicit.as_deref() {
+            None | Some("") => Some(default_mode),
+            Some("implicit_tls") => Some(SmtpTlsMode::ImplicitTls),
+            Some("start_tls") => Some(SmtpTlsMode::StartTls),
+            Some("plain") => Some(SmtpTlsMode::Plain),
+            _ => None,
+        };
         Self {
-            enabled: !env_host.trim().is_empty(),
+            enabled: !env_host.trim().is_empty() && tls_mode.is_some(),
             smtp_host: env_host,
             smtp_port: env_port,
-            tls_mode,
+            tls_mode: tls_mode.unwrap_or(SmtpTlsMode::ImplicitTls),
             smtp_username: env_user,
             smtp_password: env_pass,
             from_name: "Candel Security".to_string(),
@@ -107,7 +120,40 @@ impl Default for MailcowConfig {
 
 impl MailcowConfig {
     pub fn is_ready(&self) -> bool {
-        self.enabled && !self.smtp_host.trim().is_empty() && !self.from_email.trim().is_empty()
+        let host = self.smtp_host.trim();
+        self.enabled
+            && !host.is_empty()
+            && host.len() <= 253
+            && (host.parse::<IpAddr>().is_ok()
+                || host.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                }))
+            && self.smtp_port > 0
+            && crate::accounts::normalize_email(&self.from_email).is_ok()
+            && self.from_name.len() <= 160
+            && !self.from_name.chars().any(char::is_control)
+            && self.smtp_username.len() <= 254
+            && !self.smtp_username.chars().any(char::is_control)
+            && self.smtp_password.len() <= 2048
+            && !self.smtp_password.chars().any(char::is_control)
+            && (self.smtp_username.trim().is_empty() == self.smtp_password.is_empty())
+            && (self.tls_mode != SmtpTlsMode::Plain
+                || host.eq_ignore_ascii_case("localhost")
+                || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()))
+            && self
+                .api_base_url
+                .as_deref()
+                .is_none_or(|v| v.is_empty() || admin_url(v).is_some())
+            && self
+                .api_key
+                .as_deref()
+                .is_none_or(|v| v.len() <= 2048 && !v.chars().any(char::is_control))
     }
 
     pub fn masked_for_ui(&self) -> MailcowConfigUiDto {
@@ -159,17 +205,11 @@ pub struct MailcowHealthReport {
 }
 
 pub fn mask_token(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
+    if raw.trim().is_empty() {
+        String::new()
+    } else {
+        "********".to_owned()
     }
-    let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= 6 {
-        return "••••••••".to_string();
-    }
-    let head: String = chars[..4].iter().collect();
-    let tail: String = chars[chars.len() - 4..].iter().collect();
-    format!("{head}••••••••{tail}")
 }
 
 #[allow(deprecated)]
@@ -188,41 +228,61 @@ fn build_tls_connector() -> TlsConnector {
 async fn read_smtp_response<R: AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
 ) -> Result<(u16, String), MailcowError> {
-    let mut full = String::new();
-    let mut final_code = 0u16;
-    loop {
-        let mut line = String::new();
-        let n = timeout(Duration::from_secs(10), reader.read_line(&mut line))
-            .await
-            .map_err(|_| MailcowError::Connection("SMTP read timed out".into()))?
-            .map_err(|e| MailcowError::Connection(e.to_string()))?;
-        if n == 0 {
-            return Err(MailcowError::Connection(
-                "Mailcow closed SMTP connection unexpectedly".into(),
-            ));
-        }
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.len() >= 3 {
-            if let Ok(code) = trimmed[..3].parse::<u16>() {
-                final_code = code;
+    let malformed =
+        || MailcowError::Connection("mail server returned an invalid SMTP response".into());
+    timeout(Duration::from_secs(10), async {
+        let mut full = String::new();
+        let mut first = None;
+        // Bound each line, total bytes, reply lines and the deadline for the
+        // entire response rather than extending it for each line.
+        for _ in 0..50 {
+            let mut line = Vec::new();
+            (&mut *reader)
+                .take(1025)
+                .read_until(b'\n', &mut line)
+                .await
+                .map_err(|e| MailcowError::Connection(e.to_string()))?;
+            if line.len() > 1024
+                || line.last() != Some(&b'\n')
+                || full.len() + line.len() > 16 * 1024
+            {
+                return Err(malformed());
+            }
+            let text = std::str::from_utf8(&line)
+                .map_err(|_| malformed())?
+                .trim_end_matches(['\r', '\n']);
+            let bytes = text.as_bytes();
+            if bytes.len() < 3
+                || !bytes[..3].iter().all(u8::is_ascii_digit)
+                || !matches!(bytes.get(3), None | Some(b' ') | Some(b'-'))
+            {
+                return Err(malformed());
+            }
+            let code = u16::from(bytes[0] - b'0') * 100
+                + u16::from(bytes[1] - b'0') * 10
+                + u16::from(bytes[2] - b'0');
+            if !(200..=599).contains(&code) || first.is_some_and(|c| c != code) {
+                return Err(malformed());
+            }
+            first = Some(code);
+            if !full.is_empty() {
+                full.push('\n');
+            }
+            full.push_str(text);
+            if bytes.get(3) != Some(&b'-') {
+                return Ok((code, full));
             }
         }
-        if !full.is_empty() {
-            full.push('\n');
-        }
-        full.push_str(trimmed);
-        // Multi-line SMTP replies have '-' at index 3 (e.g. `250-PIPELINING`), final line has ' ' or end
-        if trimmed.len() < 4 || trimmed.as_bytes()[3] != b'-' {
-            break;
-        }
-    }
-    Ok((final_code, full))
+        Err(malformed())
+    })
+    .await
+    .map_err(|_| MailcowError::Connection("SMTP read timed out".into()))?
 }
 
 async fn send_cmd_expect<S: AsyncRead + AsyncWrite + Unpin>(
     reader: &mut BufReader<S>,
     cmd: &str,
-    expected_prefix: u16,
+    expected_codes: &[u16],
 ) -> Result<(u16, String), MailcowError> {
     reader
         .get_mut()
@@ -235,8 +295,11 @@ async fn send_cmd_expect<S: AsyncRead + AsyncWrite + Unpin>(
         .await
         .map_err(|e| MailcowError::Connection(e.to_string()))?;
     let (code, msg) = read_smtp_response(reader).await?;
-    if code / 100 != expected_prefix {
-        return Err(MailcowError::SmtpRejected { code, message: msg });
+    if !expected_codes.contains(&code) {
+        return Err(MailcowError::SmtpRejected {
+            code,
+            message: "requested SMTP step was not accepted".into(),
+        });
     }
     Ok((code, msg))
 }
@@ -248,10 +311,10 @@ async fn run_smtp_session<S: AsyncRead + AsyncWrite + Unpin>(
     read_initial_banner: bool,
 ) -> Result<String, MailcowError> {
     let mut reader = BufReader::new(stream);
-    let mut banner = String::from("TLS Upgraded Mailcow Session");
+    let mut banner = String::new();
     if read_initial_banner {
         let (code, msg) = read_smtp_response(&mut reader).await?;
-        if code / 100 != 2 {
+        if code != 220 {
             return Err(MailcowError::SmtpRejected { code, message: msg });
         }
         banner = msg;
@@ -263,7 +326,7 @@ async fn run_smtp_session<S: AsyncRead + AsyncWrite + Unpin>(
         .nth(1)
         .filter(|d| !d.is_empty())
         .unwrap_or("candel.app");
-    send_cmd_expect(&mut reader, &format!("EHLO {ehlo_domain}\r\n"), 2).await?;
+    send_cmd_expect(&mut reader, &format!("EHLO {ehlo_domain}\r\n"), &[250]).await?;
 
     if !cfg.smtp_username.trim().is_empty() && !cfg.smtp_password.is_empty() {
         let mut auth_bytes = Vec::new();
@@ -272,15 +335,20 @@ async fn run_smtp_session<S: AsyncRead + AsyncWrite + Unpin>(
         auth_bytes.push(0u8);
         auth_bytes.extend_from_slice(cfg.smtp_password.as_bytes());
         let encoded = base64::engine::general_purpose::STANDARD.encode(&auth_bytes);
-        send_cmd_expect(&mut reader, &format!("AUTH PLAIN {encoded}\r\n"), 2).await?;
+        send_cmd_expect(&mut reader, &format!("AUTH PLAIN {encoded}\r\n"), &[235]).await?;
     }
 
     if let Some((to_email, mime_body)) = recipient_and_payload {
         let from_addr = sanitize_smtp_addr(&cfg.from_email);
         let to_addr = sanitize_smtp_addr(to_email);
-        send_cmd_expect(&mut reader, &format!("MAIL FROM:<{from_addr}>\r\n"), 2).await?;
-        send_cmd_expect(&mut reader, &format!("RCPT TO:<{to_addr}>\r\n"), 2).await?;
-        send_cmd_expect(&mut reader, "DATA\r\n", 3).await?;
+        send_cmd_expect(&mut reader, &format!("MAIL FROM:<{from_addr}>\r\n"), &[250]).await?;
+        send_cmd_expect(
+            &mut reader,
+            &format!("RCPT TO:<{to_addr}>\r\n"),
+            &[250, 251, 252],
+        )
+        .await?;
+        send_cmd_expect(&mut reader, "DATA\r\n", &[354]).await?;
         // Dot-stuffing + terminating `\r\n.\r\n`
         let mut body_wire = String::with_capacity(mime_body.len() + 16);
         for line in mime_body.lines() {
@@ -291,10 +359,15 @@ async fn run_smtp_session<S: AsyncRead + AsyncWrite + Unpin>(
             body_wire.push_str("\r\n");
         }
         body_wire.push_str(".\r\n");
-        send_cmd_expect(&mut reader, &body_wire, 2).await?;
+        send_cmd_expect(&mut reader, &body_wire, &[250]).await?;
     }
 
-    let _ = send_cmd_expect(&mut reader, "QUIT\r\n", 2).await;
+    // After DATA acceptance, a slow QUIT response does not imply failed delivery.
+    let _ = timeout(
+        Duration::from_secs(1),
+        reader.get_mut().write_all(b"QUIT\r\n"),
+    )
+    .await;
     Ok(banner)
 }
 
@@ -323,7 +396,9 @@ pub fn build_verification_mime_email(
         .chars()
         .filter(|c| !matches!(c, '\r' | '\n' | '<' | '>'))
         .collect();
-    let spaced_code = if otp_code.len() == 6 {
+    let valid_code = otp_code.len() == 6 && otp_code.bytes().all(|c| c.is_ascii_digit());
+    let otp_code = if valid_code { otp_code } else { "" };
+    let spaced_code = if valid_code {
         format!("{} {}", &otp_code[..3], &otp_code[3..])
     } else {
         otp_code.to_string()
@@ -346,7 +421,7 @@ Hi {safe_name},\r\n\
 \r\n\
 Your Candel account verification code is: {spaced_code}\r\n\
 \r\n\
-Enter this 6-digit code in Candel Settings -> Account to activate encrypted workspace sync and verified alerts.\r\n\
+Enter this code on the same Candel node where you requested it to verify your email.\r\n\
 This code expires in 10 minutes.\r\n\
 \r\n\
 — Candel Security (https://candel.app)\r\n\
@@ -358,18 +433,18 @@ Content-Transfer-Encoding: 8bit\r\n\
 <!DOCTYPE html><html><body style=\"margin:0;padding:28px;background:#000000;color:#f5f7fa;font-family:-apple-system,BlinkMacSystemFont,'Inter',Segoe UI,sans-serif;\">\
 <div style=\"max-width:460px;margin:0 auto;background:#0a0a0a;border:1px solid #1f2430;border-radius:16px;padding:28px;\">\
 <div style=\"font-size:18px;font-weight:700;letter-spacing:-0.02em;margin-bottom:8px;\">Candel <span style=\"color:#b4c5ff;font-size:12px;font-weight:600;margin-left:6px;\">ACCOUNT SECURITY</span></div>\
-<p style=\"font-size:14px;color:#a8b0bf;line-height:1.55;margin:0 0 20px;\">Hi {safe_name}, enter the 6-digit verification code below in your Candel desktop terminal to verify <b>{to_email}</b>:</p>\
+<p style=\"font-size:14px;color:#a8b0bf;line-height:1.55;margin:0 0 20px;\">Hi {safe_name}, enter the 6-digit verification code on the Candel node where you requested it to verify <b>{to_email}</b>:</p>\
 <div style=\"background:#12151e;border:1px solid #2b3347;border-radius:12px;padding:18px;text-align:center;font-family:'JetBrains Mono',monospace;font-size:28px;font-weight:700;letter-spacing:0.18em;color:#b4c5ff;\">{spaced_code}</div>\
 <p style=\"font-size:12px;color:#6c7486;margin:18px 0 0;line-height:1.5;\">Expires in 10 minutes. Dispatched via Mailcow SMTP for Candel (https://candel.app).</p>\
 </div></body></html>\r\n\
 --{boundary}--\r\n",
-        from_name = cfg.from_name.replace('"', ""),
+        from_name = cfg.from_name.chars().filter(|c|!c.is_control() && *c!='"').collect::<String>(),
         from_email = sanitize_smtp_addr(&cfg.from_email),
         to_email = sanitize_smtp_addr(to_email),
         otp_code = otp_code,
         msg_id = msg_id,
         boundary = boundary,
-        safe_name = if safe_name.trim().is_empty() { "Trader" } else { safe_name.trim() },
+        safe_name = if safe_name.trim().is_empty() { "there".to_owned() } else { safe_name.trim().replace('&', "&amp;") },
         spaced_code = spaced_code,
     )
 }
@@ -384,70 +459,122 @@ pub async fn send_mailcow_verification_email(
     if !cfg.is_ready() {
         return Err(MailcowError::NotConfigured);
     }
+    if crate::accounts::normalize_email(to_email).is_err()
+        || otp_code.len() != 6
+        || !otp_code.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(MailcowError::Connection(
+            "invalid verification recipient or code".into(),
+        ));
+    }
     let mime = build_verification_mime_email(cfg, to_email, display_name, otp_code);
     execute_mailcow_smtp(cfg, Some((to_email, &mime))).await
 }
 
-/// Tests Mailcow SMTP connectivity/authentication and optional Mailcow REST API (`X-API-Key`) container status.
+fn admin_url(raw: &str) -> Option<reqwest::Url> {
+    let mut url = reqwest::Url::parse(raw.trim()).ok()?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let path = format!(
+        "{}/api/v1/get/status/containers",
+        url.path().trim_end_matches('/')
+    );
+    url.set_path(&path);
+    Some(url)
+}
+fn all_containers_running(raw: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Container {
+        container: String,
+        state: String,
+    }
+    serde_json::from_slice::<std::collections::BTreeMap<String, Container>>(raw).is_ok_and(
+        |items| {
+            !items.is_empty()
+                && items.iter().all(|(name, c)| {
+                    !name.is_empty() && *name == c.container && c.state == "running"
+                })
+        },
+    )
+}
+fn build_test_email(cfg: &MailcowConfig, to: &str) -> String {
+    format!("From: <{}>\r\nTo: <{}>\r\nSubject: Candel mail delivery check\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThis is the delivery check requested by the administrator of your Candel node. It contains no account verification code.\r\n",sanitize_smtp_addr(&cfg.from_email),sanitize_smtp_addr(to))
+}
+/// Operator-configured connectivity test. SMTP acceptance is not proof of
+/// inbox delivery. The optional API check validates its actual status body.
+/// Contract: https://github.com/mailcow/mailcow-dockerized/blob/master/data/web/api/openapi.yaml
 pub async fn verify_mailcow_connection(
-    http: &reqwest::Client,
+    _http: &reqwest::Client,
     cfg: &MailcowConfig,
     send_test_to: Option<&str>,
 ) -> Result<MailcowHealthReport, MailcowError> {
-    if cfg.smtp_host.trim().is_empty() {
+    if !cfg.is_ready() {
         return Err(MailcowError::NotConfigured);
     }
-
-    let test_payload = send_test_to.filter(|e| e.contains('@')).map(|to| {
-        (
-            to,
-            build_verification_mime_email(cfg, to, "Mailcow Admin", "842910"),
-        )
-    });
-
-    let banner = execute_mailcow_smtp(
-        cfg,
-        test_payload.as_ref().map(|(to, body)| (*to, body.as_str())),
-    )
-    .await?;
-
-    let mut api_checked = false;
-    let mut api_healthy = false;
+    let recipient = send_test_to
+        .map(crate::accounts::normalize_email)
+        .transpose()
+        .map_err(|_| MailcowError::Connection("invalid delivery check recipient".into()))?;
+    let payload = recipient.as_ref().map(|to| build_test_email(cfg, to));
+    let banner = execute_mailcow_smtp(cfg, recipient.as_deref().zip(payload.as_deref())).await?;
+    let authenticated = !cfg.smtp_username.trim().is_empty() && !cfg.smtp_password.is_empty();
+    let mut checked = false;
+    let mut healthy = false;
     if let (Some(url), Some(key)) = (
-        cfg.api_base_url.as_deref().filter(|s| !s.trim().is_empty()),
-        cfg.api_key.as_deref().filter(|s| !s.trim().is_empty()),
+        cfg.api_base_url.as_deref().and_then(admin_url),
+        cfg.api_key.as_deref().filter(|v| !v.trim().is_empty()),
     ) {
-        api_checked = true;
-        let endpoint = format!("{}/api/v1/get/status/containers", url.trim_end_matches('/'));
-        if let Ok(resp) = http
-            .get(&endpoint)
-            .header("X-API-Key", key.trim())
-            .send()
-            .await
-        {
-            api_healthy = resp.status().is_success();
+        checked = true;
+        // Don't forward the configured admin key across a server redirect.
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| MailcowError::Api("cannot initialize status client".into()))?;
+        if let Ok(mut r) = client.get(url).header("X-API-Key", key.trim()).send().await {
+            if r.status().is_success() {
+                let mut bytes = Vec::new();
+                loop {
+                    match r.chunk().await {
+                        Ok(Some(chunk)) if bytes.len() + chunk.len() <= 128 * 1024 => {
+                            bytes.extend_from_slice(&chunk)
+                        }
+                        Ok(None) => {
+                            healthy = all_containers_running(&bytes);
+                            break;
+                        }
+                        _ => break,
+                    }
+                }
+            }
         }
     }
-
-    let msg = if send_test_to.is_some() {
-        format!(
-            "Mailcow SMTP handshake & AUTH succeeded on {}:{} — test verification email dispatched.",
-            cfg.smtp_host, cfg.smtp_port
-        )
+    let mut message = if authenticated {
+        "SMTP connection and authentication succeeded."
     } else {
-        format!(
-            "Mailcow SMTP handshake & AUTH succeeded on {}:{}.",
-            cfg.smtp_host, cfg.smtp_port
-        )
-    };
-
+        "SMTP connection succeeded; authentication was not configured."
+    }
+    .to_owned();
+    if recipient.is_some() {
+        message.push_str(
+            " Mail server accepted the delivery-check message; inbox delivery is not confirmed.",
+        );
+    }
     Ok(MailcowHealthReport {
         smtp_reachable: true,
-        smtp_authenticated: !cfg.smtp_username.is_empty(),
-        api_checked,
-        api_healthy,
+        smtp_authenticated: authenticated,
+        api_checked: checked,
+        api_healthy: healthy,
         server_banner: banner,
-        message: msg,
+        message,
     })
 }
 
@@ -455,15 +582,39 @@ async fn execute_mailcow_smtp(
     cfg: &MailcowConfig,
     recipient_and_payload: Option<(&str, &str)>,
 ) -> Result<String, MailcowError> {
+    if !cfg.is_ready() {
+        return Err(MailcowError::NotConfigured);
+    }
+    timeout(
+        Duration::from_secs(45),
+        smtp_exchange(cfg, recipient_and_payload),
+    )
+    .await
+    .map_err(|_| MailcowError::Connection("SMTP session timed out".into()))?
+}
+async fn smtp_exchange(
+    cfg: &MailcowConfig,
+    recipient_and_payload: Option<(&str, &str)>,
+) -> Result<String, MailcowError> {
     let host = cfg.smtp_host.trim();
     let addr = format!("{host}:{}", cfg.smtp_port);
-    let tcp = timeout(Duration::from_secs(10), TcpStream::connect(&addr))
-        .await
-        .map_err(|_| MailcowError::Connection(format!("connection to {addr} timed out")))?
-        .map_err(|e| MailcowError::Connection(format!("{addr}: {e}")))?;
+    let tcp = timeout(
+        Duration::from_secs(10),
+        TcpStream::connect((host, cfg.smtp_port)),
+    )
+    .await
+    .map_err(|_| MailcowError::Connection(format!("connection to {addr} timed out")))?
+    .map_err(|e| MailcowError::Connection(format!("{addr}: {e}")))?;
 
     match cfg.tls_mode {
-        SmtpTlsMode::Plain => run_smtp_session(tcp, cfg, recipient_and_payload, true).await,
+        SmtpTlsMode::Plain => {
+            if !tcp.peer_addr().is_ok_and(|p| p.ip().is_loopback()) {
+                return Err(MailcowError::Connection(
+                    "unencrypted SMTP requires a loopback peer".into(),
+                ));
+            }
+            run_smtp_session(tcp, cfg, recipient_and_payload, true).await
+        }
         SmtpTlsMode::ImplicitTls => {
             let connector = build_tls_connector();
             let server_name = ServerName::try_from(host.to_string())
@@ -477,14 +628,14 @@ async fn execute_mailcow_smtp(
         SmtpTlsMode::StartTls => {
             let mut reader = BufReader::new(tcp);
             let (code, banner) = read_smtp_response(&mut reader).await?;
-            if code / 100 != 2 {
+            if code != 220 {
                 return Err(MailcowError::SmtpRejected {
                     code,
                     message: banner,
                 });
             }
-            send_cmd_expect(&mut reader, "EHLO candel.app\r\n", 2).await?;
-            send_cmd_expect(&mut reader, "STARTTLS\r\n", 2).await?;
+            send_cmd_expect(&mut reader, "EHLO candel.app\r\n", &[250]).await?;
+            send_cmd_expect(&mut reader, "STARTTLS\r\n", &[220]).await?;
             let raw_tcp = reader.into_inner();
             let connector = build_tls_connector();
             let server_name = ServerName::try_from(host.to_string())
@@ -506,6 +657,59 @@ async fn execute_mailcow_smtp(
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn configuration_and_masks_do_not_claim_unconfigured_mail_or_reveal_credentials() {
+        let mut cfg = MailcowConfig {
+            enabled: true,
+            smtp_host: "127.0.0.1".into(),
+            smtp_port: 2525,
+            tls_mode: SmtpTlsMode::Plain,
+            smtp_username: String::new(),
+            smtp_password: String::new(),
+            from_name: "Fixture".into(),
+            from_email: "sender@example.test".into(),
+            api_base_url: None,
+            api_key: None,
+        };
+        assert!(cfg.is_ready());
+        assert_eq!(mask_token("short"), "********");
+        assert_eq!(mask_token("12345678"), "********");
+        assert_eq!(mask_token(""), "");
+        cfg.smtp_host = "smtp.example.test".into();
+        assert!(!cfg.is_ready());
+        cfg.tls_mode = SmtpTlsMode::StartTls;
+        assert!(cfg.is_ready());
+        cfg.smtp_username = "mailer".into();
+        assert!(!cfg.is_ready());
+        cfg.smtp_password = "fixture".into();
+        assert!(cfg.is_ready());
+        cfg.from_email.clear();
+        assert!(!cfg.is_ready());
+        assert!(admin_url("http://mailer.example.test").is_none());
+        assert!(admin_url("https://user:fixture@mailer.example.test").is_none());
+        let probe = build_test_email(&cfg, "recipient@example.test");
+        assert!(probe.contains("Subject: Candel mail delivery check") && !probe.contains("842910"));
+        assert!(!all_containers_running(b"null"));
+        assert!(!all_containers_running(
+            br#"{"postfix":{"container":"postfix","state":"exited"}}"#
+        ));
+        assert!(all_containers_running(
+            br#"{"postfix":{"container":"postfix","state":"running"}}"#
+        ));
+    }
+    #[tokio::test]
+    async fn smtp_consumes_valid_multiline_replies_and_rejects_malformed_without_panics() {
+        for (msg, ok) in [
+            (b"250-example\r\n250 OK\r\n".as_slice(), true),
+            (b"250-hello\r\n550 failed\r\n".as_slice(), false),
+            ("2\u{20ac}0 text\r\n".as_bytes(), false),
+            (b"250short\r\n".as_slice(), false),
+        ] {
+            let mut r = BufReader::new(msg);
+            assert_eq!(read_smtp_response(&mut r).await.is_ok(), ok);
+        }
+    }
 
     #[tokio::test]
     async fn mailcow_smtp_client_authenticates_and_delivers_multipart_otp_email() {

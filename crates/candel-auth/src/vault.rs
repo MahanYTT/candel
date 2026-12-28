@@ -631,7 +631,7 @@ mod tests {
         let oa = entries.iter().find(|e| e.service_id == "openai").unwrap();
         assert!(oa.configured);
         assert!(oa.verified_ok);
-        assert_eq!(oa.masked_key, "sk-p••••••••1234");
+        assert_eq!(oa.masked_key, "********");
         assert!(!oa.masked_key.contains("567890"));
 
         let _ = fs::remove_file(&tmp);

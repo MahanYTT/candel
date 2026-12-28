@@ -222,6 +222,11 @@ impl AccountManager {
                 incoming.api_key = db.mailcow.as_ref().cloned().unwrap_or_default().api_key;
             }
         }
+        if incoming.enabled && !incoming.is_ready() {
+            return Err(AuthError::InvalidInput(
+                "Mail server settings are incomplete or not permitted; no change saved",
+            ));
+        }
         db.mailcow = Some(incoming.clone());
         self.save_db(&db)?;
         Ok(incoming)
@@ -581,7 +586,7 @@ fn valid_token(raw: &str) -> bool {
     raw.strip_prefix("cdl_sess_")
         .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
-fn normalize_email(raw: &str) -> Result<String, AuthError> {
+pub(crate) fn normalize_email(raw: &str) -> Result<String, AuthError> {
     let s = raw.trim().to_ascii_lowercase();
     let (local, domain) = s.split_once('@').ok_or(AuthError::InvalidEmail)?;
     if s.len() > 254
@@ -728,7 +733,10 @@ mod tests {
 
         // Wrong OTP rejected
         assert!(matches!(
-            mgr.verify_email_otp("trader@candel.app", "000000"),
+            mgr.verify_email_otp(
+                "trader@candel.app",
+                if otp == "000000" { "111111" } else { "000000" }
+            ),
             Err(AuthError::InvalidOtpCode)
         ));
 
