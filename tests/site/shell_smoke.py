@@ -20,7 +20,7 @@ def run(browser,base):
  # The remembered shell must still work, but must never claim a lost
  # network observation (even a last-known bundled price) remains up to date.
  ctx.set_offline(True);page.reload(wait_until='domcontentloaded')
- page.wait_for_function("""()=>{const p=document.querySelector('#price')?.textContent||'',n=document.querySelector('#chart-notice')?.textContent||'',s=document.querySelector('#source-status')?.textContent||'';return !/\d/.test(p)&&(/unavailable|not available|could not|cannot|offline|open a local|couldn.t|no data|not loaded/i.test(n+' '+s));}""",timeout=12000)
+ page.wait_for_function(r"""()=>{const p=document.querySelector('#price')?.textContent||'',n=document.querySelector('#chart-notice')?.textContent||'',s=document.querySelector('#source-status')?.textContent||'';return !/\d/.test(p)&&(/unavailable|not available|could not|cannot|offline|open a local|couldn.t|no data|not loaded/i.test(n+' '+s));}""",timeout=12000)
  assert page.locator('#pins .listing').count()==1
  page.locator('summary',has_text='Open a local price file').click();page.locator('#csv-file').set_input_files({'name':'historical.csv','mimeType':'text/csv','buffer':b'Date,Open,High,Low,Close,Volume\n1965-08-03,3,7,2,6,9'})
  wait_text(page,'#price','6');assert page.locator('#bar-table tr').count()==1

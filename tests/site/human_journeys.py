@@ -31,9 +31,14 @@ def run(browser, url, w,h, out=None):
         # Compact landscape still uses the companion; desktop/tablet use the chart desk.
         route='/mobile/' if min(w,h)<600 else '/app/'
         pg.goto(url+route);base.wait_public_default(pg,backend)
+        if out and w in (320,390,1440):
+            out.mkdir(parents=True,exist_ok=True)
+            pg.locator('.instrument-head').scroll_into_view_if_needed()
+            pg.screenshot(path=str(out/f'{w}x{h}-actual-published-2330.png'),animations='disabled')
         pg.locator('summary',has_text='Open a local price file').click()
         pg.locator('#csv-file').set_input_files({'name':'QA-generated-interaction-check.csv','mimeType':'text/csv','buffer':file_bytes()})
         base.wait_text(pg,'#csv-state','Opened 120 rows')
+        assert pg.locator('#open-listings [aria-pressed="true"]').count()==0, 'An unrelated exchange stock is still highlighted for local CSV'
         assert pg.locator('#reload').is_disabled()
         assert 'currency' not in pg.locator('#price').inner_text().lower() and 'USD' not in pg.locator('#price').inner_text()
         assert 'not a streaming quote' in pg.locator('#source-status').inner_text().lower()

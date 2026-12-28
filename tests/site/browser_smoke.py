@@ -78,18 +78,22 @@ def fixtures(route,tracked):
     else:raise AssertionError('Unrecognized public route: '+u.path)
     return route.fulfill(headers=headers,content_type='application/json',body=json.dumps({'data':data}))
 def wait_text(pg,sel,text):pg.wait_for_function('([s,t])=>document.querySelector(s)?.textContent.includes(t)',arg=[sel,text],timeout=15000)
-def wait_public_default(page, requests=None, *, spot='restricted'):
+def wait_public_default(page, requests=None, *, spot='restricted', symbol='2330'):
     """Independent check of actual stamped opening chart. Never assumes today's price/date."""
     assert page.locator('[data-candel-spot]').get_attribute('data-candel-spot')==spot
-    wait_text(page,'#source-status','Taiwan Stock Exchange');wait_text(page,'#symbol','2330')
+    wait_text(page,'#source-status','Taiwan Stock Exchange');wait_text(page,'#symbol',symbol)
     source=page.request.get(page.url.split('/app/')[0].split('/mobile/')[0]+'/open-data/twse-observations.json')
     assert source.ok and source.headers.get('content-type','').startswith('application/json')
-    data=source.json();official=next(r for r in data['listings'] if r['symbol']=='2330' and r['mic_code']=='XTAI')
+    data=source.json();official=next(r for r in data['listings'] if r['symbol']==symbol and r['mic_code']=='XTAI')
     assert data['source']=='twse_open_data' and data['dataset_url']=='https://data.gov.tw/en/datasets/11549'
     assert data['license_url']=='https://data.gov.tw/en/license' and official['currency']=='TWD'
     observation=max(official['sessions'],key=lambda x:x['date'])
     wait_text(page,'#observation',observation['date']);wait_text(page,'#price','TWD')
     value=page.locator('#price').inner_text();assert Decimal(re.sub(r'[^0-9.\-]','',value))==Decimal(observation['close']),value
+    active=page.locator('#open-listings button[aria-pressed="true"]')
+    assert active.count()==1 and active.inner_text().startswith(symbol), 'Selected source chips must match the rendered listing'
+    credit=page.locator('#source-credit a').evaluate_all('(links)=>links.map(a=>a.href)')
+    assert data['dataset_url'] in credit and data['license_url'] in credit,credit
     if requests is not None:assert not requests,'Market or external data was fetched before user action: '+repr(requests)
     return observation
 
@@ -112,11 +116,13 @@ def fixture_flow(browser,base,width):
     c=browser.new_context(viewport={'width':width,'height':845},accept_downloads=True);req=[];c.route('**/*',lambda route:fixtures(route,req));page=c.new_page();errs=[];page.on('pageerror',lambda e:errs.append(str(e)))
     path='/mobile/' if width<600 else '/app/'
     page.goto(base+path);wait_public_default(page,req)
+    page.locator('#open-listings button',has_text='1623').click();wait_public_default(page,req,symbol='1623')
+    page.locator('#open-listings button',has_text='2330').click();wait_public_default(page,req)
     assert not page.locator('[data-interval="4h"]').count()
     page.locator('#pin').click();assert page.locator('#pins .listing').count()==1
     page.reload();wait_public_default(page,req);assert page.locator('#pins .listing').count()==1
     page.locator('#query').fill('ASML');page.locator('#query').press('Enter');wait_text(page,'#search-status','2 matches')
-    page.locator('#results [data-venue="XAMS"]').click();wait_text(page,'#chart-notice','Connect your Twelve Data key');assert 'Not available' in page.locator('#price').inner_text()
+    page.locator('#results [data-venue="XAMS"]').click();wait_text(page,'#chart-notice','Connect your Twelve Data key');assert page.locator('#open-listings [aria-pressed="true"]').count()==0;assert 'Not available' in page.locator('#price').inner_text()
     page.locator('#key').fill('fixture-only-123');page.locator('#key').press('Enter');wait_text(page,'#price','26.75 EUR')
     assert all('apikey' not in q for _,_,q,_ in req);assert any(path=='/time_series' and auth for _,path,_,auth in req)
     assert 'fixture-only-123' not in page.evaluate('JSON.stringify(localStorage)');assert page.locator('#key').input_value()==''
