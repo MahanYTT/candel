@@ -93,7 +93,7 @@ async function runSearch(p=0){
     if(mode==='list'&&dirReady&&worker){fromDirectory=true;worker.postMessage({id:n,type:query?'query':'browse',query,page:p,pageSize:30,filter:dirFilter});return;}
     fromDirectory=false;
     if(mode==='pairs'){if(!pairs){if(!pairsLoading)pairsLoading=getPairs().then(x=>pairs=x).finally(()=>{pairsLoading=null;});await pairsLoading;}if(n!==searchId)return;resultHits=filterPairs(pairs,query);resultView(resultHits,resultHits.length,page,'Coinbase products');}
-    else {const x=await suggestions(query,{signal:searchCtrl.signal});if(n!==searchId)return;resultHits=x.items;resultView(resultHits,resultHits.length,page,'Twelve Data suggestions',x.capped,false,x.unresolved?x.unresolved+' incomplete or ambiguous result(s) withheld.':'');}
+    else {const x=await suggestions(query,{signal:searchCtrl.signal});if(n!==searchId)return;resultHits=x.items;resultView(resultHits,resultHits.length,page,'Twelve Data suggestions',x.capped,false,[x.warning,x.unresolved?x.unresolved+' incomplete or ambiguous result(s) withheld.':''].filter(Boolean).join(' '));}
   }catch(e){if(n!==searchId||e.code==='cancelled')return;$('results').replaceChildren();say('search-status',e.message+' This does not mean there are no listings.');}
 }
 function paging(delta){const p=Math.max(0,page+delta);if(fromDirectory){runSearch(p);return;}page=p;resultView(resultHits,resultHits.length,page,mode==='pairs'?'Coinbase products':'Twelve Data suggestions');}
@@ -113,7 +113,7 @@ $('load-dir').addEventListener('click',()=>{if(dirBusy)return;try{
   if(!worker){worker=new Worker(new URL('./catalog-worker.mjs',import.meta.url),{type:'module'});worker.onmessage=({data:d})=>{
     if(d.type==='state'||d.type==='ready'){dirInfo(d);if(d.type==='ready'){dirBusy=false;$('load-dir').disabled=false;say('load-dir','Refresh reference lists');if(mode==='list')runSearch();}return;}
     if(d.id!==searchId||!fromDirectory)return;if(d.type==='error'){say('search-status',d.message);return;}
-    if(d.type==='result'){page=d.page;dirInfo(d);const qualifier=d.partial?'Partial ':d.stale?'Stale ':'';const notes=[d.stale?'Older reference data, not an up-to-date listing guarantee.':'',d.refreshFailed?'Latest refresh failed.':'',d.unresolved?d.unresolved+' ambiguous or incomplete records withheld.':''].filter(Boolean).join(' ');resultView(d.items,d.total,d.page,qualifier+(dirFilter==='etfs'?'ETF':dirFilter==='stocks'?'Stock':'Stock and ETF')+' reference directory',false,true,notes);}
+    if(d.type==='result'){page=d.page;dirInfo(d);const qualifier=d.partial?'Partial ':d.stale?'Stale ':'';const notes=[d.warning,d.stale?'Older reference data, not an up-to-date listing guarantee.':'',d.refreshFailed?'Latest refresh failed.':'',d.unresolved?d.unresolved+' ambiguous or incomplete records withheld.':''].filter(Boolean).join(' ');resultView(d.items,d.total,d.page,qualifier+(dirFilter==='etfs'?'ETF':dirFilter==='stocks'?'Stock':'Stock and ETF')+' reference directory',false,true,notes);}
   };worker.onerror=()=>{dirBusy=false;dirReady=false;worker?.terminate();worker=null;$('load-dir').disabled=false;say('dir-status','Directory worker unavailable. Quick search is still available.');if(mode==='list')runSearch();};}
   dirBusy=true;$('load-dir').disabled=true;say('dir-status','Downloading public reference metadata on this device…');worker.postMessage({type:'load',id:0,force:!!dirSummary});
 }catch{dirBusy=false;$('load-dir').disabled=false;say('dir-status','This browser cannot run the full-directory worker. Quick search is still available.');}});
