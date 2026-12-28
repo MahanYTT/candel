@@ -82,3 +82,7 @@ Keep a backup before moving existing profiles. Stop the node and copy the **whol
 ### Official issuer directory
 
 `GET /api/v1/market/listings?reference=twse&kind=all&q=XTAI%3A1623` limits the search to the published Taiwan Stock Exchange issuer registry. The source report date is separate from the node retrieval timestamp. A registered issuer is not automatically a verified common stock, an ETF, TWD-denominated, currently trading or entitled to a quote. Use All to find unclassified issuers; those rows return null type/currency and a reference-only market provider. The default omits this parameter for the combined node directory. Pagination tokens belong to the same source, filter, search and snapshot.
+
+### Per-listing session quote
+
+`GET /api/v1/market/quote?exchange=XNGS&ticker=AAPL&currency=USD&type=Common%20Stock` is a separate, explicit Twelve Data request. Copy all four case-sensitive identifiers from the node directory; availability and entitlements still belong to the configured key. The date is the provider regular session, not a last-trade timestamp. A reported minute time, previous close, and actual market-open flag may each be null. Market state applies at receipt and ages out after 60 seconds; even a new response may reflect delayed data. No quote is cached or replaced by chart history. The instrument class is verified by the named reference directory before the request.

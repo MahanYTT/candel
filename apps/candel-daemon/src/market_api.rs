@@ -43,7 +43,7 @@ struct WireBar {
     close: String,
     volume: Option<String>,
 }
-fn decimal(raw: i64) -> String {
+pub(crate) fn decimal(raw: i64) -> String {
     let n = raw.unsigned_abs();
     format!(
         "{}{}.{:08}",

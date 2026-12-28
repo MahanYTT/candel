@@ -284,6 +284,19 @@ async fn local_account_status_cookie_restart_revoke_and_owned_sync() {
     assert_eq!(kill["code"], "broker_control_unavailable");
     assert_eq!(ok(node.get("/api/v1/hub/packages")).await, json!([]));
     expect(node.get(HISTORY), StatusCode::SERVICE_UNAVAILABLE).await;
+    let quote = "/api/v1/market/quote?exchange=XNGS&ticker=AAPL&currency=USD&type=Common%20Stock";
+    expect(node.get(quote), StatusCode::SERVICE_UNAVAILABLE).await;
+    expect(
+        node.get(&quote.replace("XNGS", "NASDAQ")),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    expect(
+        node.get(&format!("{quote}&source=cache")),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+
     expect(
         node.get(&format!("{HISTORY}&source=cache")),
         StatusCode::NOT_FOUND,
@@ -688,6 +701,38 @@ async fn public_demo_aapl_history_and_offline_restart_are_the_same_provider_bars
     )
     .await;
     assert!(mic.len() == 4 && mic.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let quote_path =
+        format!("/api/v1/market/quote?exchange={mic}&ticker=AAPL&currency=USD&type=Common%20Stock");
+    let quote = public_history(n.get(&quote_path), "regular-session direct provider quote").await;
+    assert_eq!(quote["source"], "regular_session_quote");
+    assert_eq!(quote["provider"], "Twelve Data");
+    assert_eq!(quote["listing"]["mic_code"], mic);
+    assert_eq!(quote["listing"]["instrument_type"], "Common Stock");
+    assert_eq!(quote["delayed_possible"], true);
+    assert_ne!(quote["close"], "0.00000000");
+    assert!(quote["close"]
+        .as_str()
+        .is_some_and(|s| s.parse::<f64>().is_ok_and(|v| v > 0.)));
+    assert!(quote["reference_retrieved_at_ms"].as_u64().unwrap() > 0);
+    assert_eq!(
+        quote["state_expires_at_ms"].as_i64().unwrap() - quote["received_at_ms"].as_i64().unwrap(),
+        60_000
+    );
+    assert!(
+        quote["last_minute_at_ms"].is_null()
+            || quote["last_minute_at_ms"].as_i64().is_some_and(|t| t > 0)
+    );
+    assert!(quote.get("bars").is_none());
+    expect(
+        n.get(&quote_path.replace("USD", "GBp")),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    expect(
+        n.get(&quote_path.replace("ticker=AAPL", "ticker=aapl")),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
     let history =
         format!("/api/v1/market/history?exchange={mic}&ticker=AAPL&tf=1D&limit=5&currency=USD&type=Common%20Stock");
     let provider = public_history(n.get(&history), "provider").await;
