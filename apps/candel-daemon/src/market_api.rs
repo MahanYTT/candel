@@ -22,6 +22,7 @@ use std::{
 };
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct HistoryQuery {
     exchange: String,
     ticker: String,
@@ -94,7 +95,7 @@ fn encode(
     bars: &[ObservedStockBar],
     identity: StockHistoryIdentity,
 ) -> Result<HistoryResponse, (StatusCode, String)> {
-    if !symbol.ticker.eq_ignore_ascii_case(&identity.symbol)
+    if symbol.ticker != identity.symbol
         || !(symbol.exchange.eq_ignore_ascii_case(&identity.exchange)
             || symbol.exchange.eq_ignore_ascii_case(&identity.mic_code))
         || expected_currency.is_some_and(|c| c != identity.currency.as_str())
@@ -154,6 +155,15 @@ fn cache_file(
     unit: &str,
     tf: Timeframe,
 ) -> Result<PathBuf, io::Error> {
+    cache_path(dir, symbol, unit, tf, false)
+}
+fn cache_path(
+    dir: &Path,
+    symbol: &Symbol,
+    unit: &str,
+    tf: Timeframe,
+    legacy: bool,
+) -> io::Result<PathBuf> {
     use std::fmt::Write as _;
     fn component(raw: &str) -> String {
         let mut out = String::with_capacity(raw.len() * 2);
@@ -174,9 +184,17 @@ fn cache_file(
         ));
     }
     Ok(dir
-        .join("market-history-v1")
+        .join(if legacy {
+            "market-history-v1"
+        } else {
+            "market-history-v2"
+        })
         .join(component(&symbol.exchange.to_ascii_uppercase()))
-        .join(component(&symbol.ticker.to_ascii_uppercase()))
+        .join(if legacy {
+            component(&symbol.ticker.to_ascii_uppercase())
+        } else {
+            component(&symbol.ticker)
+        })
         .join(component(unit))
         .join(format!("{}.json", component(&tf.label()))))
 }
@@ -185,6 +203,52 @@ fn read_record(
     symbol: &Symbol,
     unit: &str,
     tf: Timeframe,
+) -> io::Result<Option<CacheRecord>> {
+    read_path(file, symbol, unit, tf, false)
+}
+// Older versions uppercased ticker names in their file keys. Preserve them on
+// disk, but use an old record only if its provider metadata matches exactly.
+// New writes always use case-preserving keys and never touch or replace v1.
+fn read_saved(
+    dir: &Path,
+    symbol: &Symbol,
+    unit: &str,
+    tf: Timeframe,
+) -> io::Result<Option<CacheRecord>> {
+    if let Some(record) = read_record(&cache_file(dir, symbol, unit, tf)?, symbol, unit, tf)? {
+        return Ok(Some(record));
+    }
+    read_path(
+        &cache_path(dir, symbol, unit, tf, true)?,
+        symbol,
+        unit,
+        tf,
+        true,
+    )
+}
+fn verified_interval(tf: Timeframe, raw: &str) -> bool {
+    matches!(
+        (tf, raw),
+        (Timeframe::Minutes(1), "1min")
+            | (Timeframe::Minutes(5), "5min")
+            | (Timeframe::Minutes(15), "15min")
+            | (Timeframe::Minutes(30), "30min")
+            | (Timeframe::Minutes(45), "45min")
+            | (Timeframe::Hours(1), "1h")
+            | (Timeframe::Hours(2), "2h")
+            | (Timeframe::Hours(4), "4h")
+            | (Timeframe::Hours(8), "8h")
+            | (Timeframe::Days(1), "1day")
+            | (Timeframe::Weeks(1), "1week")
+            | (Timeframe::Months(1), "1month")
+    )
+}
+fn read_path(
+    file: &Path,
+    symbol: &Symbol,
+    unit: &str,
+    tf: Timeframe,
+    legacy: bool,
 ) -> io::Result<Option<CacheRecord>> {
     let Some(raw) = atomic_file::read_bounded(file, HISTORY_BYTES)? else {
         return Ok(None);
@@ -196,17 +260,28 @@ fn read_record(
         )
     };
     let r: CacheRecord = serde_json::from_slice(&raw).map_err(|_| invalid())?;
+    if legacy
+        && r.meta.symbol != symbol.ticker
+        && r.meta.symbol.eq_ignore_ascii_case(&symbol.ticker)
+    {
+        return Ok(None);
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_millis();
     if r.version != 1
         || r.tf != tf
         || r.meta.currency != unit
-        || !r.meta.symbol.eq_ignore_ascii_case(&symbol.ticker)
+        || r.meta.symbol != symbol.ticker
         || !(r.meta.mic_code.eq_ignore_ascii_case(&symbol.exchange)
             || r.meta.exchange.eq_ignore_ascii_case(&symbol.exchange))
         || r.bars.is_empty()
         || r.bars.len() > MAX_CACHED_BARS
         || r.saved_at_ms <= 0
         || r.meta.instrument_type.is_empty()
-        || r.meta.interval.is_empty()
+        || !verified_interval(tf, &r.meta.interval)
+        || r.saved_at_ms as u128 > now.saturating_add(60_000)
         || r.meta.exchange.is_empty()
         || r.meta.mic_code.len() != 4
         || r.bars
@@ -234,7 +309,7 @@ fn save_record(
 ) -> io::Result<i64> {
     let file = cache_file(dir, symbol, &meta.currency, tf)?;
     let _guard = atomic_file::lock(&file)?;
-    let previous = read_record(&file, symbol, &meta.currency, tf)?;
+    let previous = read_saved(dir, symbol, &meta.currency, tf)?;
     let mut combined = BTreeMap::new();
     if let Some(old) = previous {
         // A venue alias changing MIC or instrument type is a new identity, not
@@ -302,10 +377,7 @@ pub(crate) async fn history(
     }
     let tf =
         parse_timeframe(&q.tf).ok_or((StatusCode::BAD_REQUEST, "unsupported timeframe".into()))?;
-    let symbol = Symbol::new(
-        q.exchange.trim().to_ascii_uppercase(),
-        q.ticker.trim().to_ascii_uppercase(),
-    );
+    let symbol = Symbol::new(q.exchange.clone(), q.ticker.clone());
     if matches!(symbol.exchange.as_str(), "BINANCE" | "COINBASE" | "LOCAL") {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -330,12 +402,28 @@ pub(crate) async fn history(
             "invalid expected instrument type".into(),
         ));
     }
+    super::quote_api::validate_input(&symbol, q.currency.as_deref(), q.kind.as_deref())?;
+    if matches!(tf, Timeframe::Seconds(_)) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "second histories are not supported for these stocks".into(),
+        ));
+    }
     let response = match q.source.as_deref().unwrap_or("provider") {
         "provider" => {
+            // Validate/corroborate current reference before a key-backed user
+            // request. Unclassified issuer rows are not price entitlements.
+            let (hit, _) = super::quote_api::reference(
+                &state,
+                &symbol,
+                q.currency.as_deref(),
+                q.kind.as_deref(),
+            )
+            .await?;
             let loaded = state
                 .router
                 .stocks
-                .observed_history(&symbol, None, tf, q.limit)
+                .observed_history(&symbol, Some(&hit), tf, q.limit)
                 .await
                 .map_err(provider_error)?;
             let meta = loaded.identity;
@@ -361,12 +449,13 @@ pub(crate) async fn history(
                 StatusCode::BAD_REQUEST,
                 "exact currency is required for offline history".to_owned(),
             ))?;
-            let file = cache_file(&state.data_dir, &symbol, &unit, tf)
+            let _key = cache_file(&state.data_dir, &symbol, &unit, tf)
                 .map_err(|_| (StatusCode::BAD_REQUEST, "invalid cache identity".to_owned()))?;
+            let read_dir = state.data_dir.clone();
             let read_symbol = symbol.clone();
             let read_unit = unit.clone();
             let saved = tokio::task::spawn_blocking(move || {
-                read_record(&file, &read_symbol, &read_unit, tf)
+                read_saved(&read_dir, &read_symbol, &read_unit, tf)
             })
             .await
             .map_err(|_| {
@@ -661,6 +750,53 @@ mod tests {
         atomic_file::replace(&file, b"broken").unwrap();
         assert!(save_record(&d, &sym, tf, m, vec![a]).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"broken");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn exact_ticker_case_is_stable_across_new_caches_and_legacy_migration() {
+        let d = std::env::temp_dir().join(format!("candel-market-case-{}", std::process::id()));
+        let sym = Symbol::new("BCXE", "1AAPLm");
+        let other = Symbol::new("BCXE", "1AAPLM");
+        let tf = Timeframe::Days(1);
+        let mut m = meta();
+        m.mic_code = "BCXE".into();
+        m.symbol = sym.ticker.clone();
+        let legacy = cache_path(&d, &sym, "EUR", tf, true).unwrap();
+        let old = serde_json::to_vec(&CacheRecord {
+            version: 1,
+            saved_at_ms: 17,
+            tf,
+            meta: m.clone(),
+            bars: vec![bar()],
+        })
+        .unwrap();
+        atomic_file::replace(&legacy, &old).unwrap();
+        assert_ne!(
+            cache_file(&d, &sym, "EUR", tf).unwrap(),
+            cache_file(&d, &other, "EUR", tf).unwrap()
+        );
+        assert!(read_saved(&d, &other, "EUR", tf).unwrap().is_none());
+        assert_eq!(
+            read_saved(&d, &sym, "EUR", tf)
+                .unwrap()
+                .unwrap()
+                .saved_at_ms,
+            17
+        );
+        let mut b = bar();
+        b.timestamp_ns += 86_400_000_000_000;
+        save_record(&d, &sym, tf, m.clone(), vec![b]).unwrap();
+        assert_eq!(
+            read_saved(&d, &sym, "EUR", tf).unwrap().unwrap().bars.len(),
+            2
+        );
+        assert_eq!(std::fs::read(&legacy).unwrap(), old);
+        assert!(encode(&other, Some("EUR"), tf, &[b], m.clone()).is_err());
+        let file = cache_file(&d, &sym, "EUR", tf).unwrap();
+        let mut rec = read_record(&file, &sym, "EUR", tf).unwrap().unwrap();
+        rec.meta.interval = "1min".into();
+        atomic_file::replace(&file, &serde_json::to_vec(&rec).unwrap()).unwrap();
+        assert!(read_saved(&d, &sym, "EUR", tf).is_err());
         std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
