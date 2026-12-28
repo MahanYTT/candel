@@ -226,6 +226,19 @@ async fn local_account_status_cookie_restart_revoke_and_owned_sync() {
     assert_eq!(health["capabilities"]["broker_execution"], false);
     assert_eq!(health["capabilities"]["market_entitlement_checked"], false);
     assert_eq!(health["capabilities"]["market_history_v1"], true);
+    assert_eq!(health["capabilities"]["market_close_v1"], true);
+    for invalid in [
+        "provider=twse&mic=XNAS&ticker=2330&currency=TWD&type=Common%20Stock",
+        "provider=twse&mic=XTAI&ticker=2330&currency=USD&type=Common%20Stock",
+        "provider=twse&mic=XTAI&ticker=0050&currency=TWD&type=Options",
+        "provider=default&mic=XTAI&ticker=2330&currency=TWD&type=Common%20Stock",
+    ] {
+        expect(
+            node.get(&format!("/api/v1/market/close?{invalid}")),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
     let status = ok(node.get("/api/v1/mobile/status")).await;
     assert_eq!(status["account_connected"], false);
     for field in [
@@ -566,4 +579,46 @@ async fn public_demo_aapl_history_and_offline_restart_are_the_same_provider_bars
         StatusCode::NOT_FOUND,
     )
     .await;
+}
+#[tokio::test]
+#[ignore = "uses the official TWSE public reference and published closing data; explicitly opt in"]
+async fn public_twse_returns_sourced_dated_closes_not_quotes_or_history() {
+    let dir = Scratch::new();
+    let node = Node::start(&dir.0, false).await;
+    for (ticker, kind) in [("2330", "Common Stock"), ("0050", "ETF")] {
+        let body = public_history(
+            node.get("/api/v1/market/close").query(&[
+                ("provider", "twse"),
+                ("mic", "XTAI"),
+                ("ticker", ticker),
+                ("currency", "TWD"),
+                ("type", kind),
+            ]),
+            "TWSE official close",
+        )
+        .await;
+        assert_eq!(body["schema_version"], 1);
+        assert_eq!(body["provider"], "TWSE");
+        assert_eq!(body["source"], "official_session_close");
+        assert_eq!(
+            body["listing"],
+            json!({"symbol":ticker,"exchange":"TWSE","mic_code":"XTAI","currency":"TWD","instrument_type":kind})
+        );
+        assert_eq!(body["is_intraday"], false);
+        assert_eq!(body["timezone"], "Asia/Taipei");
+        assert!(body["close"]
+            .as_str()
+            .is_some_and(|p| p.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.)));
+        assert!(body["session_date"].as_str().is_some_and(|v| v.len() == 10));
+        assert!(body["received_at_ms"].as_i64().is_some_and(|v| v > 0));
+        assert!(body["reference_checked_at_ms"]
+            .as_i64()
+            .is_some_and(|v| v > 0));
+        assert_eq!(body["attribution"], candel_feed::TWSE_ATTRIBUTION);
+        assert_eq!(body["dataset_url"], candel_feed::TWSE_DATASET_URL);
+        assert_eq!(body["license_url"], candel_feed::TWSE_LICENSE_URL);
+        for omitted in ["bars", "change", "volume", "live"] {
+            assert!(body.get(omitted).is_none());
+        }
+    }
 }

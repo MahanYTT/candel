@@ -230,6 +230,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // and disposable integration tests never share a desktop user's cache.
             binance: Default::default(),
             coinbase: Default::default(),
+            twse: Default::default(),
             stocks: candel_feed::StocksFeed::with_reference_cache(Some(
                 data_dir.join("market-directory-v1"),
             )),
@@ -250,6 +251,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/candles", get(get_candles))
         .route("/api/v1/search", get(search_listings))
         .route("/api/v1/market/history", get(market_api::history))
+        .route("/api/v1/market/close", get(market_api::published_close))
         .route("/api/v1/ai/providers", get(list_ai_providers))
         .route("/api/v1/ai/analyze", post(ai_analyze))
         .route("/api/v1/script/run", post(run_script))
@@ -350,6 +352,7 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         author: "MahanYTT",
         feed_subscribers: state.feed_tx.receiver_count(),
         capabilities: serde_json::json!({"market_history_v1":true,"market_search_v1":true,
+            "market_close_v1":true,"market_close_sources":["twse"],
             "market_history_provider":"Twelve Data","market_history_asset_classes":["stock","etf"],
             "market_entitlement_checked":false,"broker_execution":false,"account_sessions":true,"browser_cookie_sessions":true,
             "storage":{"accounts_available":accounts_ok,"relay_available":state.relay.is_some(),"registry_available":state.quant_hub.is_some()}}),

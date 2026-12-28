@@ -371,6 +371,78 @@ pub(crate) async fn history(
     };
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(response)).into_response())
 }
+/// Deliberately separate from history and from any current quote. The query
+/// identifies a candidate, not an observed listing or a price. The exchange
+/// and current public reference are checked before the record is constructed.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CloseQuery {
+    provider: String,
+    mic: String,
+    ticker: String,
+    currency: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+impl CloseQuery {
+    fn candidate(&self) -> Result<candel_feed::SearchHit, (StatusCode, String)> {
+        if self.provider != "twse" {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "select the explicit twse published-close source".into(),
+            ));
+        }
+        let input = candel_feed::SearchHit {
+            symbol: Symbol::new(self.mic.clone(), self.ticker.clone()),
+            exchange_name: "TWSE".into(),
+            kind: self.kind.clone(),
+            currency: Some(self.currency.clone()),
+            name: String::new(),
+            source: "request".into(),
+        };
+        if !candel_feed::twse_eligibility(&input) {
+            return Err((StatusCode::BAD_REQUEST,
+            "select an exact XTAI, TWD, numeric TWSE common stock or ETF; no fallback is available".into()));
+        }
+        Ok(input)
+    }
+}
+pub(crate) async fn published_close(
+    State(state): State<AppState>,
+    Query(q): Query<CloseQuery>,
+) -> Result<Response, (StatusCode, String)> {
+    let candidate = q.candidate()?;
+    let result = state
+        .router
+        .fetch_twse_close(&candidate)
+        .await
+        .map_err(provider_error)?;
+    let timestamp = |s: i64| {
+        s.checked_mul(1000).filter(|v| *v > 0).ok_or((
+            StatusCode::BAD_GATEWAY,
+            "exchange source timestamp is invalid".to_owned(),
+        ))
+    };
+    if result.symbol != candidate.symbol
+        || result.exchange_name != candidate.exchange_name
+        || result.currency != q.currency
+        || result.instrument_type != q.kind
+        || result.mic_code != q.mic
+    {
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            "requested TWSE listing and official record did not match".into(),
+        ));
+    }
+    let body = serde_json::json!({"schema_version":1,"provider":"TWSE","source":"official_session_close",
+        "listing":{"symbol":result.symbol.ticker,"exchange":result.exchange_name,"mic_code":result.mic_code,
+        "currency":result.currency,"instrument_type":result.instrument_type},
+        "session_date":result.session_date,"timezone":"Asia/Taipei","close":result.close_decimal,
+        "received_at_ms":timestamp(result.received_at_s)?,"reference_checked_at_ms":timestamp(result.reference_checked_at_s)?,
+        "is_intraday":false,"attribution":candel_feed::TWSE_ATTRIBUTION,
+        "dataset_url":candel_feed::TWSE_DATASET_URL,"license_url":candel_feed::TWSE_LICENSE_URL});
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
