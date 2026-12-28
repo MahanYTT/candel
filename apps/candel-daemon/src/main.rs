@@ -3,6 +3,7 @@ mod directory_api;
 mod market_api;
 mod mcp;
 mod persistence;
+mod public_socket;
 mod quote_api;
 mod site;
 
@@ -10,10 +11,7 @@ mod site;
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
 use axum::{
-    extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
-        Query, Request, State,
-    },
+    extract::{Query, Request, State},
     http::{header, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -29,13 +27,12 @@ use candel_auth::AccountManager;
 use candel_backtest::{BacktestConfig, BacktestEngine, BacktestReport};
 use candel_core::{Candle, ChartState, CommandBus, Symbol, Timeframe};
 use candel_exec::{simulate_execution_plan, ExecAlgoRequest};
-use candel_feed::{BinanceFeed, FeedEvent, MarketRouter};
+use candel_feed::{FeedEvent, MarketRouter};
 use candel_lake::{run_tiled_3d_sweep, CubeSweepReport, CubeSweepRequest};
 use candel_script::{SandboxLimits, ScriptEngine, ScriptOutput};
 use candel_store::LocalCandleStore;
 use candel_stream::{
-    pack_webgl2_viewport_instances, parse_exchange_ws_frame, NormalizedTickDto,
-    WebGl2ViewportPackDto,
+    pack_webgl2_viewport_instances, parse_exchange_ws_frame, WebGl2ViewportPackDto,
 };
 use candel_sync::{EncryptedSyncEnvelope, QuantHubPackage, QuantHubRegistry};
 use serde::{Deserialize, Serialize};
@@ -65,7 +62,8 @@ use tracing::info;
 
 #[derive(Clone)]
 struct AppState {
-    cmd_tx: broadcast::Sender<String>,
+    public_feed: public_socket::Demand,
+    socket_slots: Arc<tokio::sync::Semaphore>,
     feed_tx: broadcast::Sender<FeedEvent>,
     command_schema: Arc<serde_json::Value>,
     store: Arc<LocalCandleStore>,
@@ -199,7 +197,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let store = Arc::new(LocalCandleStore::new(&data_dir)?);
 
-    let (cmd_tx, _) = broadcast::channel::<String>(256);
     let (feed_tx, _) = broadcast::channel::<FeedEvent>(1024);
 
     // Single writer per directory. The descriptor remains alive through shutdown.
@@ -214,19 +211,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!("account database unavailable; other local services remain available");
     }
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    // Optional shared upstream symbol stream on startup (e.g. CANDEL_UPSTREAM_SYMBOL=BTCUSDT)
-    if let Some(symbol) = std::env::var("CANDEL_UPSTREAM_SYMBOL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-    {
-        let tx_clone = feed_tx.clone();
-        tokio::spawn(async move {
-            BinanceFeed::stream_trades(symbol, tx_clone).await;
-        });
-    }
-
+    let public_feed = public_socket::Demand::new(std::env::var("CANDEL_UPSTREAM_SYMBOL").ok())?;
     let state = AppState {
-        cmd_tx,
+        public_feed,
+        socket_slots: Arc::new(tokio::sync::Semaphore::new(32)),
         feed_tx,
         command_schema: Arc::new(CommandBus::export_ai_tool_schema()),
         store,
@@ -261,7 +249,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/search", get(search_listings))
         .route("/api/v1/market/history", get(market_api::history))
         .route("/api/v1/market/quote", get(quote_api::quote))
-        .route("/api/v1/market/listings",get(directory_api::listings))
+        .route("/api/v1/market/listings", get(directory_api::listings))
         .route("/api/v1/market/close", get(market_api::published_close))
         .route("/api/v1/ai/providers", get(list_ai_providers))
         .route("/api/v1/ai/analyze", post(ai_analyze))
@@ -274,8 +262,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/auth/login", post(account_api::login))
         .route("/api/v1/auth/resend", post(account_api::resend))
         .route("/api/v1/auth/session", get(account_api::session))
-        .route("/api/v1/auth/recovery/request",post(account_api::recovery_request))
-        .route("/api/v1/auth/recovery/confirm",post(account_api::recovery_confirm))
+        .route(
+            "/api/v1/auth/recovery/request",
+            post(account_api::recovery_request),
+        )
+        .route(
+            "/api/v1/auth/recovery/confirm",
+            post(account_api::recovery_confirm),
+        )
         .route("/api/v1/auth/logout", post(account_api::logout))
         .route("/api/v1/cluster/sweep", post(daemon_cluster_sweep))
         .route(
@@ -314,7 +308,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/mobile/manifest.webmanifest", get(serve_mobile_manifest))
         .route("/manifest.webmanifest", get(serve_mobile_manifest))
         .route("/mcp", post(mcp_handler))
-        .route("/api/v1/ws", get(ws_handler))
+        .route("/api/v1/ws", get(public_socket::ws))
         .layer(middleware::from_fn(cors_layer))
         .with_state(state);
 
@@ -595,6 +589,15 @@ async fn ai_analyze(
     State(state): State<AppState>,
     Json(req): Json<AiAnalyzeRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if req.broadcast_commands {
+        return Err((StatusCode::BAD_REQUEST,"private chart commands are returned only to this request; apply them in this chart, not a shared socket".into()));
+    }
+    if req.prompt.trim().is_empty() || req.prompt.len() > 8192 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "use a chart request of 1 through 8192 UTF-8 bytes".into(),
+        ));
+    }
     if req.base_url.is_some() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -644,14 +647,6 @@ async fn ai_analyze(
         }
         None => deterministic_structure_plan(&ctx, &req.prompt),
     };
-
-    if req.broadcast_commands {
-        for env in &plan.envelopes {
-            if let Ok(serialized) = serde_json::to_string(env) {
-                let _ = state.cmd_tx.send(serialized);
-            }
-        }
-    }
 
     let mut out = serde_json::to_value(plan).map_err(|_| {
         (
@@ -724,6 +719,15 @@ async fn ai_council(
     State(state): State<AppState>,
     Json(req): Json<AiAnalyzeRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if req.broadcast_commands {
+        return Err((StatusCode::BAD_REQUEST,"private chart commands are returned only to this request; apply them in this chart, not a shared socket".into()));
+    }
+    if req.prompt.trim().is_empty() || req.prompt.len() > 8192 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "use a chart request of 1 through 8192 UTF-8 bytes".into(),
+        ));
+    }
     if req.provider.is_some() || req.base_url.is_some() {
         return Err((StatusCode::NOT_IMPLEMENTED,"provider council result provenance is unavailable; use individual /ai/analyze or deterministic council without a provider".into()));
     }
@@ -745,13 +749,6 @@ async fn ai_council(
 
     let verdict = state.council.convene(&ctx, &req.prompt, None).await;
 
-    if req.broadcast_commands {
-        for env in &verdict.envelopes {
-            if let Ok(serialized) = serde_json::to_string(env) {
-                let _ = state.cmd_tx.send(serialized);
-            }
-        }
-    }
     let mut out = serde_json::to_value(verdict).map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -956,57 +953,6 @@ async fn mcp_handler(
             -32601,
             format!("unsupported MCP method: {other}"),
         )),
-    }
-}
-
-async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
-}
-
-async fn handle_socket(mut socket: WebSocket, state: AppState) {
-    let mut cmd_rx = state.cmd_tx.subscribe();
-    let mut feed_rx = state.feed_tx.subscribe();
-
-    let hello = serde_json::json!({
-        "event": "connected",
-        "service": "candel-daemon",
-        "version": env!("CARGO_PKG_VERSION")
-    })
-    .to_string();
-    let _ = socket.send(Message::Text(hello)).await;
-
-    loop {
-        tokio::select! {
-            Ok(msg) = cmd_rx.recv() => {
-                if socket.send(Message::Text(msg)).await.is_err() {
-                    break;
-                }
-            }
-            Ok(ev) = feed_rx.recv() => {
-                let Ok(json) = serde_json::to_string(&ev) else {
-                    continue;
-                };
-                if socket.send(Message::Text(json)).await.is_err() {
-                    break;
-                }
-            }
-            incoming = socket.recv() => {
-                match incoming {
-                    Some(Ok(Message::Text(_))) | Some(Ok(Message::Binary(_))) => {
-                        // This socket subscribes to published events; it is not
-                        // a command/market-event publisher or a broker gateway.
-                        let _=socket.send(Message::Text(serde_json::json!({"event":"error","code":"subscription_read_only"}).to_string())).await;
-                    }
-                    Some(Ok(Message::Pong(_)))=>{}
-                    Some(Ok(Message::Ping(p))) => {
-                        if socket.send(Message::Pong(p)).await.is_err() {
-                            break;
-                        }
-                    }
-                    _ => break,
-                }
-            }
-        }
     }
 }
 
@@ -1344,9 +1290,16 @@ struct DaemonWsFrameReq {
 
 async fn daemon_stream_normalize(
     Json(req): Json<DaemonWsFrameReq>,
-) -> Result<Json<Vec<NormalizedTickDto>>, (StatusCode, String)> {
+) -> Result<Response, (StatusCode, String)> {
     let ticks = parse_exchange_ws_frame(&req.raw_json).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(ticks))
+    Ok((
+        [
+            ("x-candel-input-source", "caller-supplied-frame"),
+            ("x-candel-live", "false"),
+        ],
+        Json(ticks),
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]

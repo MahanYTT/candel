@@ -90,3 +90,7 @@ Keep a backup before moving existing profiles. Stop the node and copy the **whol
 Historical stock records now use `market-history-v2/` with case-preserving provider ticker keys. Earlier v1 files remain untouched and are read only when the embedded original listing, case, unit and timeframe match. No chart is substituted for another stock whose symbol differs only by capitalization.
 
 When the original TWSE row supplies them, session_observations includes decimal opening/high/low prices, traded shares or fund units and transaction count. Missing fields are null. These observations refer to the displayed exchange session and are never presented as a stream, multiple days of history or an inferred previous close.
+
+### Public WebSocket and private chart actions
+
+/api/v1/ws is a read-only public market subscriber. Connecting to a node is not evidence that a provider or broker is connected. If the owner explicitly configures a Binance spot symbol, the node starts one shared provider connection on the first subscriber and releases it after the last disconnects; a subscriber that misses events gets a gap notice. AI chart plans are returned only to the requesting HTTP client. A shared broadcast is not supported. The stream normalizer transforms caller-supplied data and does not attest that it came from an exchange or is live.

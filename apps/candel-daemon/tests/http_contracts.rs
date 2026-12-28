@@ -938,3 +938,31 @@ async fn public_registry_keeps_unclassified_issuers_source_only_and_pages_its_ow
     assert_eq!(stocks["total"], 0);
     assert!(stocks["warning"].as_str().is_some_and(|s| !s.is_empty()));
 }
+
+#[tokio::test]
+async fn anonymous_public_socket_never_receives_private_chart_commands_or_claims_provider_connectivity(
+) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+    let temp = Scratch::new();
+    let node = Node::start(&temp.0, false).await;
+    let (mut socket, _) = connect_async(node.origin.replacen("http:", "ws:", 1) + "/api/v1/ws")
+        .await
+        .unwrap();
+    let hello: Value =
+        serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(hello["mode"], "public_market_subscription");
+    assert!(hello["configured_upstream"].is_null());
+    assert_eq!(hello["broker_connected"], false);
+    assert_eq!(hello["private_commands"], false);
+    assert_eq!(hello["upstream_state"], "not_yet_observed");
+    let request = json!({"exchange":"XNGS","ticker":"AAPL","prompt":"Describe this local test chart","broadcast_commands":true});
+    for endpoint in ["/api/v1/ai/analyze", "/api/v1/ai/council"] {
+        expect(node.post(endpoint, &request), StatusCode::BAD_REQUEST).await;
+    }
+    socket.send(Message::Text("status".into())).await.unwrap();
+    let reply: Value =
+        serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(reply["code"], "subscription_read_only");
+    socket.close(None).await.unwrap();
+}

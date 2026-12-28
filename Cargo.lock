@@ -965,11 +965,13 @@ dependencies = [
  "candel-store",
  "candel-stream",
  "candel-sync",
+ "futures-util",
  "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
 ]
