@@ -85,6 +85,10 @@ struct Terminal {
     composer: Entity<TextInput>,
     directory: Lane,
     matches: Vec<SearchHit>,
+    match_order: MatchOrder,
+    match_rows: Vec<usize>,
+    imported_directory: bool,
+    search_warning: Option<String>,
     active_match: Option<usize>,
     match_page: usize,
     results_scroll: ScrollHandle,
@@ -134,6 +138,10 @@ impl Terminal {
             composer: cx.new(|cx| TextInput::new("Ask about the chart…", cx)),
             directory: Lane::default(),
             matches: vec![],
+            match_order: MatchOrder::Relevance,
+            match_rows: vec![],
+            imported_directory: false,
+            search_warning: None,
             active_match: None,
             match_page: 0,
             results_scroll: ScrollHandle::new(),
@@ -211,6 +219,8 @@ impl Terminal {
         }
         self.directory.stop();
         self.matches.clear();
+        self.match_rows.clear();
+        self.search_warning = None;
         self.active_match = None;
         self.match_page = 0;
         self.results_scroll.set_offset(Default::default());
@@ -223,16 +233,16 @@ impl Terminal {
             return;
         }
         self.search_note = if debounce {
-            "Searching after you finish typing.".into()
+            "Searching market directories. The first lookup can take a few seconds.".into()
         } else {
-            format!("Looking up {query}.")
+            format!("Loading or searching market directories for {query}. The first lookup can take a few seconds.")
         };
         let router = self.router.clone();
         let job = self.runtime.spawn(async move {
             if debounce {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
-            router.search(&query, 200).await.map_err(|e| e.to_string())
+            router.discover(&query).await.map_err(|e| e.to_string())
         });
         let id = self.directory.begin(job.abort_handle());
         cx.spawn(async move |entity, cx| {
@@ -248,7 +258,8 @@ impl Terminal {
                     return;
                 }
                 match outcome {
-                    Ok(hits) => {
+                    Ok(report) => {
+                        let hits = report.hits;
                         if let Some(expected) = exact {
                             if hits.len() == 1
                                 && hits[0].symbol == expected
@@ -262,15 +273,28 @@ impl Terminal {
                             }
                             return;
                         }
+                        this.match_rows = this.match_order.indices(&hits);
                         this.matches = hits;
-                        // Selection is not implicit: keyboard and mouse may open only an
-                        // explicitly selected listing for the text still present in the field.
                         this.active_match = None;
                         this.search_note = if this.matches.is_empty() {
-                            "No match in this directory. Try a ticker or exchange.".into()
+                            format!(
+                                "No matches in {}. Try an exact ticker or EXCHANGE:TICKER.",
+                                report.scope
+                            )
                         } else {
-                            "Choose a listing · check the venue and currency".into()
+                            format!(
+                                "{} · {} listing records searched. Choose the venue and currency.",
+                                report.scope, report.indexed
+                            )
                         };
+                        let mut warnings = report.warning.into_iter().collect::<Vec<_>>();
+                        if report.truncated {
+                            warnings.push(
+                                "Result limit reached. Refine the name or search an exact venue."
+                                    .into(),
+                            );
+                        }
+                        this.search_warning = (!warnings.is_empty()).then(|| warnings.join(" "));
                     }
                     Err(err) => this.search_note = err,
                 }
@@ -759,6 +783,47 @@ impl Terminal {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MatchOrder {
+    Relevance,
+    Ticker,
+    Venue,
+}
+impl MatchOrder {
+    fn next(self) -> Self {
+        match self {
+            Self::Relevance => Self::Ticker,
+            Self::Ticker => Self::Venue,
+            Self::Venue => Self::Relevance,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Relevance => "Relevance",
+            Self::Ticker => "Ticker",
+            Self::Venue => "Venue",
+        }
+    }
+    fn indices(self, hits: &[SearchHit]) -> Vec<usize> {
+        let mut rows: Vec<_> = (0..hits.len()).collect();
+        if self != Self::Relevance {
+            rows.sort_by(|&a, &b| {
+                let (a, b) = (&hits[a], &hits[b]);
+                let primary = match self {
+                    Self::Ticker => a.symbol.ticker.cmp(&b.symbol.ticker),
+                    Self::Venue => a.symbol.exchange.cmp(&b.symbol.exchange),
+                    Self::Relevance => unreachable!(),
+                };
+                primary
+                    .then_with(|| a.symbol.ticker.cmp(&b.symbol.ticker))
+                    .then_with(|| a.symbol.exchange.cmp(&b.symbol.exchange))
+                    .then_with(|| a.currency.cmp(&b.currency))
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+        }
+        rows
+    }
+}
 const SEARCH_PAGE: usize = 20;
 fn search_hint(query: &str, automatic: bool) -> Option<&'static str> {
     if query.is_empty() {
@@ -895,6 +960,26 @@ mod tests {
         assert!(search_hint("", false).is_some());
         assert!(search_hint("A\nB", false).is_some());
         assert!(search_hint(&"é".repeat(129), false).is_some());
+    }
+    #[test]
+    fn result_sort_preserves_provider_relevance_and_distinct_currencies() {
+        let mk = |ex: &str, ticker: &str, ccy: &str| SearchHit {
+            symbol: Symbol::new(ex, ticker),
+            exchange_name: ex.into(),
+            name: ticker.into(),
+            kind: "Stock".into(),
+            currency: Some(ccy.into()),
+            source: "fixture".into(),
+        };
+        let rows = [
+            mk("XTSE", "ZZ", "CAD"),
+            mk("XNYS", "ZZ", "USD"),
+            mk("XTSE", "AA", "CAD"),
+            mk("XTSE", "AA", "USD"),
+        ];
+        assert_eq!(MatchOrder::Relevance.indices(&rows), vec![0, 1, 2, 3]);
+        assert_eq!(MatchOrder::Ticker.indices(&rows), vec![2, 3, 1, 0]);
+        assert_eq!(MatchOrder::Venue.indices(&rows), vec![1, 2, 3, 0]);
     }
     #[test]
     fn keyboard_cursors_never_address_stale_or_offscreen_pages() {

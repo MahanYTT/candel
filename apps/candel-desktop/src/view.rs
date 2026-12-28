@@ -86,7 +86,9 @@ impl Terminal {
         self.results_open = true;
         self.matches.clear();
         self.active_match = None;
-        self.search_note = "Loading SEC directory…".into();
+        self.match_rows.clear();
+        self.search_warning = None;
+        self.search_note = "Loading SEC directory.".into();
         let router = self.router.clone();
         let job = self.runtime.spawn(async move {
             router
@@ -101,12 +103,51 @@ impl Terminal {
             let _=entity.update(cx,|this,cx|{
                 if this.directory.finish(id){
                     this.search_note=match result{
-                        Ok(count)=>format!("Imported {count} listings for this session. Search by company or ticker."),
+                        Ok(count)=>{this.imported_directory=true;format!("Imported {count} listings for this session. Search by company or ticker.")},
                         Err(err)=>err
                     };cx.notify();
                 }
             });
         }).detach();
+    }
+    fn clear_directory_file(&mut self, cx: &mut Context<Self>) {
+        self.directory.stop();
+        self.matches.clear();
+        self.match_rows.clear();
+        self.search_warning = None;
+        self.active_match = None;
+        self.match_page = 0;
+        self.last_query.clear();
+        self.results_open = true;
+        self.search_note = "Switching to online directories.".into();
+        let router = self.router.clone();
+        let job = self
+            .runtime
+            .spawn(async move { router.clear_local_directory().await });
+        let id = self.directory.begin(job.abort_handle());
+        cx.notify();
+        cx.spawn(async move |entity, cx| {
+            let outcome = job.await;
+            let _ = entity.update(cx, |this, cx| {
+                if !this.directory.finish(id) {
+                    return;
+                }
+                if outcome.is_ok() {
+                    this.imported_directory = false;
+                    this.search_note =
+                        "Using online directories. Search by name, ticker or EXCHANGE:TICKER."
+                            .into();
+                    let query = this.search.read(cx).content.trim().to_owned();
+                    if !query.is_empty() {
+                        this.lookup(query, cx);
+                    }
+                } else {
+                    this.search_note = "Could not switch directories. Try again.".into();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
     pub(super) fn open_directory_file(&mut self, cx: &mut Context<Self>) {
         #[cfg(feature = "native-qa")]
@@ -120,11 +161,23 @@ impl Terminal {
             multiple: false,
             prompt: Some("Open SEC company_tickers_exchange.json".into()),
         });
-        cx.spawn(async move |entity, cx| {
-            if let Ok(Ok(Some(paths))) = response.await {
+        cx.spawn(async move |entity, cx| match response.await {
+            Ok(Ok(Some(paths))) => {
                 if let Some(path) = paths.into_iter().next() {
                     let _ = entity.update(cx, |this, cx| this.load_directory_path(path, cx));
                 }
+            }
+            Ok(Ok(None)) => {}
+            _ => {
+                let _ = entity.update(cx, |s, cx| {
+                    s.directory.stop();
+                    s.matches.clear();
+                    s.match_rows.clear();
+                    s.search_warning = None;
+                    s.results_open = true;
+                    s.search_note = "The directory file picker could not open.".into();
+                    cx.notify();
+                });
             }
         })
         .detach();
@@ -144,7 +197,12 @@ impl Terminal {
         {
             return;
         }
-        if let Some(hit) = self.matches.get(index).cloned() {
+        if let Some(hit) = self
+            .match_rows
+            .get(index)
+            .and_then(|row| self.matches.get(*row))
+            .cloned()
+        {
             self.dismiss_search(w, cx);
             self.open_listing(hit, cx);
         }
@@ -180,6 +238,9 @@ impl Terminal {
                     ),
             )
             .child(muted(self.search_note.clone()))
+            .when_some(self.search_warning.clone(), |e, note| {
+                e.child(muted(note).text_color(rgb(0xffcb96)))
+            })
             .child(
                 col()
                     .id("results")
@@ -188,49 +249,71 @@ impl Terminal {
                     .flex_1()
                     .gap_1()
                     .children(
-                        self.matches[bounds]
+                        self.match_rows
+                            .get(bounds)
+                            .unwrap_or_default()
                             .iter()
                             .enumerate()
-                            .map(|(offset, hit)| {
+                            .filter_map(|(offset, &original)| {
                                 let i = start + offset;
-                                col()
-                                    .id(("listing", i))
-                                    .flex_shrink_0()
-                                    .rounded(px(7.))
-                                    .cursor_pointer()
-                                    .p_3()
-                                    .gap_1()
-                                    .bg(rgb(if self.active_match == Some(i) {
-                                        ACTIVE
-                                    } else {
-                                        PANEL
-                                    }))
-                                    .hover(|e| e.bg(rgb(TILE)))
-                                    .child(
-                                        row()
-                                            .gap_3()
-                                            .child(
-                                                bold(hit.symbol.to_string())
-                                                    .text_color(rgb(ACCENT))
+                                let hit = self.matches.get(original)?;
+                                let expected = hit.clone();
+                                let generation = self.directory.generation;
+                                Some(
+                                    col()
+                                        .id(format!(
+                                            "listing:{generation}:{original}:{}:{}",
+                                            hit.symbol,
+                                            hit.currency.as_deref().unwrap_or("")
+                                        ))
+                                        .flex_shrink_0()
+                                        .rounded(px(7.))
+                                        .cursor_pointer()
+                                        .p_3()
+                                        .gap_1()
+                                        .bg(rgb(if self.active_match == Some(i) {
+                                            ACTIVE
+                                        } else {
+                                            PANEL
+                                        }))
+                                        .hover(|e| e.bg(rgb(TILE)))
+                                        .child(
+                                            row()
+                                                .gap_3()
+                                                .child(
+                                                    bold(hit.symbol.to_string())
+                                                        .text_color(rgb(ACCENT))
+                                                        .truncate(),
+                                                )
+                                                .child(muted(hit.kind.clone()).truncate())
+                                                .child(
+                                                    muted(hit.currency.clone().unwrap_or_else(
+                                                        || "Currency not supplied".into(),
+                                                    ))
                                                     .truncate(),
-                                            )
-                                            .child(muted(hit.kind.clone()).truncate())
-                                            .child(
-                                                muted(hit.currency.clone().unwrap_or_else(|| {
-                                                    "Currency not supplied".into()
-                                                }))
-                                                .truncate(),
-                                            ),
-                                    )
-                                    .child(div().child(if hit.name.is_empty() {
-                                        "Name not supplied".to_owned()
-                                    } else {
-                                        hit.name.clone()
-                                    }))
-                                    .child(muted(format!("{} · {}", hit.exchange_name, hit.source)))
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.pick_result(i, w, cx);
-                                    }))
+                                                ),
+                                        )
+                                        .child(div().child(if hit.name.is_empty() {
+                                            "Name not supplied".to_owned()
+                                        } else {
+                                            hit.name.clone()
+                                        }))
+                                        .child(muted(format!(
+                                            "{} · {}",
+                                            hit.exchange_name, hit.source
+                                        )))
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            if this.directory.generation == generation
+                                                && this
+                                                    .match_rows
+                                                    .get(i)
+                                                    .and_then(|row| this.matches.get(*row))
+                                                    == Some(&expected)
+                                            {
+                                                this.pick_result(i, w, cx);
+                                            }
+                                        })),
+                                )
                             }),
                     ),
             )
@@ -239,6 +322,21 @@ impl Terminal {
                     row()
                         .gap_2()
                         .justify_between()
+                        .child(
+                            button(
+                                "result-order",
+                                format!("Sort: {}", self.match_order.label()),
+                                false,
+                            )
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.match_order = s.match_order.next();
+                                s.match_rows = s.match_order.indices(&s.matches);
+                                s.match_page = 0;
+                                s.active_match = None;
+                                s.results_scroll.set_offset(Default::default());
+                                cx.notify();
+                            })),
+                        )
                         .child(muted(format!(
                             "{}–{} of {} listings",
                             start + 1,
@@ -275,7 +373,15 @@ impl Terminal {
                         button("sec-file", "Import SEC index", false)
                             .on_click(cx.listener(|this, _, _, cx| this.open_directory_file(cx))),
                     )
-                    .child(muted("Listing metadata only. Price history is separate.")),
+                    .when(self.imported_directory, |e| {
+                        e.child(
+                            button("use-online-directory", "Use online directories", false)
+                                .on_click(cx.listener(|s, _, _, cx| s.clear_directory_file(cx))),
+                        )
+                    })
+                    .when(!self.imported_directory, |e| {
+                        e.child(muted("Listing metadata only. Price history is separate."))
+                    }),
             )
     }
     fn welcome(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -311,6 +417,7 @@ impl Terminal {
                 .when(!problem,|e|e.child(button("coinbase","Load Coinbase BTC-USD",false).on_click(cx.listener(|this,_,w,cx|{
                     use gpui::EntityInputHandler;
                     let pair="COINBASE:BTC-USD";
+                    this.show_search(w,cx);
                     this.search.update(cx,|field,cx|{field.reset(w,cx);field.replace_text_in_range(None,pair,w,cx);});
                     this.lookup_request(pair.to_string(),Some(Symbol::new("COINBASE","BTC-USD")),cx);
                 }))))
@@ -486,6 +593,8 @@ impl Terminal {
         self.results_open = true;
         self.last_query.clear();
         self.match_page = 0;
+        self.match_rows.clear();
+        self.search_warning = None;
         self.results_scroll.set_offset(Default::default());
         self.search_note = "Search by company, ticker or EXCHANGE:TICKER. Use Up/Down to choose, then Enter to open.".into();
         self.matches.clear();
@@ -1186,16 +1295,7 @@ impl Terminal {
                                                 == ["", "STOCK", "ETF", "CRYPTO"][market_filter]
                                     })
                                     .map(|(i, info)| {
-                                        let query = if info.asset_class
-                                            == candel_feed::AssetClass::Crypto
-                                        {
-                                            format!(
-                                                "{}:{}",
-                                                info.symbol.exchange, info.symbol.ticker
-                                            )
-                                        } else {
-                                            info.symbol.ticker.clone()
-                                        };
+                                        let query=format!("{}:{}",info.symbol.exchange,info.symbol.ticker);
                                         self.market_row(
                                             ("shortcut", i),
                                             &info.symbol,
@@ -1206,6 +1306,7 @@ impl Terminal {
                                         .on_click(
                                             cx.listener(move |s, _, w, cx| {
                                                 use gpui::EntityInputHandler;
+                                                s.show_search(w,cx);
                                                 s.search.update(cx, |field, cx| {
                                                     field.reset(w, cx);
                                                     field
