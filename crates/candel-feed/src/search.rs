@@ -283,7 +283,13 @@ impl Query {
         let raw = raw.trim();
         let (exchange, text) = match raw.split_once(':') {
             Some((venue, ticker))
-                if valid_exchange(venue.trim()) && valid_ticker(ticker.trim()) =>
+                if valid_exchange(venue.trim())
+                    && (valid_ticker(ticker.trim())
+                        // Official ACT/CQS identifiers can contain literal "$" or "=".
+                        // Search permits those spellings; provider/price validation is unchanged.
+                        || (ticker.contains(['$', '=']) && !ticker.trim().starts_with('/')
+                            && !ticker.trim().ends_with('/') && !ticker.contains("//")
+                            && crate::us_reference::valid_id(ticker.trim()))) =>
             {
                 (Some(venue.trim().to_ascii_uppercase()), ticker.trim())
             }

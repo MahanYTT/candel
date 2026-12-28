@@ -159,7 +159,7 @@ fn venue(listed: bool, code: &str) -> Option<(&'static str, &'static str)> {
         _ => return None,
     })
 }
-fn valid_id(s: &str) -> bool {
+pub(crate) fn valid_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s == s.trim()
