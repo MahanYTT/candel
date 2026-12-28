@@ -398,6 +398,9 @@ impl UsDirectory {
                 label: self.scope,
                 state: DirectorySourceState::Imported,
                 retrieved_unix_ms: None,
+                // Source column is file-creation local date, never a trade/session date
+                // or a claimed UTC retrieval instant. Full local stamp is retained above.
+                as_of_date: Some(self.created[..10].to_owned()),
                 raw_rows: Some(self.raw),
                 identifiable_rows: Some(self.rows.len()),
                 warning: Some(n),
