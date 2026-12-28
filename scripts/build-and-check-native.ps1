@@ -50,7 +50,7 @@ $hash=(Get-FileHash -LiteralPath $snapshot -Algorithm SHA256).Hash.ToLowerInvari
 $manifest=[ordered]@{ commit=$head; kind=$name; sha256=$hash; executable=[System.IO.Path]::GetFileName($snapshot); verified=$false }
 $manifestPath=Join-Path $run 'desktop-manifest.json'
 $manifest | ConvertTo-Json | Set-Content -LiteralPath $manifestPath -Encoding utf8
-& (Join-Path $PSScriptRoot 'check-native.ps1') -Executable $snapshot -EvidenceDir $run -Flows:$Flows
+& (Join-Path $root 'scripts/check-native.ps1') -Executable $snapshot -EvidenceDir $run -Flows:$Flows
 $manifest.verified=$true
 $manifest | ConvertTo-Json | Set-Content -LiteralPath $manifestPath -Encoding utf8
 Write-Output "Committed tree: $head | $name | $hash"
