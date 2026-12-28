@@ -91,6 +91,22 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
             file!("js/catalog-worker.mjs", "text/javascript; charset=utf-8"),
         )
         .route(
+            "/js/us-reference.mjs",
+            file!("js/us-reference.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/js/us-file-index.mjs",
+            file!("js/us-file-index.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/js/us-file-worker.mjs",
+            file!("js/us-file-worker.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/js/us-file-client.mjs",
+            file!("js/us-file-client.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
             "/js/node-reference.mjs",
             file!("js/node-reference.mjs", "text/javascript; charset=utf-8"),
         )

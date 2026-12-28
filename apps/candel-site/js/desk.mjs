@@ -5,6 +5,7 @@ import {suggestions,getPairs,filterPairs} from './catalog.mjs';
 import {CandleChart} from './chart.mjs';
 import {observed} from './decimal.mjs';
 import {nodeDirectory,nodeOfficialClose,twseEligible} from './node-reference.mjs';
+import {LocalDirectoryClient} from './us-file-client.mjs';
 import {nodeHistory} from './node-source.mjs';
 const hostedOnNode=document.documentElement.dataset.candelTarget==='node';
 import {parseLocal,saveCsv} from './import.mjs';
@@ -16,7 +17,9 @@ const el=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=
 const btn=(txt,fn)=>{const b=el('button',null,txt);b.type='button';b.addEventListener('click',fn);return b;};
 let selected=defaultCrypto,frame='1h',series=null,hasKey='',seriesId='',g=0,controller=null,searchId=0,searchCtrl=null,pairs=null,pairsLoading=null,qTimer=null,mode='list',page=0,resultHits=[],resultQuery='',fromDirectory=false,worker=null,dirReady=false,dirBusy=false,dirSummary=null,dirFilter='all',totalPages=0;
 let nodeDir=false,referenceCursor=null,referenceKey='',closeGeneration=0,closeRequest=null,officialRead=null;
-const usingDirectory=()=>nodeDir||dirReady;
+let usActive=false,usLoading=false,usSummary=null,usEpoch=0;
+const usClient=new LocalDirectoryClient();
+const usingDirectory=()=>usActive||nodeDir||dirReady;
 const storageId='candel.pins.v2';let pins=[],storageOk=true;
 try{const raw=localStorage.getItem(storageId);if(raw&&raw.length<=128000){const rows=JSON.parse(raw);if(Array.isArray(rows)){const seen=new Set();for(const raw of rows.slice(0,200)){const p=readInstrument(raw);if(p&&p.provider!=='csv'&&!seen.has(p.id)){pins.push(p);seen.add(p.id);}}}}}catch{storageOk=false;}
 let theme='dark';try{const saved=localStorage.getItem('candel-theme');if(saved==='light'||saved==='dark')theme=saved;}catch{}
@@ -55,7 +58,7 @@ function show(data,id){
 }
 function resetOfficial(){closeGeneration++;closeRequest?.abort();closeRequest=null;officialRead=null;$('exchange-card').hidden=!hostedOnNode||!twseEligible(selected);$('exchange-close').disabled=false;$('exchange-value').replaceChildren();}
 function selectedUI(){resetOfficial();say('source-name',selected.provider==='csv'?'Local observations':selected.provider==='twelve'?'Twelve Data / listed instrument':selected.provider==='coinbase'?'Coinbase Exchange / spot':selected.provider==='twse'?'Taiwan Stock Exchange / reference':'Reference listing only');
-  say('symbol',selected.symbol);say('identity',[selected.name,selected.exchange,selected.mic,selected.country,selected.currency,selected.type].filter(Boolean).join(' · '));$('reload').disabled=!['twelve','coinbase'].includes(selected.provider);$('node-cache').hidden=!hostedOnNode||selected.provider!=='twelve'||!selected.currency;frames();renderPins();}
+  say('symbol',selected.symbol);say('identity',[selected.name,selected.exchange,selected.mic,selected.country,selected.currency,selected.type,selected.referenceName,selected.referenceDate].filter(Boolean).join(' · '));$('reload').disabled=!['twelve','coinbase'].includes(selected.provider);$('node-cache').hidden=!hostedOnNode||selected.provider!=='twelve'||!selected.currency;frames();renderPins();}
 $('exchange-close').addEventListener('click',async()=>{
   if(!hostedOnNode||!twseEligible(selected))return;const item=selected,req=++closeGeneration;closeRequest?.abort();closeRequest=new AbortController();
   const box=$('exchange-value'),button=$('exchange-close');button.disabled=true;box.textContent='Checking the official exchange report…';
@@ -104,9 +107,17 @@ function resultView(items,total,pageNo,source,hasMore=false,alreadyPaged=false,n
 async function runSearch(p=0){
   const query=$('query').value.trim(),n=++searchId;searchCtrl?.abort();searchCtrl=new AbortController();page=p;resultQuery=query;resultHits=[];$('pager').hidden=true;$('jump').hidden=true;$('results').replaceChildren();
   $('dir-filter').hidden=mode!=='list'||!usingDirectory();
+  if(mode==='list'&&usLoading){say('search-status','Reading the selected files locally.');return;}
   if(!query&&mode==='list'&&!usingDirectory()){say('search-status','Enter a symbol or company name. Use symbol@MIC to select an exchange.');return;}
   say('search-status','Searching…');
   try{
+    if(mode==='list'&&usActive){
+      fromDirectory=true;const x=await usClient.call('query',{query,filter:dirFilter,page:p,pageSize:30},searchCtrl.signal);
+      if(n!==searchId||!usActive)return;
+      const proven=x.items.map(r=>readInstrument({...r,country:'',referenceName:r.source,referenceDate:'File creation '+r.fileCreated+' (timezone not supplied)'}));
+      if(proven.some(i=>!i))throw Error('An imported listing could not be represented without changing its identity.');
+      page=x.page;resultView(proven,x.total,x.page,'Imported US directory',false,true,'Reference only. File authenticity, quote currency and price access are not verified.');return;
+    }
     if(mode==='list'&&nodeDir){
       fromDirectory=true;const key=JSON.stringify([dirFilter,query]);if(p===0||referenceKey!==key){referenceCursor=null;referenceKey=key;}
       const response=await nodeDirectory({kind:dirFilter,query,page:p,pageSize:30,snapshot:referenceCursor},location.origin,searchCtrl.signal);
@@ -134,12 +145,19 @@ $('query').addEventListener('input',queueSearch);
 function dirInfo(d){const loaded=d.loaded||[],errors=d.failed||[];dirReady=loaded.length>0;dirSummary=d;$('dir-filter').hidden=mode!=='list'||!usingDirectory();
   const s=loaded.map(x=>x.kind+': '+x.rows.toLocaleString()+' usable records, fetched '+new Date(x.asOf).toISOString().slice(0,10)+(x.stale?' (stale)':'')+(x.skipped?' ('+x.skipped+' unusable records skipped)':''));
   for(const e of errors)s.push(e.kind+' unavailable: '+e.message);say('dir-status',s.join(' · ')||'Downloading public reference metadata…');}
+function useImported(){if(!usSummary)return;usActive=true;nodeDir=false;referenceCursor=null;$('node-dir').setAttribute('aria-pressed','false');setMode('list');say('dir-status',usSummary.files.map(f=>f.scope+': '+f.rows.toLocaleString()+' identifiable, creation '+f.created+' (timezone not supplied); '+f.excludedTest+' tests, '+f.unmapped+' unmapped and '+f.conflicts+' conflicts excluded').join(' · '));}
+$('us-files').addEventListener('change',async e=>{const files=Array.from(e.target.files||[]);e.target.value='';if(!files.length)return;
+  const stamp=++usEpoch;usLoading=true;searchId++;searchCtrl?.abort();try{const result=await usClient.call('import',{files});if(stamp!==usEpoch)return;usLoading=false;usSummary=result.summary;$('use-us').hidden=false;$('forget-us').hidden=false;
+    say('us-state',usSummary.total.toLocaleString()+' source-identified listings in memory. No file was uploaded.');useImported();}
+  catch(err){if(stamp===usEpoch){usLoading=false;say('us-state',(err.message||'Cannot open the file.')+' No replacement was installed.');}}});
+$('use-us').addEventListener('click',useImported);$('forget-us').addEventListener('click',()=>{usEpoch++;usActive=false;usLoading=false;usSummary=null;usClient.forget();$('use-us').hidden=true;$('forget-us').hidden=true;
+  say('us-state','The imported directory was removed from this tab. Existing pins remain separate.');if(!nodeDir&&!dirReady)say('dir-status','No active full directory.');$('query').value='';runSearch();});
 $('node-dir').hidden=!hostedOnNode;$('node-dir-description').hidden=!hostedOnNode;
-$('node-dir').addEventListener('click',()=>{if(!hostedOnNode)return;nodeDir=true;referenceCursor=null;referenceKey='';$('node-dir').setAttribute('aria-pressed','true');setMode('list');say('dir-status','Reading verified reference metadata on your node. An uncached first request can take up to a minute.');});
-$('load-dir').addEventListener('click',()=>{if(dirBusy)return;nodeDir=false;referenceCursor=null;$('node-dir').setAttribute('aria-pressed','false');try{
+$('node-dir').addEventListener('click',()=>{if(!hostedOnNode)return;usActive=false;nodeDir=true;referenceCursor=null;referenceKey='';$('node-dir').setAttribute('aria-pressed','true');setMode('list');say('dir-status','Reading verified reference metadata on your node. An uncached first request can take up to a minute.');});
+$('load-dir').addEventListener('click',()=>{if(dirBusy)return;usActive=false;nodeDir=false;referenceCursor=null;$('node-dir').setAttribute('aria-pressed','false');try{
   if(!worker){worker=new Worker(new URL('./catalog-worker.mjs',import.meta.url),{type:'module'});worker.onmessage=({data:d})=>{
-    if(d.type==='state'||d.type==='ready'){if(!nodeDir)dirInfo(d);if(d.type==='ready'){dirBusy=false;$('load-dir').disabled=false;say('load-dir','Refresh reference lists');if(mode==='list')runSearch();}return;}
-    if(d.id!==searchId||!fromDirectory||nodeDir)return;if(d.type==='error'){say('search-status',d.message);return;}
+    if(d.type==='state'||d.type==='ready'){if(!nodeDir&&!usActive)dirInfo(d);if(d.type==='ready'){dirBusy=false;$('load-dir').disabled=false;say('load-dir','Refresh reference lists');if(mode==='list')runSearch();}return;}
+    if(d.id!==searchId||!fromDirectory||nodeDir||usActive)return;if(d.type==='error'){say('search-status',d.message);return;}
     if(d.type==='result'){page=d.page;dirInfo(d);const qualifier=d.partial?'Partial ':d.stale?'Stale ':'';const notes=[d.warning,d.stale?'Older reference data, not an up-to-date listing guarantee.':'',d.refreshFailed?'Latest refresh failed.':'',d.unresolved?d.unresolved+' ambiguous or incomplete records withheld.':''].filter(Boolean).join(' ');resultView(d.items,d.total,d.page,qualifier+(dirFilter==='etfs'?'ETF':dirFilter==='stocks'?'Stock':'Stock and ETF')+' reference directory',false,true,notes);}
   };worker.onerror=()=>{dirBusy=false;dirReady=false;worker?.terminate();worker=null;$('load-dir').disabled=false;say('dir-status','Directory worker unavailable. Quick search is still available.');if(mode==='list')runSearch();};}
   dirBusy=true;$('load-dir').disabled=true;say('dir-status','Downloading public reference metadata on this device…');worker.postMessage({type:'load',id:0,force:!!dirSummary});
