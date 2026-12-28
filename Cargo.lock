@@ -1134,6 +1134,7 @@ version = "6.1.0"
 dependencies = [
  "candel-core",
  "candel-exec",
+ "chrono",
  "serde",
  "serde_json",
 ]

@@ -6,6 +6,7 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 candel-core = { path = "../candel-core" }
 candel-exec = { path = "../candel-exec" }
 serde = { workspace = true }

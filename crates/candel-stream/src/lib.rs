@@ -1,9 +1,9 @@
 // Candel (https://candel.app) — Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
-//! Generation III (`v6.1.0` GA): Multi-Exchange Live WebSocket Wire Normalizer,
-//! Stateful Time-Stepping Algo `SOR` Execution Runner, Causal Intrabar Tick Replay
-//! Synthesizer, and `WebGL2` / `wgpu` Instanced `Float32` Viewport Packer.
+//! Market wire decoders and separate replay / simulation utilities.
+//! Decoding an input does not establish its provenance or freshness.
+//! Generated intrabar replay and simulated execution are never market ticks.
 
 pub mod live_sor;
 pub mod webgl2_pack;
@@ -16,7 +16,9 @@ pub use webgl2_pack::{
     expand_candles_to_intrabar_ticks, pack_webgl2_viewport_instances, IntrabarReplayTickDto,
     WebGl2ViewportPackDto,
 };
-pub use ws_parsers::{parse_exchange_ws_frame, NormalizedTickDto, StreamVenue};
+pub use ws_parsers::{
+    parse_exchange_ws_frame, NormalizedTickDto, ObservationKind, SourceDecimals, StreamVenue,
+};
 
 #[cfg(test)]
 mod tests {
@@ -42,11 +44,11 @@ mod tests {
         let t = &ticks[0];
         assert_eq!(t.venue, StreamVenue::Binance);
         assert_eq!(t.symbol, "BTCUSDT");
-        assert_eq!(t.timestamp_ms, 1_760_000_000_095);
-        assert!((t.price - 96_520.50).abs() < 1e-9);
-        assert!((t.size - 0.75).abs() < 1e-9);
-        assert!(!t.is_buyer_maker);
-        assert!((t.signed_cvd_delta - 0.75).abs() < 1e-9);
+        assert_eq!(t.timestamp_ms, Some(1_760_000_000_095));
+        assert!((t.price.unwrap() - 96_520.50).abs() < 1e-9);
+        assert!((t.size.unwrap() - 0.75).abs() < 1e-9);
+        assert_eq!(t.is_buyer_maker, Some(false));
+        assert!((t.signed_cvd_delta.unwrap() - 0.75).abs() < 1e-9);
 
         let book_ticker = r#"{
             "u": 400900217,
@@ -102,14 +104,15 @@ mod tests {
         assert_eq!(t.venue, StreamVenue::Coinbase);
         assert_eq!(t.symbol, "BTC-USD");
         // 2026-12-15T12:00:00.250Z = 1797336000250 ms
-        assert_eq!(t.timestamp_ms, 1_797_336_000_250);
-        assert!((t.price - 96_480.25).abs() < 1e-9);
-        assert!((t.size - 0.40).abs() < 1e-9);
-        assert!(!t.is_buyer_maker);
-        assert!((t.signed_cvd_delta - 0.40).abs() < 1e-9);
+        assert_eq!(t.timestamp_ms, Some(1_797_336_000_250));
+        assert!((t.price.unwrap() - 96_480.25).abs() < 1e-9);
+        assert!((t.size.unwrap() - 0.40).abs() < 1e-9);
+        assert_eq!(t.is_buyer_maker, None);
+        assert_eq!(t.signed_cvd_delta, None);
+        assert_eq!(t.kind, ObservationKind::TickerSnapshot);
         assert_eq!(t.best_bid, Some(96_480.0));
         assert_eq!(t.best_ask, Some(96_481.0));
-        assert!((t.micro_price.unwrap() - 96_480.5).abs() < 1e-9);
+        assert_eq!(t.micro_price, None); // no quoted sizes, hence no micro-price
 
         let cb_match = r#"{
             "type": "match",
@@ -121,8 +124,8 @@ mod tests {
         }"#;
         let m_ticks = parse_exchange_ws_frame(cb_match).expect("valid coinbase match");
         assert_eq!(m_ticks.len(), 1);
-        assert!(m_ticks[0].is_buyer_maker);
-        assert!((m_ticks[0].signed_cvd_delta - (-2.50)).abs() < 1e-9);
+        assert_eq!(m_ticks[0].is_buyer_maker, Some(true));
+        assert!((m_ticks[0].signed_cvd_delta.unwrap() - (-2.50)).abs() < 1e-9);
     }
 
     #[test]
@@ -139,10 +142,10 @@ mod tests {
         let ticks = parse_exchange_ws_frame(bybit_trades).expect("valid bybit publicTrade");
         assert_eq!(ticks.len(), 2);
         assert_eq!(ticks[0].venue, StreamVenue::Bybit);
-        assert!(!ticks[0].is_buyer_maker);
-        assert!((ticks[0].signed_cvd_delta - 1.25).abs() < 1e-9);
-        assert!(ticks[1].is_buyer_maker);
-        assert!((ticks[1].signed_cvd_delta - (-0.50)).abs() < 1e-9);
+        assert_eq!(ticks[0].is_buyer_maker, Some(false));
+        assert!((ticks[0].signed_cvd_delta.unwrap() - 1.25).abs() < 1e-9);
+        assert_eq!(ticks[1].is_buyer_maker, Some(true));
+        assert!((ticks[1].signed_cvd_delta.unwrap() - (-0.50)).abs() < 1e-9);
 
         let bybit_book = r#"{
             "topic": "orderbook.1.SOLUSDT",
@@ -178,10 +181,10 @@ mod tests {
         assert_eq!(ticks.len(), 2);
         assert_eq!(ticks[0].venue, StreamVenue::Hyperliquid);
         assert_eq!(ticks[0].symbol, "BTC");
-        assert!(!ticks[0].is_buyer_maker);
-        assert!((ticks[0].signed_cvd_delta - 0.60).abs() < 1e-9);
-        assert!(ticks[1].is_buyer_maker);
-        assert!((ticks[1].signed_cvd_delta - (-0.20)).abs() < 1e-9);
+        assert_eq!(ticks[0].is_buyer_maker, Some(false));
+        assert!((ticks[0].signed_cvd_delta.unwrap() - 0.60).abs() < 1e-9);
+        assert_eq!(ticks[1].is_buyer_maker, Some(true));
+        assert!((ticks[1].signed_cvd_delta.unwrap() - (-0.20)).abs() < 1e-9);
 
         let hl_book = r#"{
             "channel": "l2Book",
@@ -203,28 +206,14 @@ mod tests {
     }
 
     #[test]
-    fn ws_parser_handles_heartbeats_synthetic_pulse_and_rejects_malformed_json() {
+    fn ws_parser_handles_heartbeats_and_rejects_imitation_and_malformed_json() {
         let ack = r#"{"channel":"subscriptionResponse","data":{"method":"subscribe"}}"#;
         assert!(parse_exchange_ws_frame(ack).unwrap().is_empty());
 
-        let pulse = NormalizedTickDto {
-            venue: StreamVenue::SyntheticPulse,
-            symbol: "NASDAQ:NVDA".to_string(),
-            timestamp_ms: 1_760_000_005_000,
-            price: 145.25,
-            size: 50.0,
-            is_buyer_maker: false,
-            signed_cvd_delta: 50.0,
-            best_bid: Some(145.24),
-            best_ask: Some(145.26),
-            micro_price: Some(145.25),
-            book_imbalance_pct: Some(12.5),
-        };
-        let pulse_json = serde_json::to_string(&pulse).unwrap();
-        let reparsed = parse_exchange_ws_frame(&pulse_json).unwrap();
-        assert_eq!(reparsed.len(), 1);
-        assert_eq!(reparsed[0].venue, StreamVenue::SyntheticPulse);
-
+        let pulse =
+            r#"{"venue":"synthetic_pulse","kind":"trade","symbol":"EXM","signed_cvd_delta":40}"#;
+        assert!(parse_exchange_ws_frame(pulse).is_err());
+        assert!(parse_exchange_ws_frame(&pulse.replace("synthetic_pulse", "binance")).is_err());
         assert!(parse_exchange_ws_frame("").is_err());
         assert!(parse_exchange_ws_frame("{not_json").is_err());
         assert!(parse_exchange_ws_frame(r#"{"foo":"bar"}"#).is_err());
