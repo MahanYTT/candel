@@ -1,12 +1,13 @@
 /* Candel - Copyright (C) 2026 MahanYTT. AGPL-3.0-or-later; see LICENSE and NOTICE. */
 /* Candel | AGPL-3.0-or-later. No embedding a provider credential, connected brokerage or sample prices. */
-import {defaultCrypto,MarketError,readInstrument,instrument,history,TF,canFrame,stamp,atPrice} from './market.mjs';
+import {defaultCrypto,MarketError,readInstrument,instrument,history,TF,canFrame,stamp,atPrice,priceable} from './market.mjs';
 import {suggestions,getPairs,filterPairs} from './catalog.mjs';
 import {CandleChart} from './chart.mjs';
 import {changeLabel,ObservedStudies,Replay} from './studies.mjs';
 import {observed} from './decimal.mjs';
-import {nodeDirectory,nodeOfficialClose,twseEligible} from './node-reference.mjs';
+import {nodeDirectory,nodeOfficialClose,twseEligible,canVerifyTwse} from './node-reference.mjs';
 import {LocalDirectoryClient} from './us-file-client.mjs';
+import {nodeQuote,vendorQuote,visibleMarketState} from './quote.mjs';
 import {nodeHistory} from './node-source.mjs';
 const hostedOnNode=document.documentElement.dataset.candelTarget==='node';
 import {parseLocal,saveCsv} from './import.mjs';
@@ -18,6 +19,7 @@ const el=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=
 const btn=(txt,fn)=>{const b=el('button',null,txt);b.type='button';b.addEventListener('click',fn);return b;};
 let selected=defaultCrypto,frame='1h',series=null,hasKey='',seriesId='',g=0,controller=null,searchId=0,searchCtrl=null,pairs=null,pairsLoading=null,qTimer=null,mode='list',page=0,resultHits=[],resultQuery='',fromDirectory=false,worker=null,dirReady=false,dirBusy=false,dirSummary=null,dirFilter='all',totalPages=0;
 let nodeDir=false,referenceCursor=null,referenceKey='',closeGeneration=0,closeRequest=null,officialRead=null;
+let nodeReference='combined',quoteEpoch=0,quoteRequest=null,quoteExpiry=0,priorQuote=null;
 let usActive=false,usLoading=false,usSummary=null,usEpoch=0;
 const usClient=new LocalDirectoryClient();
 const usingDirectory=()=>usActive||nodeDir||dirReady;
@@ -64,8 +66,8 @@ function pointInTime(){
   $('ema').disabled=s.ema20==null;$('ema').setAttribute('aria-pressed',String(chart.showEma&&s.ema20!=null));
   $('replay').setAttribute('aria-pressed',String(replay.active));say('replay',replay.active?'Exit replay':'Replay bars');$('replay-controls').hidden=!replay.active;
   $('replay-back').disabled=replay.count<=1;$('replay-next').disabled=replay.count>=replay.total;$('replay-go').max=String(replay.total);$('replay-go').value=String(replay.count);
-  $('exchange-card').hidden=replay.active||!hostedOnNode||!twseEligible(selected);
-  say('readout',ohlc(last));$('trend').setAttribute('aria-pressed',String(chart.drawing));table();
+  $('exchange-card').hidden=replay.active||!hostedOnNode||(!twseEligible(selected)&&!canVerifyTwse(selected));
+  $('quote-card').hidden=replay.active||!priceable(selected);say('readout',ohlc(last));$('trend').setAttribute('aria-pressed',String(chart.drawing));table();
 }
 function show(data,id){
   series=data;seriesId=id;studies=new ObservedStudies(data.bars);replay.reset(data.bars.length);chart.load(data);$('chart-notice').hidden=true;say('chart-notice','');for(const k of controlIds)$(k).disabled=false;
@@ -76,16 +78,31 @@ function toggleReplay(){if(!series)return;if(replay.active){replay.stop();}else{
 $('replay').addEventListener('click',toggleReplay);$('replay-back').addEventListener('click',()=>replayFrame(replay.count-1));$('replay-next').addEventListener('click',()=>replayFrame(replay.count+1));
 $('replay-form').addEventListener('submit',e=>{e.preventDefault();const n=Number($('replay-go').value);if(Number.isInteger(n)&&n>=1&&n<=replay.total)replayFrame(n);});
 chart.onReplayKey=k=>{if(!replay.active)return false;if(k==='ArrowLeft')replayFrame(replay.count-1);else if(k==='ArrowRight')replayFrame(replay.count+1);else if(k==='Home')replayFrame(1);else if(k==='End')replayFrame(replay.total);else return false;return true;};
-function resetOfficial(){closeGeneration++;closeRequest?.abort();closeRequest=null;officialRead=null;$('exchange-card').hidden=!hostedOnNode||!twseEligible(selected);$('exchange-close').disabled=false;$('exchange-value').replaceChildren();}
+function resetQuote(){quoteEpoch++;quoteRequest?.abort();quoteRequest=null;clearTimeout(quoteExpiry);priorQuote=null;$('quote-value').replaceChildren();$('quote-card').hidden=!priceable(selected);$('quote-read').disabled=false;}
+function renderQuote(q,failed=''){
+  const box=$('quote-value'),open=visibleMarketState(q);box.replaceChildren(el('strong',null,(failed?'Prior snapshot: ':'')+q.close+' '+q.currency),
+    el('p',null,'Session '+q.session+(q.previous==null?' · Previous close not supplied':' · Previous close '+q.previous+' · '+changeLabel(q.close,q.previous))),
+    el('p','micro',(q.minute==null?'Last minute-bar time not supplied':'Latest provider minute bar: '+new Date(q.minute).toISOString())+'. Not a trade timestamp.'),
+    el('p','micro','Received '+new Date(q.received).toISOString()+'. '+(open===null?'No current exchange-state indication.':'Provider reported '+(open?'open':'closed')+' when checked.')));
+  if(failed)box.append(el('p','micro',failed));
+}
+$('quote-read').addEventListener('click',async()=>{if(!priceable(selected)||replay.active)return;const q=++quoteEpoch,item=selected;quoteRequest?.abort();quoteRequest=new AbortController();const button=$('quote-read');button.disabled=true;say('quote-value','Checking the exact listing and regular-session source…');
+  try{const source=hostedOnNode&&!hasKey?await nodeQuote(item,location.origin,quoteRequest.signal):await vendorQuote(item,hasKey,quoteRequest.signal);
+    if(q!==quoteEpoch||selected.id!==item.id||replay.active)return;priorQuote=source;renderQuote(source);clearTimeout(quoteExpiry);const wait=source.expires-Date.now();if(wait>0)quoteExpiry=setTimeout(()=>{if(q===quoteEpoch&&priorQuote===source&&!replay.active)renderQuote(source);},wait+1);
+  }catch(e){if(q!==quoteEpoch||e.code==='cancelled')return;if(priorQuote)renderQuote(priorQuote,e.message);else say('quote-value',e.message||'No verified regular-session quote.');if(e.code==='key')$('connection').open=true;}
+  finally{if(q===quoteEpoch)button.disabled=false;}
+});
+function resetOfficial(){resetQuote();closeGeneration++;closeRequest?.abort();closeRequest=null;officialRead=null;$('exchange-card').hidden=!hostedOnNode||!twseEligible(selected);$('exchange-close').disabled=false;say('exchange-close',canVerifyTwse(selected)?'Verify listing with OpenFIGI and check close':'Check official TWSE close');say('exchange-explain',canVerifyTwse(selected)?'The official issuer list does not state currency or share class. This optional action sends the exact ticker to OpenFIGI via your node to verify a TWD common stock, then checks the exchange report.':'One published Taiwan Stock Exchange session, separate from chart history. No price key required.');$('exchange-value').replaceChildren();}
 function selectedUI(){resetOfficial();say('source-name',selected.provider==='csv'?'Local observations':selected.provider==='twelve'?'Twelve Data / listed instrument':selected.provider==='coinbase'?'Coinbase Exchange / spot':selected.provider==='twse'?'Taiwan Stock Exchange / reference':'Reference listing only');
   say('symbol',selected.symbol);say('identity',[selected.name,selected.exchange,selected.mic,selected.country,selected.currency,selected.type,selected.referenceName,selected.referenceDate].filter(Boolean).join(' · '));$('reload').disabled=!['twelve','coinbase'].includes(selected.provider);$('node-cache').hidden=!hostedOnNode||selected.provider!=='twelve'||!selected.currency;frames();renderPins();}
 $('exchange-close').addEventListener('click',async()=>{
-  if(!hostedOnNode||!twseEligible(selected))return;const item=selected,req=++closeGeneration;closeRequest?.abort();closeRequest=new AbortController();
+  if(!hostedOnNode||replay.active||(!twseEligible(selected)&&!canVerifyTwse(selected)))return;const item=selected,req=++closeGeneration;closeRequest?.abort();closeRequest=new AbortController();
   const box=$('exchange-value'),button=$('exchange-close');button.disabled=true;box.textContent='Checking the official exchange report…';
-  try{const c=await nodeOfficialClose(item,location.origin,closeRequest.signal);if(req!==closeGeneration||item.id!==selected.id)return;
+  try{const c=await nodeOfficialClose(item,location.origin,closeRequest.signal,undefined,{verification:canVerifyTwse(item)?'openfigi':'listed'});if(req!==closeGeneration||item.id!==selected.id)return;
     officialRead=c;box.replaceChildren(el('strong',null,c.close+' '+c.currency),el('p',null,'Official close for '+c.session+' ('+c.timezone+'). Not an intraday quote.'),
       el('small',null,'Snapshot retrieved '+new Date(c.received).toISOString()+'. Listing checked '+new Date(c.checked).toISOString()+'. '),
       el('p','micro',c.attribution));
+    if(c.proof)box.append(el('p','micro',c.proof.issuer+' · Venue FIGI '+c.proof.id+' · '+c.proof.attribution));
     const a=el('a',null,'Taiwan exchange dataset'),b=el('a',null,'Open data license');a.href=c.dataset;b.href=c.license;box.append(a,document.createTextNode(' · '),b);
   }catch(e){if(req!==closeGeneration||e.code==='cancelled')return;box.textContent=(officialRead?'Refresh failed. Prior official close: '+officialRead.close+' '+officialRead.currency+' for '+officialRead.session+'. ':'')+(e.message||'No verified exchange close.');}
   finally{if(req===closeGeneration)button.disabled=false;}
@@ -108,9 +125,9 @@ for(const [id,prop] of [['ema','showEma'],['volume','showVol']]){$(id).addEventL
 $('export').addEventListener('click',()=>{if(series)saveCsv(replay.active?{...series,bars:series.bars.slice(0,replay.count)}:series,selected.symbol+'_'+frame+(replay.active?'_replay':''));});
 $('key-form').addEventListener('submit',e=>{e.preventDefault();const input=$('key'),k=input.value.trim();input.value='';if(!window.isSecureContext){say('key-state','Use an HTTPS page or localhost before connecting a key.');return;}
   if(!k||k.length>256||/\s|[\x00-\x1f\x7f]/.test(k)){say('key-state','Enter a nonempty key without spaces.');return;}
-  hasKey=k;say('key-state','Key in memory for this tab. The provider verifies it on a price request.');if(selected.provider==='twelve')load(false);
+  resetQuote();hasKey=k;say('key-state','Key in memory for this tab. The provider verifies it on a price request.');if(selected.provider==='twelve')load(false);
 });
-$('forget').addEventListener('click',()=>{hasKey='';$('key').value='';say('key-state','Key removed from this tab.');if(selected.provider==='twelve')load(false);});
+$('forget').addEventListener('click',()=>{resetQuote();hasKey='';$('key').value='';say('key-state','Key removed from this tab.');if(selected.provider==='twelve')load(false);});
 $('csv-file').addEventListener('change',async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;const previous=g;
   if(file.size>5*1024*1024){say('csv-state','File exceeds 5 MiB. No chart was changed.');return;}
   try{const s=parseLocal(await file.text(),file.name);if(previous!==g){say('csv-state','Another chart was selected before the import completed.');return;}
@@ -139,12 +156,12 @@ async function runSearch(p=0){
       page=x.page;resultView(proven,x.total,x.page,'Imported US directory',false,true,'Reference only. File authenticity, quote currency and price access are not verified.');return;
     }
     if(mode==='list'&&nodeDir){
-      fromDirectory=true;const key=JSON.stringify([dirFilter,query]);if(p===0||referenceKey!==key){referenceCursor=null;referenceKey=key;}
-      const response=await nodeDirectory({kind:dirFilter,query,page:p,pageSize:30,snapshot:referenceCursor},location.origin,searchCtrl.signal);
+      fromDirectory=true;const key=JSON.stringify([nodeReference,dirFilter,query]);if(p===0||referenceKey!==key){referenceCursor=null;referenceKey=key;}
+      const response=await nodeDirectory({kind:dirFilter,query,page:p,pageSize:30,snapshot:referenceCursor,reference:nodeReference},location.origin,searchCtrl.signal);
       if(n!==searchId||!nodeDir)return;page=response.page;referenceCursor=response.snapshot;
-      const provenance=response.sources.map(s=>s.label+': '+s.state+(s.identified!=null?' ('+s.identified.toLocaleString()+' identifiable)':'')+(s.received?' · retrieved '+new Date(s.received).toISOString().slice(0,16)+' UTC':'')+(s.warning?' · '+s.warning:'')).join('; ');
+      const provenance=response.sources.map(s=>s.label+': '+s.state+(s.identified!=null?' ('+s.identified.toLocaleString()+' identifiable)':'')+(s.asOf?' · report '+s.asOf:'')+(s.received?' · retrieved '+new Date(s.received).toISOString().slice(0,16)+' UTC':'')+(s.warning?' · '+s.warning:'')).join('; ');
       say('dir-status',provenance);const notes=[response.scope,response.warning,response.stale?'Some metadata is stale.':'',response.partial?'Some sources are unavailable.':''].filter(Boolean).join(' ');
-      resultView(response.items,response.total,response.page,'Node reference directory',false,true,notes);return;
+      resultView(response.items,response.total,response.page,nodeReference==='twse'?'Node TWSE issuer registry':'Node reference directory',false,true,notes);return;
     }
     if(mode==='list'&&dirReady&&worker){fromDirectory=true;worker.postMessage({id:n,type:query?'query':'browse',query,page:p,pageSize:30,filter:dirFilter});return;}
     fromDirectory=false;
@@ -173,7 +190,9 @@ $('us-files').addEventListener('change',async e=>{const files=Array.from(e.targe
 $('use-us').addEventListener('click',useImported);$('forget-us').addEventListener('click',()=>{usEpoch++;usActive=false;usLoading=false;usSummary=null;usClient.forget();$('use-us').hidden=true;$('forget-us').hidden=true;
   say('us-state','The imported directory was removed from this tab. Existing pins remain separate.');if(!nodeDir&&!dirReady)say('dir-status','No active full directory.');$('query').value='';runSearch();});
 $('node-dir').hidden=!hostedOnNode;$('node-dir-description').hidden=!hostedOnNode;
-$('node-dir').addEventListener('click',()=>{if(!hostedOnNode)return;usActive=false;nodeDir=true;referenceCursor=null;referenceKey='';$('node-dir').setAttribute('aria-pressed','true');setMode('list');say('dir-status','Reading verified reference metadata on your node. An uncached first request can take up to a minute.');});
+$('node-twse').hidden=!hostedOnNode;
+function browseNode(reference){if(!hostedOnNode)return;nodeReference=reference;usActive=false;nodeDir=true;referenceCursor=null;referenceKey='';$('node-dir').setAttribute('aria-pressed','true');setMode('list');say('dir-status','Reading verified reference metadata on your node. An uncached first request can take up to a minute.');}
+$('node-dir').addEventListener('click',()=>browseNode('combined'));$('node-twse').addEventListener('click',()=>browseNode('twse'));
 $('load-dir').addEventListener('click',()=>{if(dirBusy)return;usActive=false;nodeDir=false;referenceCursor=null;$('node-dir').setAttribute('aria-pressed','false');try{
   if(!worker){worker=new Worker(new URL('./catalog-worker.mjs',import.meta.url),{type:'module'});worker.onmessage=({data:d})=>{
     if(d.type==='state'||d.type==='ready'){if(!nodeDir&&!usActive)dirInfo(d);if(d.type==='ready'){dirBusy=false;$('load-dir').disabled=false;say('load-dir','Refresh reference lists');if(mode==='list')runSearch();}return;}

@@ -16,7 +16,16 @@ export function twseEligible(i) {
     &&['Common Stock','ETF'].includes(i.type)&&/^\d{4,6}$/.test(i.symbol);
 }
 
-export function parseOfficialClose(raw,listing,now=Date.now()) {
+export const canVerifyTwse=i=>i?.provider==='reference'&&i.referenceOrigin==='twse'&&i.classification==='listed_issuer'&&i.exchange==='TWSE'&&i.mic==='XTAI'&&/^\d{4,6}$/.test(i.symbol)&&!i.currency;
+export function parseOfficialClose(raw,listing,now=Date.now(),verification='listed') {
+  let proof=null;
+  if(verification==='openfigi'){
+    if(!canVerifyTwse(listing)||raw?.reference_provider!=='openfigi'||!/^BBG[A-Z0-9]{9}$/.test(raw.venue_figi)||!str(raw.official_name,512)||!raw.official_name||
+      !str(raw.reference_name,512)||!raw.reference_name||!str(raw.reference_attribution,1000)||!raw.reference_attribution||
+      raw.reference_url!=='https://www.openfigi.com/api/documentation'||raw.reference_use_url!=='https://www.openfigi.com/about/benefits')fail('The node did not verify an independent venue-specific common stock in TWD.');
+    proof={id:raw.venue_figi,issuer:raw.official_name,name:raw.reference_name,attribution:raw.reference_attribution,url:raw.reference_url,terms:raw.reference_use_url};
+    listing={...listing,provider:'twse',type:'Common Stock',currency:'TWD'};
+  }
   if(!twseEligible(listing)||!object(raw)||raw.schema_version!==1||raw.provider!=='TWSE'
     ||raw.source!=='official_session_close'||raw.is_intraday!==false||raw.timezone!=='Asia/Taipei')fail('The node did not return a verified Taiwan exchange session close.');
   const id=raw.listing;
@@ -31,7 +40,7 @@ export function parseOfficialClose(raw,listing,now=Date.now()) {
   if(typeof raw.close!=='string'||raw.close.length>64||!/^\d+(?:\.\d{1,8})?$/.test(raw.close)||!(decimal(raw.close)?.units>0n))fail('The exchange did not publish a usable closing price.');
   if(!str(raw.attribution,512)||!raw.attribution.trim()||raw.dataset_url!=='https://data.gov.tw/en/datasets/11549'
     ||raw.license_url!=='https://data.gov.tw/en/license')fail('The supplied exchange attribution did not match the dataset.');
-  return {close:raw.close,session:raw.session_date,currency:id.currency,received:wall,checked:ref,
+  return {proof,close:raw.close,session:raw.session_date,currency:id.currency,received:wall,checked:ref,
     timezone:raw.timezone,attribution:raw.attribution,dataset:raw.dataset_url,license:raw.license_url};
 }
 
@@ -43,21 +52,23 @@ function scopeOf(kind,query,page,pageSize,snapshot) {
 
 export function parseNodeDirectory(raw,expected,now=Date.now()) {
   if(!object(raw)||raw.schema_version!==1||raw.source!=='node_reference_catalog'||raw.universe_complete!==false
+    ||(expected.reference==='twse'&&raw.reference!=='twse')||(raw.reference!=null&&expected.reference&&raw.reference!==expected.reference)
     ||raw.kind!==expected.kind||raw.query!==expected.query||raw.page_size!==expected.pageSize
     ||!whole(raw.total)||raw.total>5_000_000||!whole(raw.page)||raw.page!==Math.min(expected.page,Math.max(0,Math.ceil(raw.total/raw.page_size)-1))
     ||typeof raw.partial!=='boolean'||typeof raw.stale!=='boolean'||!optionalText(raw.warning,1600)
-    ||!str(raw.scope,1000)||!Array.isArray(raw.listings)||!Array.isArray(raw.sources)||raw.sources.length<1||raw.sources.length>3
+    ||!str(raw.scope,1000)||!Array.isArray(raw.listings)||!Array.isArray(raw.sources)||raw.sources.length<1||raw.sources.length>4
     ||raw.listings.length!==Math.min(raw.page_size,Math.max(0,raw.total-raw.page*raw.page_size)))fail('The node returned an inconsistent directory page.');
   if(raw.snapshot_id!=null&&(!str(raw.snapshot_id,64)||!snapshotPattern.test(raw.snapshot_id)))fail('The node returned invalid directory provenance.');
   if(expected.snapshot&&expected.snapshot!==raw.snapshot_id)throw err('snapshot','The reference directory changed. Reopen page one.');
   const sourceIds=new Set(),sources=raw.sources.map(s=>{
-    if(!object(s)||!['stocks','etf','sec'].includes(s.id)||sourceIds.has(s.id)||!str(s.label,200)||!s.label
+    if(!object(s)||!['stocks','etf','sec','twse','nasdaq_trader'].includes(s.id)||sourceIds.has(s.id)||!str(s.label,200)||!s.label
       ||!sourceStates.has(s.state)||!optionalText(s.warning,1200)
       ||(s.raw_rows!=null&&!whole(s.raw_rows))||(s.identifiable_rows!=null&&!whole(s.identifiable_rows))
       ||(s.retrieved_unix_ms!=null&&(!whole(s.retrieved_unix_ms,1)||s.retrieved_unix_ms>now+5*60e3))
       ||(['fresh','stale'].includes(s.state)&&s.retrieved_unix_ms==null))fail('The node did not identify its reference sources.');
     sourceIds.add(s.id);
-    return {id:s.id,label:s.label,state:s.state,received:s.retrieved_unix_ms,raw:s.raw_rows,identified:s.identifiable_rows,warning:s.warning};
+    if(s.as_of_date!=null&&!Number.isFinite(dateUtc(s.as_of_date,true)))fail('The source report date is invalid.');
+    return {id:s.id,label:s.label,state:s.state,asOf:s.as_of_date??null,received:s.retrieved_unix_ms,raw:s.raw_rows,identified:s.identifiable_rows,warning:s.warning};
   });
   const ids=new Set(),items=raw.listings.map(r=>{
     if(!object(r)||!str(r.symbol,64)||!r.symbol||!str(r.name,512)||!str(r.exchange,128)||!r.exchange
@@ -67,17 +78,19 @@ export function parseNodeDirectory(raw,expected,now=Date.now()) {
     if(!['twelve','twse','reference',null].includes(provider))fail('The node did not identify the market source consistently.');
     const knownPriceSource=provider==='twelve'||provider==='twse';
     if(knownPriceSource&&(!r.instrument_type||!r.mic_code||!r.currency))fail('The node assigned a price source without a complete listing identity.');
-    const kind=r.instrument_type||'Type not supplied';
+    const kind=r.instrument_type||(r.classification==='listed_issuer'?'Listed issuer':'Type not supplied');
     const item=instrument(knownPriceSource?provider:'reference',r.symbol,r.name,r.exchange,r.mic_code??'',r.country??'',r.currency??'',kind);
     if(!item||ids.has(item.id)||item.symbol!==r.symbol||item.exchange!==r.exchange||item.currency!==(r.currency??'')
       ||item.mic!==(r.mic_code??'')||item.type!==kind)fail('The node returned an ambiguous listing identity.');
+    item.referenceName=r.reference_source;item.referenceOrigin=['twelve','twse','sec','nasdaq_trader'].includes(r.reference_provider)?r.reference_provider:null;item.classification=r.classification==='listed_issuer'?'listed_issuer':null;
     ids.add(item.id);return item;
   });
   return {items,page:raw.page,total:raw.total,scope:raw.scope,partial:raw.partial,stale:raw.stale,
     warning:raw.warning,snapshot:raw.snapshot_id??null,sources};
 }
 
-async function nodeJson(path,params,origin,signal,fetcher,timeoutMs) {
+export async function nodeReadJson(path,params,origin,signal,fetcher,timeoutMs) {
+  if(!['/api/v1/market/listings','/api/v1/market/close','/api/v1/market/quote'].includes(path))throw err('source','Unsupported read-only market endpoint.');
   if(signal?.aborted)throw err('cancelled','Request cancelled.');
   const url=new URL(path,origin);
   if(url.username||url.password||!(url.protocol==='https:'||(url.protocol==='http:'&&['127.0.0.1','[::1]','localhost'].includes(url.hostname))))throw err('source','Use an HTTPS or loopback Candel node.');
@@ -98,13 +111,20 @@ async function nodeJson(path,params,origin,signal,fetcher,timeoutMs) {
   }catch(e){if(e instanceof MarketError)throw e;throw err(signal?.aborted?'cancelled':timed?'timeout':'network',signal?.aborted?'Request cancelled.':timed?'The local node did not respond in time.':'Cannot reach the local Candel node.');}
   finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
 }
-export async function nodeDirectory({kind='all',query='',page=0,pageSize=30,snapshot=null},origin,signal,fetcher=globalThis.fetch) {
+export async function nodeDirectory({kind='all',query='',page=0,pageSize=30,snapshot=null,reference='combined'},origin,signal,fetcher=globalThis.fetch) {
   const e=scopeOf(kind,query,page,pageSize,snapshot);
+  if(!['twse','combined'].includes(reference))throw err('source','Invalid directory source.');
   const params={kind:e.kind,q:e.query,page:String(e.page),page_size:String(e.pageSize)};
+  if(reference==='twse')params.reference='twse';e.reference=reference;
   if(e.snapshot)params.snapshot_id=e.snapshot;
-  return parseNodeDirectory(await nodeJson('/api/v1/market/listings',params,origin,signal,fetcher,page?15000:60000),e);
+  return parseNodeDirectory(await nodeReadJson('/api/v1/market/listings',params,origin,signal,fetcher,page?15000:60000),e);
 }
-export async function nodeOfficialClose(i,origin,signal,fetcher=globalThis.fetch) {
-  if(!twseEligible(i))throw err('unsupported','The official exchange close is available only for identified TWD listings on TWSE.');
-  return parseOfficialClose(await nodeJson('/api/v1/market/close',{provider:'twse',mic:i.mic,ticker:i.symbol,currency:i.currency,type:i.type},origin,signal,fetcher,25000),i);
+export async function nodeOfficialClose(i,origin,signal,fetcher=globalThis.fetch,{verification='listed'}={}) {
+  if(verification==='openfigi'){
+    if(!canVerifyTwse(i))throw err('unsupported','A separately identified Taiwan exchange issuer is required.');
+    const raw=await nodeReadJson('/api/v1/market/close',{provider:'twse',reference:'openfigi',mic:i.mic,ticker:i.symbol},origin,signal,fetcher,32000);
+    return parseOfficialClose(raw,i,Date.now(),'openfigi');
+  }
+  if(verification!=='listed'||!twseEligible(i))throw err('unsupported','The official exchange close is available only for identified TWD listings on TWSE.');
+  return parseOfficialClose(await nodeReadJson('/api/v1/market/close',{provider:'twse',mic:i.mic,ticker:i.symbol,currency:i.currency,type:i.type},origin,signal,fetcher,25000),i);
 }
