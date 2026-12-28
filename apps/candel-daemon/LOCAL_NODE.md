@@ -4,37 +4,37 @@ This is a **single-user, loopback-only service**, not a hosted brokerage, public
 
 ## Start and verify
 
-- Build the daemon from the checked-out version: \`cargo build --locked --release -p candel-daemon\`.
-- Start \`target/release/candel-daemon\` (Windows: \`target\\release\\candel-daemon.exe\`). Default: \`http://127.0.0.1:8787\`. Set \`CANDEL_DATA_DIR\` to an absolute, private, persistent directory **before** starting; otherwise data is relative to the launching directory (\`./candel_data\`).
-- Optionally set \`CANDEL_BIND=127.0.0.1:8788\` or \`CANDEL_PORT=8788\`. An explicit bind takes precedence. Do not bind \`0.0.0.0\`, expose the port through a proxy, or advertise it on a LAN. This version does not provide externally authenticated server hosting. Run only one process per data directory.
-- Open \`/app/\` or \`/mobile/\` **on this origin**. The second is a mobile-layout browser experience; it does not make the listener reachable from another device. \`GET /health\` shows app capabilities and whether account, registry and relay storage are available. An "ok" response is **not** a market-hours, exchange connectivity, account-entitlement, or brokerage check.
-- No exchange feed starts automatically. Leave \`CANDEL_UPSTREAM_SYMBOL\` unset unless you *intend* to subscribe to a Binance trading pair. Market data and local analytics do not place orders. The account status endpoint has \`null\` for unknown balances, positions and alerts; it never creates a portfolio.
+- Build the daemon from the checked-out version: `cargo build --locked --release -p candel-daemon`.
+- Start `target/release/candel-daemon` (Windows: `target\release\candel-daemon.exe`). Default: `http://127.0.0.1:8787`. Set `CANDEL_DATA_DIR` to an absolute, private, persistent directory **before** starting; otherwise data is relative to the launching directory (`./candel_data`).
+- Optionally set `CANDEL_BIND=127.0.0.1:8788` or `CANDEL_PORT=8788`. An explicit bind takes precedence. Do not bind `0.0.0.0`, expose the port through a proxy, or advertise it on a LAN. This version does not provide externally authenticated server hosting. Run only one process per data directory.
+- Open `/app/` or `/mobile/` **on this origin**. The second is a mobile-layout browser experience; it does not make the listener reachable from another device. `GET /health` shows app capabilities and whether account, registry and relay storage are available. An "ok" response is **not** a market-hours, exchange connectivity, account-entitlement, or brokerage check.
+- No exchange feed starts automatically. Leave `CANDEL_UPSTREAM_SYMBOL` unset unless you *intend* to subscribe to a Binance trading pair. Market data and local analytics do not place orders. The account status endpoint has `null` for unknown balances, positions and alerts; it never creates a portfolio.
 
 ## Find the exact listing, then choose a source
 
-Start with \`GET /api/v1/search?q=AAPL&limit=30\` (1 through 120 results). Treat the returned provider symbol, exchange/MIC, security type and **case-sensitive currency** as the listing identity. A ticker often refers to more than one issuer, venue or currency. Search results describe the available directory snapshot, not global completeness or Yahoo Finance parity. No issuer name is invented for a nameless listing.
+Start with `GET /api/v1/search?q=AAPL&limit=30` (1 through 120 results). Treat the returned provider symbol, exchange/MIC, security type and **case-sensitive currency** as the listing identity. A ticker often refers to more than one issuer, venue or currency. Search results describe the available directory snapshot, not global completeness or Yahoo Finance parity. No issuer name is invented for a nameless listing.
 
 ### Stock/ETF history
 
-Use your own authorized Twelve Data entitlement. Set \`TWELVE_DATA_API_KEY\` in the daemon's process environment, not the browser URL, repository or support logs. Pick an exact result from the directory and request:
+Use your own authorized Twelve Data entitlement. Set `TWELVE_DATA_API_KEY` in the daemon's process environment, not the browser URL, repository or support logs. Pick an exact result from the directory and request:
 
-\`\`\`text
+```text
 GET /api/v1/market/history?exchange=<returned-MIC>&ticker=<returned-symbol>&currency=<returned-currency>&tf=1D&limit=250
-\`\`\`
+```
 
-URL-encode each parameter. \`limit\` is 1 through 2000, not a promise that the provider supplies that many bars. Selected intervals: 1/5/15/30/45 minutes, 1/2/4/8 hours, 1 day, 1 week, 1 month. Availability varies by listing and plan. \`1m\` is one minute; \`1M\` is one month. Prefer this endpoint over the legacy bare candle array: the typed response carries its provider, actual venue/currency/type, interval, timezone, last observation time, and exact decimal strings. Large quantities must not be coerced through JavaScript binary floats. A daily session date is not a last-trade timestamp. Bars may be delayed; they do not prove a live quote.
+URL-encode each parameter. `limit` is 1 through 2000, not a promise that the provider supplies that many bars. Selected intervals: 1/5/15/30/45 minutes, 1/2/4/8 hours, 1 day, 1 week, 1 month. Availability varies by listing and plan. `1m` is one minute; `1M` is one month. Prefer this endpoint over the legacy bare candle array: the typed response carries its provider, actual venue/currency/type, interval, timezone, last observation time, and exact decimal strings. Large quantities must not be coerced through JavaScript binary floats. A daily session date is not a last-trade timestamp. Bars may be delayed; they do not prove a live quote.
 
-Normal requests ask the provider; they **never** silently fall back to older values. For a deliberately saved history, repeat the same query with \`source=cache\`. A successful cache response says \`source: local_cache\` and returns both \`saved_at_ms\` and the actual last-bar timestamp \`as_of_ms\`. Case-sensitive quote units, e.g. \`GBP\` vs \`GBp\`, are distinct. At most 2000 distinct observations per listing/unit/interval are retained. The absence of \`saved_at_ms\` on a provider response means no durable cache write was confirmed. A missing cache yields 404; an unreadable one yields 503 and is not reset.
+Normal requests ask the provider; they **never** silently fall back to older values. For a deliberately saved history, repeat the same query with `source=cache`. A successful cache response says `source: local_cache` and returns both `saved_at_ms` and the actual last-bar timestamp `as_of_ms`. Case-sensitive quote units, e.g. `GBP` vs `GBp`, are distinct. At most 2000 distinct observations per listing/unit/interval are retained. The absence of `saved_at_ms` on a provider response means no durable cache write was confirmed. A missing cache yields 404; an unreadable one yields 503 and is not reset.
 
 ### Official TWSE last published close (no data key)
 
 For numerically identified Taiwan Stock Exchange TWD common stocks and ETFs, an explicitly chosen *separate* source provides a published **session close**, not intraday prices, change, quotes, history, horizons, or another data provider's entitlements:
 
-\`\`\`text
+```text
 GET /api/v1/market/close?provider=twse&mic=XTAI&ticker=2330&currency=TWD&type=Common%20Stock
-\`\`\`
+```
 
-\`type=ETF\` selects eligible ETFs. Eligibility alone does not establish a price. The node rechecks the exact reference listing and reads its uniquely matching official dated exchange row. Preserve \`session_date\` (Asia/Taipei), \`close\` in its published decimal precision, \`received_at_ms\`, attribution, and both links. Do not show the retrieval date as the trading date. See the [official dataset](https://data.gov.tw/en/datasets/11549) and [Taiwan Open Government Data License](https://data.gov.tw/en/license).
+`type=ETF` selects eligible ETFs. Eligibility alone does not establish a price. The node rechecks the exact reference listing and reads its uniquely matching official dated exchange row. Preserve `session_date` (Asia/Taipei), `close` in its published decimal precision, `received_at_ms`, attribution, and both links. Do not show the retrieval date as the trading date. See the [official dataset](https://data.gov.tw/en/datasets/11549) and [Taiwan Open Government Data License](https://data.gov.tw/en/license).
 
 ### Responses worth distinguishing
 
@@ -52,21 +52,21 @@ Market reading requires no Candel account. A local account is for the node's own
 
 | Variable | Purpose |
 | --- | --- |
-| \`CANDEL_MAILCOW_HOST\`, \`CANDEL_MAILCOW_PORT\` | Explicit submission server and port; default port 465. |
-| \`CANDEL_MAILCOW_TLS_MODE\` | \`implicit_tls\`, \`start_tls\`, or \`plain\`. If omitted, 587 uses STARTTLS, 25/2525 use loopback-only plain mode, other ports use implicit TLS. |
-| \`CANDEL_MAILCOW_FROM\` | Sender mailbox you control. If not set, a valid SMTP login email can supply the sender. A node never invents a candel.app sender. |
-| \`CANDEL_MAILCOW_USER\`, \`CANDEL_MAILCOW_PASS\` | Configure both or neither for an explicitly trusted relay. Plain mode is accepted only when the configured and connected peer is loopback. |
+| `CANDEL_MAILCOW_HOST`, `CANDEL_MAILCOW_PORT` | Explicit submission server and port; default port 465. |
+| `CANDEL_MAILCOW_TLS_MODE` | `implicit_tls`, `start_tls`, or `plain`. If omitted, 587 uses STARTTLS, 25/2525 use loopback-only plain mode, other ports use implicit TLS. |
+| `CANDEL_MAILCOW_FROM` | Sender mailbox you control. If not set, a valid SMTP login email can supply the sender. A node never invents a candel.app sender. |
+| `CANDEL_MAILCOW_USER`, `CANDEL_MAILCOW_PASS` | Configure both or neither for an explicitly trusted relay. Plain mode is accepted only when the configured and connected peer is loopback. |
 
-Browser clients use \`X-Candel-Session: cookie\`, same-origin fetch, and JSON registration/login/verification. The cookie is host-only, HttpOnly, SameSite=Strict, scoped to \`/api/v1\`, with a maximum age of 30 days. JavaScript does not receive a bearer. Browser mutations require a matching Origin. Native callers can receive an independent bearer on login and send it as an Authorization header; logout revokes that individual session, not somebody else's. The node does not log or return verification codes. SMTP acceptance confirms server acceptance, **not** inbox delivery.
+Browser clients use `X-Candel-Session: cookie`, same-origin fetch, and JSON registration/login/verification. The cookie is host-only, HttpOnly, SameSite=Strict, scoped to `/api/v1`, with a maximum age of 30 days. JavaScript does not receive a bearer. Browser mutations require a matching Origin. Native callers can receive an independent bearer on login and send it as an Authorization header; logout revokes that individual session, not somebody else's. The node does not log or return verification codes. SMTP acceptance confirms server acceptance, **not** inbox delivery.
 
-Current routes: \`POST /api/v1/auth/register\` (email, display_name, password), \`/verify\` (email, code), \`/resend\` (email), \`/login\` (email, password), \`GET /api/v1/auth/session\`, \`POST /api/v1/auth/logout\`. Use a private, trusted OS account even with a loopback listener. The OS owns access to node files and operator SMTP settings. File-backed legacy desktop credentials are not an encrypted OS keychain.
+Current routes: `POST /api/v1/auth/register` (email, display_name, password), `/verify` (email, code), `/resend` (email), `/login` (email, password), `GET /api/v1/auth/session`, `POST /api/v1/auth/logout`. Use a private, trusted OS account even with a loopback listener. The OS owns access to node files and operator SMTP settings. File-backed legacy desktop credentials are not an encrypted OS keychain.
 
 ## Offline and saved state
 
-The browser's explicit **Save interface** action saves same-origin UI assets only, not sessions, account responses, market requests, provider credentials or online availability. Offline account actions are disabled. Reconnecting checks the node again. Browser watchlists belong to this browser profile; native pins live separately under \`CANDEL_DATA_DIR/native-watchlist-v1.json\` or the native OS data directory. They are not promised to sync automatically.
+The browser's explicit **Save interface** action saves same-origin UI assets only, not sessions, account responses, market requests, provider credentials or online availability. Offline account actions are disabled. Reconnecting checks the node again. Browser watchlists belong to this browser profile; native pins live separately under `CANDEL_DATA_DIR/native-watchlist-v1.json` or the native OS data directory. They are not promised to sync automatically.
 
-Keep a backup before moving existing profiles. Stop the node and copy the **whole** private directory, not just one JSON file. Restart the same software version with \`CANDEL_DATA_DIR\` pointing to the restored copy. Do not send the directory to a public report. Historical unowned relay/registry records are preserved but cannot be claimed by an unrelated new user. Unversioned raw candle files that can confuse two listings are preserved but not reused; explicitly retrieve verified data. Corrupt account, hub or relay data is never replaced with an empty state by default; repair an affected component from a trusted backup. Password verification of a migrated account is possible; old nonexpiring sessions require sign-in again.
+Keep a backup before moving existing profiles. Stop the node and copy the **whole** private directory, not just one JSON file. Restart the same software version with `CANDEL_DATA_DIR` pointing to the restored copy. Do not send the directory to a public report. Historical unowned relay/registry records are preserved but cannot be claimed by an unrelated new user. Unversioned raw candle files that can confuse two listings are preserved but not reused; explicitly retrieve verified data. Corrupt account, hub or relay data is never replaced with an empty state by default; repair an affected component from a trusted backup. Password verification of a migrated account is possible; old nonexpiring sessions require sign-in again.
 
 ## Repeatable checks
 
-\`cargo test --locked -p candel-daemon --test http_contracts\` starts the actual executable with fresh data and loopback verification mail. Extra public-data tests are explicitly ignored by default; run them one at a time with the specific test name and \`-- --ignored\`. They use the vendor's public demonstration or official TWSE resources, not inherited personal keys. The Python Playwright check in [tests/browser_account_smoke.py](tests/browser_account_smoke.py) exercises registration, offlining, restart and sign-out in a fresh headless browser. No real email, account, brokerage, or trade is needed to run the default checks.
+`cargo test --locked -p candel-daemon --test http_contracts` starts the actual executable with fresh data and loopback verification mail. Extra public-data tests are explicitly ignored by default; run them one at a time with the specific test name and `-- --ignored`. They use the vendor's public demonstration or official TWSE resources, not inherited personal keys. The Python Playwright check in [tests/browser_account_smoke.py](tests/browser_account_smoke.py) exercises registration, offlining, restart and sign-out in a fresh headless browser. No real email, account, brokerage, or trade is needed to run the default checks.
