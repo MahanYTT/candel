@@ -7,6 +7,8 @@ import {observed} from './decimal.mjs';
 import {nodeHistory} from './node-source.mjs';
 const hostedOnNode=document.documentElement.dataset.candelTarget==='node';
 import {parseLocal,saveCsv} from './import.mjs';
+import {attachAccount} from './account.mjs';
+import {attachOffline} from './offline.mjs';
 const $=id=>document.getElementById(id);
 const say=(id,s)=>{const e=$(id);if(e)e.textContent=s;};
 const el=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e;};
@@ -120,3 +122,5 @@ if(node)node.addEventListener('click',async()=>{node.disabled=true;const c=new A
  say('node-state','Candel daemon '+(typeof data.version==='string'?data.version:'')+' responded. No broker account connected. No account balances or positions are available.');
  }catch{say('node-state','No compatible Candel daemon at this origin. Open the companion on your own node to check its status.');}finally{clearTimeout(timer);node.disabled=false;}});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(qTimer);});selectedUI();load(false);
+
+attachAccount();attachOffline();

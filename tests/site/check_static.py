@@ -40,7 +40,8 @@ def main():
         for u in page.urls:target(src,u)
     for src in SITE.rglob('*.mjs'):
         data=src.read_text(encoding='utf-8')
-        for u in re.findall(r"(?:\bfrom\s+|\bimport\s+|new URL\()(['\"])(\.[^'\"]+)\1",data):target(src,u[1])
+        for u in re.findall(r"(?:\bfrom\s+|\bimport\s+)(['\"])(\.[^'\"]+)\1",data):target(src,u[1])
+        for u in re.findall(r"new URL\((['\"])(\.[^'\"]+)\1,\s*import\.meta\.url\)",data):target(src,u[1])
     manifest=SITE/'mobile'/'manifest.webmanifest'
     m=json.loads(manifest.read_text(encoding='utf-8'))
     for i in m['icons']:target(manifest,i['src'])

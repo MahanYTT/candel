@@ -94,6 +94,26 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
             "/js/node-source.mjs",
             file!("js/node-source.mjs", "text/javascript; charset=utf-8"),
         )
+        .route(
+            "/app/sw.js",
+            file!("app/sw.js", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/mobile/sw.js",
+            file!("mobile/sw.js", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/js/account.mjs",
+            file!("js/account.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/js/offline.mjs",
+            file!("js/offline.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/js/sw-core.js",
+            file!("js/sw-core.js", "text/javascript; charset=utf-8"),
+        )
         .route("/NOTICE", get(|| async { include_str!("../../../NOTICE") }))
         .route(
             "/LICENSE",
