@@ -118,7 +118,9 @@ $('exchange-close').addEventListener('click',async()=>{
     officialRead=c;box.replaceChildren(el('strong',null,c.close+' '+c.currency),el('p',null,'Official close for '+c.session+' ('+c.timezone+'). Not an intraday quote.'),
       el('small',null,'Snapshot retrieved '+new Date(c.received).toISOString()+'. Listing checked '+new Date(c.checked).toISOString()+'. '),
       el('p','micro',c.attribution));
-    if(c.proof)box.append(el('p','micro',c.proof.issuer+' · Venue FIGI '+c.proof.id+' · '+c.proof.attribution));
+    if(c.sessionData){const v=c.sessionData,field=(label,value)=>label+': '+(value===null?'not reported':value);box.append(el('p',null,[field('Open',v.open),field('High',v.high),field('Low',v.low)].join(' · ')),el('p',null,[field(v.unit==='shares'?'Shares':'Fund units',v.volume),field('Transactions',v.transactions)].join(' · ')));}
+    if(c.publication)box.append(link('Exact exchange publication',c.publication),document.createTextNode(' · '));
+    if(c.proof)box.append(el('p','micro',c.proof.issuer+' · Venue FIGI '+c.proof.id+' · '+c.proof.attribution),link('OpenFIGI identifier source',c.proof.url),document.createTextNode(' · '),link('Identifier usage',c.proof.terms),document.createTextNode(' · '));
     const a=el('a',null,'Taiwan exchange dataset'),b=el('a',null,'Open data license');a.href=c.dataset;b.href=c.license;box.append(a,document.createTextNode(' · '),b);
   }catch(e){if(req!==closeGeneration||e.code==='cancelled')return;box.textContent=(officialRead?'Refresh failed. Prior official close: '+officialRead.close+' '+officialRead.currency+' for '+officialRead.session+'. ':'')+(e.message||'No verified exchange close.');}
   finally{if(req===closeGeneration)button.disabled=false;}

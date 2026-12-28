@@ -40,7 +40,23 @@ export function parseOfficialClose(raw,listing,now=Date.now(),verification='list
   if(typeof raw.close!=='string'||raw.close.length>64||!/^\d+(?:\.\d{1,8})?$/.test(raw.close)||!(decimal(raw.close)?.units>0n))fail('The exchange did not publish a usable closing price.');
   if(!str(raw.attribution,512)||!raw.attribution.trim()||raw.dataset_url!=='https://data.gov.tw/en/datasets/11549'
     ||raw.license_url!=='https://data.gov.tw/en/license')fail('The supplied exchange attribution did not match the dataset.');
-  return {proof,close:raw.close,session:raw.session_date,currency:id.currency,received:wall,checked:ref,
+  let sessionData=null;
+  if(raw.session_observations!=null){
+    const row=raw.session_observations, unit=id.instrument_type==='ETF'?'fund_units':'shares';
+    if(!object(row)||row.volume_unit!==unit)fail('The session volume unit did not match the listing.');
+    const prices={};
+    for(const k of ['open','high','low']){const v=row[k];if(v!==null&&(typeof v!=='string'||!/^\d+(?:\.\d{1,8})?$/.test(v)||!(decimal(v)?.units>0n)))fail('The exchange returned an invalid session price.');prices[k]=v;}
+    for(const k of ['volume','transactions'])if(row[k]!==null&&(typeof row[k]!=='string'||!/^\d{1,24}$/.test(row[k])))fail('The exchange returned an invalid session count.');
+    const measured=['open','high','low'].map(k=>prices[k]===null?null:decimal(prices[k]).units),[o,h,l]=measured,c=decimal(raw.close).units;
+    if((h!==null&&(h<c||(o!==null&&h<o)))||(l!==null&&(l>c||(o!==null&&l>o)))||(h!==null&&l!==null&&h<l))fail('The exchange returned inconsistent session prices.');
+    sessionData={...prices,volume:row.volume,transactions:row.transactions,unit};
+  }
+  let publication=null;
+  if(raw.resource_url!=null){
+    const candidates=['https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL','https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data'];
+    if(!candidates.includes(raw.resource_url))fail('The source publication was not a recognized official exchange data resource.');publication=raw.resource_url;
+  }
+  return {proof,sessionData,publication,close:raw.close,session:raw.session_date,currency:id.currency,received:wall,checked:ref,
     timezone:raw.timezone,attribution:raw.attribution,dataset:raw.dataset_url,license:raw.license_url};
 }
 
