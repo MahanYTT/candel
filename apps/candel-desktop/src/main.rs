@@ -7,6 +7,7 @@ mod desk;
 mod editor;
 mod glyphs;
 mod inference;
+mod market_ui;
 mod plot;
 #[cfg(feature = "native-qa")]
 mod qa;
@@ -79,6 +80,7 @@ enum HistoryRequest {
 struct Terminal {
     runtime: Handle,
     router: Arc<MarketRouter>,
+    market_ui: market_ui::MarketUi,
     search: Entity<TextInput>,
     composer: Entity<TextInput>,
     directory: Lane,
@@ -127,6 +129,7 @@ impl Terminal {
         Self {
             runtime,
             router: Arc::new(MarketRouter::new()),
+            market_ui: market_ui::MarketUi::new(cx),
             search,
             composer: cx.new(|cx| TextInput::new("Ask about the chart…", cx)),
             directory: Lane::default(),
@@ -278,6 +281,13 @@ impl Terminal {
     }
 
     fn open_listing(&mut self, hit: SearchHit, cx: &mut Context<Self>) {
+        if !self
+            .listing
+            .as_ref()
+            .is_some_and(|prior| prior.symbol == hit.symbol && prior.currency == hit.currency)
+        {
+            self.market_ui.clear_quote();
+        }
         self.listing = Some(hit);
         self.local_path = None;
         self.load(Timeframe::Days(1), cx);
@@ -322,6 +332,7 @@ impl Terminal {
                         this.desk.playing = false;
                         this.desk.recalc = true;
                         this.desk.drawer = None;
+                        this.market_ui.clear_quote();
                         this.listing = None;
                         let key = WorkspaceKey::File(path.clone(), Timeframe::Days(1));
                         this.local_path = Some(path);

@@ -1,0 +1,275 @@
+// Candel native market access and quote controls. AGPL-3.0-or-later.
+use super::view::{bold, button, col, input, muted, primary, row};
+use super::*;
+use candel_feed::{StockKeySource, StockQuote};
+use gpui::{Div, Stateful};
+pub(super) struct MarketUi {
+    pub key_input: Entity<TextInput>,
+    pub access_open: bool,
+    access_note: String,
+    quote_lane: Lane,
+    quote: Option<StockQuote>,
+    quote_error: String,
+}
+impl MarketUi {
+    pub fn new(cx: &mut Context<Terminal>) -> Self {
+        Self {
+            key_input: cx.new(|cx| TextInput::secret("Paste a Twelve Data API key", cx)),
+            access_open: false,
+            access_note: String::new(),
+            quote_lane: Lane::default(),
+            quote: None,
+            quote_error: String::new(),
+        }
+    }
+    pub fn clear_quote(&mut self) {
+        self.quote_lane.stop();
+        self.quote = None;
+        self.quote_error.clear();
+    }
+}
+fn timestamp(s: i64) -> String {
+    chrono::DateTime::from_timestamp(s, 0)
+        .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_else(|| "Provider time unavailable".into())
+}
+impl Terminal {
+    pub(super) fn open_market_access(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.results_open {
+            self.dismiss_search(w, cx);
+        }
+        self.desk.playing = false;
+        self.desk.reset_tool();
+        self.market_ui.access_note.clear();
+        self.market_ui
+            .key_input
+            .update(cx, |field, cx| field.reset(w, cx));
+        self.market_ui.access_open = true;
+        self.market_ui
+            .key_input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(w, cx);
+        cx.notify();
+    }
+    pub(super) fn close_market_access(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.market_ui
+            .key_input
+            .update(cx, |field, cx| field.reset(w, cx));
+        self.market_ui.access_open = false;
+        self.root_focus.focus(w, cx);
+        cx.notify();
+    }
+    pub(super) fn save_market_key(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // Read the value exactly once. Never show it, put it on the clipboard, or
+        // put it in a diagnostic, event payload, persisted state or model context.
+        let result = self
+            .router
+            .set_stock_key(Some(self.market_ui.key_input.read(cx).content.as_ref()));
+        self.market_ui
+            .key_input
+            .update(cx, |field, cx| field.reset(w, cx));
+        if result.is_err() {
+            self.market_ui.access_note = "Not saved. Enter a valid Twelve Data API key.".into();
+            cx.notify();
+            return;
+        }
+        self.credentials_changed("Session key set. No request has been sent.", cx);
+    }
+    fn credentials_changed(&mut self, note: &str, cx: &mut Context<Self>) {
+        self.market_ui.clear_quote();
+        if self.equity_listing().is_some() && self.history_request != HistoryRequest::Import {
+            self.fetch.stop();
+            self.data_error =
+                "Market data access changed. Retry to fetch history with the current setting."
+                    .into();
+        }
+        self.market_ui.access_note = note.into();
+        cx.notify();
+    }
+    pub(super) fn market_access_form(&self, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let status=match self.router.stock_key_source() {
+            Ok(StockKeySource::Session)=>"Using the key entered for this session.",
+            Ok(StockKeySource::Environment)=>"Using a key from the launch environment.",
+            Ok(StockKeySource::NotConfigured)=>"No market-data key is configured.",
+            Err(_)=>"The configured key could not be used. Enter a valid session key or check the launch environment.",
+        };
+        col().id("market-access-form").overflow_y_scroll().p_4().gap_3()
+            .child(row().justify_between().gap_2().child(bold("Market data access").text_size(px(19.)))
+                .child(button("close-market-access","Close",false).on_click(cx.listener(|s,_,w,cx|s.close_market_access(w,cx)))))
+            .child(muted(status))
+            .child(muted("Quotes and historical bars use Twelve Data. Your plan determines the exchanges and delay. A stock in the directory is not a promise of price access."))
+            .child(bold("Twelve Data API key"))
+            .child(input(&self.market_ui.key_input,w,cx))
+            .child(muted("Masked, used only in this process and never saved to disk. Setting a key does not fetch prices."))
+            .child(row().gap_2().flex_wrap()
+                .child(primary("save-market-key","Use session key").on_click(cx.listener(|s,_,w,cx|s.save_market_key(w,cx))))
+                .child(button("forget-market-key","Disable for this session",false).on_click(cx.listener(|s,_,w,cx|{
+                    s.market_ui.key_input.update(cx,|field,cx|field.reset(w,cx));
+                    if s.router.set_stock_key(None).is_ok() {s.credentials_changed("Market credentials disabled for this session.",cx);}
+                    else { s.market_ui.access_note="Could not change market credentials.".into(); cx.notify(); }
+                })))
+                .child(button("environment-market-key","Use launch setting",false).on_click(cx.listener(|s,_,w,cx|{
+                    s.market_ui.key_input.update(cx,|field,cx|field.reset(w,cx));
+                    let _=s.router.use_environment_stock_key();
+                    s.credentials_changed("Launch setting selected. No request has been sent.",cx);
+                }))))
+            .when(!self.market_ui.access_note.is_empty(),|e|e.child(bold(self.market_ui.access_note.clone())))
+            .child(muted("On restart, Candel checks TWELVE_DATA_API_KEY again. An offline CSV or a supported public crypto pair does not need a stock key."))
+    }
+    pub(super) fn equity_listing(&self) -> Option<&SearchHit> {
+        self.listing
+            .as_ref()
+            .filter(|h| candel_feed::classify_symbol(&h.symbol).is_equity())
+    }
+    fn fetch_quote(&mut self, cx: &mut Context<Self>) {
+        if self.market_ui.quote_lane.task.is_some() {
+            return;
+        }
+        let Some(hit) = self.equity_listing().cloned() else {
+            return;
+        };
+        let expected = hit.clone();
+        let router = self.router.clone();
+        self.market_ui.quote_error.clear();
+        let job = self.runtime.spawn(async move {
+            router
+                .fetch_stock_quote(&hit)
+                .await
+                .map_err(|e| e.to_string())
+        });
+        let id = self.market_ui.quote_lane.begin(job.abort_handle());
+        cx.notify();
+        cx.spawn(async move |entity, cx| {
+            let outcome = job
+                .await
+                .unwrap_or_else(|_| Err("Quote request interrupted.".into()));
+            let _ = entity.update(cx, |this, cx| {
+                if !this.market_ui.quote_lane.finish(id)
+                    || !this.equity_listing().is_some_and(|now| {
+                        now.symbol == expected.symbol && now.currency == expected.currency
+                    })
+                {
+                    return;
+                }
+                match outcome {
+                    Ok(quote)
+                        if quote.symbol == expected.symbol
+                            && expected
+                                .currency
+                                .as_deref()
+                                .is_none_or(|c| c == quote.currency) =>
+                    {
+                        this.market_ui.quote = Some(quote);
+                    }
+                    Ok(_) => {
+                        this.market_ui.quote_error =
+                            "Provider returned a different listing or currency. Quote withheld."
+                                .into()
+                    }
+                    Err(error) => this.market_ui.quote_error = error,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(super) fn quote_panel(&self, cx: &mut Context<Self>) -> Div {
+        let busy = self.market_ui.quote_lane.task.is_some();
+        let q = self.market_ui.quote.as_ref();
+        let mut panel = col()
+            .gap_2()
+            .pt_2()
+            .child(bold("Daily quote snapshot"))
+            .child(muted(
+            "Requested separately from chart history. Nothing streams or refreshes automatically.",
+        ));
+        if let Some(q) = q {
+            panel = panel
+                .child(bold(format!(
+                    "{} {} · {}",
+                    chart::price(q.close.to_f64()),
+                    q.currency,
+                    q.symbol
+                )))
+                .child(muted(format!(
+                    "Session {} · {} ({})",
+                    q.session_date, q.exchange_name, q.mic_code
+                )))
+                .child(muted(q.source_label()))
+                .child(muted(
+                    q.daily_change()
+                        .map(|(amount, pct)| {
+                            format!(
+                                "Against previous close: {:+.4} ({pct:+.2}%)",
+                                amount.to_f64()
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            "Previous close not supplied; daily change unavailable.".into()
+                        }),
+                ))
+                .child(muted(
+                    q.last_quote_at_s
+                        .map(|t| format!("Latest minute bar: {}", timestamp(t)))
+                        .unwrap_or_else(|| "No minute-bar time supplied.".into()),
+                ))
+                .child(muted(format!(
+                    "Received: {} · {}",
+                    timestamp(q.received_at_s),
+                    match q.market_open {
+                        Some(true) => "provider reported open",
+                        Some(false) => "provider reported closed",
+                        None => "market state not supplied",
+                    }
+                )));
+        }
+        if !self.market_ui.quote_error.is_empty() {
+            let prefix = if q.is_some() {
+                "Refresh failed. Showing the previous snapshot."
+            } else {
+                "Quote unavailable."
+            };
+            panel = panel.child(muted(format!("{prefix} {}", self.market_ui.quote_error)));
+        }
+        panel.child(
+            row()
+                .gap_2()
+                .flex_wrap()
+                .when(!busy, |r| {
+                    r.child(
+                        button(
+                            "request-equity-quote",
+                            if q.is_some() {
+                                "Refresh quote"
+                            } else {
+                                "Request quote"
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| s.fetch_quote(cx))),
+                    )
+                })
+                .when(busy, |r| {
+                    r.child(muted("Requesting quote…")).child(
+                        button("cancel-equity-quote", "Cancel quote", false).on_click(cx.listener(
+                            |s, _, _, cx| {
+                                s.market_ui.quote_lane.stop();
+                                s.market_ui.quote_error = "Request cancelled.".into();
+                                cx.notify();
+                            },
+                        )),
+                    )
+                }),
+        )
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quote_time_displays_utc_and_never_uses_receipt_as_price_time() {
+        assert_eq!(timestamp(0), "1970-01-01 00:00 UTC");
+        assert_eq!(timestamp(i64::MAX), "Provider time unavailable");
+    }
+}

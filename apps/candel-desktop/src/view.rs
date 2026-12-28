@@ -24,23 +24,27 @@ const LINE: u32 = 0x1d1d1d;
 const TEXT: u32 = 0xffffff;
 const DIM: u32 = 0xbabaBA;
 const ACTIVE: u32 = 0x282e3f;
-fn row() -> Div {
+pub(super) fn row() -> Div {
     div().flex().flex_row().items_center()
 }
-fn col() -> Div {
+pub(super) fn col() -> Div {
     div().flex().flex_col().min_w_0().min_h_0()
 }
-fn muted(label: impl Into<SharedString>) -> Div {
+pub(super) fn muted(label: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
         .line_height(px(18.))
         .text_color(rgb(DIM))
         .child(label.into())
 }
-fn bold(label: impl Into<SharedString>) -> Div {
+pub(super) fn bold(label: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(label.into())
 }
-fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool) -> Stateful<Div> {
+pub(super) fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> Stateful<Div> {
     row()
         .id(id)
         .justify_center()
@@ -57,13 +61,13 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool
         .hover(move |e| e.bg(rgb(if active { 0x343b53 } else { 0x303030 })))
         .child(label.into())
 }
-fn primary(id: &'static str, label: &'static str) -> Stateful<Div> {
+pub(super) fn primary(id: &'static str, label: &'static str) -> Stateful<Div> {
     button(id, label, false)
         .bg(rgb(ACCENT))
         .text_color(rgb(0x0b101b))
         .hover(|e| e.bg(rgb(0xc6d3ff)))
 }
-fn input(entity: &Entity<TextInput>, window: &Window, cx: &App) -> Div {
+pub(super) fn input(entity: &Entity<TextInput>, window: &Window, cx: &App) -> Div {
     let focus = entity.read(cx).focus_handle(cx).is_focused(window);
     row()
         .flex_1()
@@ -125,7 +129,7 @@ impl Terminal {
         })
         .detach();
     }
-    fn dismiss_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.directory.stop();
         self.matches.clear();
         self.results_open = false;
@@ -218,7 +222,11 @@ impl Terminal {
                                                 .truncate(),
                                             ),
                                     )
-                                    .child(div().child(hit.name.clone()))
+                                    .child(div().child(if hit.name.is_empty() {
+                                        "Name not supplied".to_owned()
+                                    } else {
+                                        hit.name.clone()
+                                    }))
                                     .child(muted(format!("{} · {}", hit.exchange_name, hit.source)))
                                     .on_click(cx.listener(move |this, _, w, cx| {
                                         this.pick_result(i, w, cx);
@@ -311,7 +319,9 @@ impl Terminal {
             .when(loading,|e|e.child(button("stop-load","Cancel",false).on_click(cx.listener(|this,_,_,cx|{this.cancel_history();cx.notify();}))))
             .when(!loading,|e|e.child(col().pt_4().border_t_1().border_color(rgb(LINE)).gap_2()
                 .child(bold("Data sources"))
-                .child(muted("US directory: SEC. For global listings and stock history set TWELVE_DATA_API_KEY before launch. Crypto pairs use the selected exchange."))
+                .child(muted("Listing discovery and price history are separate. Equity snapshots require an authorized provider key and coverage for the selected venue. Crypto history uses the selected exchange."))
+                .child(button("welcome-market-access","Market data access",false).on_click(cx.listener(|s,_,w,cx|s.open_market_access(w,cx))))
+                .when(self.equity_listing().is_some(),|e|e.child(self.quote_panel(cx)))
                 .child(muted("Offline CSV: Date, Open, High, Low, Close, Volume. Use one session per row and YYYY-MM-DD dates."))))
         ).child(div().flex_1())
     }
@@ -507,6 +517,26 @@ impl Terminal {
         let m = &event.keystroke.modifiers;
         let typing = self.composer.read(cx).focus_handle(cx).is_focused(w)
             || self.search.read(cx).focus_handle(cx).is_focused(w);
+        if self.market_ui.access_open {
+            if self.market_ui.key_input.read(cx).marked_range.is_none() {
+                if key == "escape" {
+                    self.close_market_access(w, cx);
+                    cx.stop_propagation();
+                } else if key == "enter"
+                    && self
+                        .market_ui
+                        .key_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(w)
+                {
+                    self.save_market_key(w, cx);
+                    cx.stop_propagation();
+                }
+            }
+            // Never run background chart/search shortcuts while editing a credential.
+            return;
+        }
         // Let the system input method handle its own candidate choices and Escape.
         if (self.search.read(cx).focus_handle(cx).is_focused(w)
             && self.search.read(cx).marked_range.is_some())
@@ -1200,6 +1230,9 @@ impl Terminal {
             .gap_3()
             .p_3();
         let Some(c) = self.chart.as_ref() else {
+            if p == Panel::Details && self.equity_listing().is_some() {
+                return frame.child(panel.child(self.quote_panel(cx)));
+            }
             return frame.child(
                 panel
                     .child(muted("Choose a listing or open a price file first."))
@@ -1225,6 +1258,7 @@ impl Terminal {
         match p {
             Panel::Details => {
                 panel = panel
+                    .child(muted("Historical chart · not a streaming quote"))
                     .child(
                         bold(price(latest.close.to_f64()))
                             .font_family("JetBrains Mono")
@@ -1234,9 +1268,12 @@ impl Terminal {
                     .child(muted(format!("Last visible bar · {}", stamp(latest, c.tf))))
                     .child(div().child(c.summary()).line_height(px(22.)))
                     .child(
-                        button("details-refresh", "Reload from source", false)
+                        button("details-refresh", "Reload history", false)
                             .on_click(cx.listener(|s, _, _, cx| s.load(s.timeframe, cx))),
-                    );
+                    )
+                    .when(self.equity_listing().is_some(), |e| {
+                        e.child(self.quote_panel(cx))
+                    });
             }
             Panel::Indicators => {
                 let t = &c.settings;
@@ -1538,7 +1575,8 @@ impl Terminal {
             content=content.child(row().gap_2().flex_wrap().child(button("data-csv","Daily CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
                 .child(button("data-sec","SEC directory",false).on_click(cx.listener(|s,_,_,cx|s.open_directory_file(cx))))
                 .when(self.listing.is_some()||self.local_path.is_some(),|e|e.child(button("data-reload","Reload",false).on_click(cx.listener(|s,_,_,cx|s.load(s.timeframe,cx))))))
-                .child(muted("Daily CSV: Date, Open, High, Low, Close, Volume. SEC directories provide listings only. For stock history configure TWELVE_DATA_API_KEY."))
+                .child(button("drawer-market-access","Market data access",false).on_click(cx.listener(|s,_,w,cx|s.open_market_access(w,cx))))
+                .child(muted("Daily CSV: Date, Open, High, Low, Close, Volume. SEC files provide listings, not prices. Provider coverage and market-data entitlements vary by venue."))
                 .child(muted("Ctrl K   Find market      Ctrl O   Open CSV      Ctrl J   Copilot      Ctrl Z / Y   Undo / redo      Esc   Cancel"));
         } else if let Some(c) = &self.chart {
             let end = c.end;
@@ -2349,6 +2387,25 @@ impl Render for Terminal {
                                 .h(px((height - 110.).clamp(330., 485.)))
                                 .border_color(rgb(0x303036))
                                 .child(self.results(w, cx)),
+                        ),
+                )
+            })
+            .when(self.market_ui.access_open, |e| {
+                e.child(
+                    row()
+                        .id("market-access-scrim")
+                        .absolute()
+                        .inset_0()
+                        .bg(rgba(0x000000a8))
+                        .justify_center()
+                        .items_center()
+                        .occlude()
+                        .child(
+                            island(14., 0x141414)
+                                .w(px((width - 36.).clamp(300., 570.)))
+                                .max_h(px((height - 34.).max(260.)))
+                                .border_color(rgb(0x303036))
+                                .child(self.market_access_form(w, cx)),
                         ),
                 )
             })
