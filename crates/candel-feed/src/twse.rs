@@ -19,6 +19,7 @@ use tokio::sync::Mutex;
 
 const EXCHANGE: &str = "Taiwan Stock Exchange";
 const REFERENCE: &str = "Twelve Data reference";
+const DAY_ALL_CSV: &str = "https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data";
 const DAY_ALL: &str = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL";
 const TD_STOCKS: &str = "https://api.twelvedata.com/stocks";
 const TD_ETFS: &str = "https://api.twelvedata.com/etf";
@@ -38,6 +39,9 @@ pub struct TwsePublishedListing {
     /// The source also has a validated OHLC row with trades for this date.
     /// This is not a promise of price access or proof of its trading currency.
     pub has_published_close: bool,
+    /// Specific government edition that supplied this dated row.
+    pub resource_url: &'static str,
+    pub received_at_s: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +78,8 @@ pub struct PublishedClose {
     /// The exact spelling of the published closing value, suitable for display.
     pub close_decimal: String,
     pub session: PublishedSession,
+    /// The exact open publication that supplied this row (not an archive URL).
+    pub resource_url: &'static str,
     /// When the official session snapshot was retrieved, even on a cache hit.
     pub received_at_s: i64,
     pub reference_checked_at_s: i64,
@@ -91,7 +97,12 @@ impl PublishedClose {
         let checked = DateTime::<Utc>::from_timestamp(self.received_at_s, 0)
             .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
             .unwrap_or_else(|| "unknown".into());
-        format!("Taiwan Stock Exchange | official session close {} (Asia/Taipei) | checked {} | not an intraday quote",self.session_date,checked)
+        let edition = if self.resource_url == DAY_ALL_CSV {
+            "government-linked CSV"
+        } else {
+            "official OpenAPI"
+        };
+        format!("Taiwan Stock Exchange | official session close {} (Asia/Taipei) | {edition} edition checked {} | not an intraday quote",self.session_date,checked)
     }
 }
 
@@ -173,9 +184,18 @@ impl Inner {
 #[derive(Debug)]
 struct Snapshot {
     retrieved: i64,
-    rows: HashMap<String, Row>,
+    rows: HashMap<String, LocatedRow>,
     directory: Vec<TwsePublishedListing>,
 }
+#[derive(Debug)]
+struct LocatedRow {
+    date: Option<NaiveDate>,
+    name: Option<String>,
+    resource: &'static str,
+    received: i64,
+    observation: Row,
+}
+
 #[derive(Debug)]
 enum Row {
     Close {
@@ -187,6 +207,7 @@ enum Row {
     Unavailable,
     Invalid,
     Ambiguous,
+    Revision,
 }
 
 #[derive(Deserialize)]
@@ -332,18 +353,72 @@ fn decode_row(row: WireRow, current_day: NaiveDate) -> Row {
 }
 fn parse_snapshot(raw: &[u8], retrieved: i64) -> Result<Snapshot, FeedError> {
     let values: Vec<WireRow> =
-        serde_json::from_slice(raw).map_err(|_| malformed("invalid TWSE open-data response"))?;
-    if values.is_empty() || values.len() > 20000 {
+        serde_json::from_slice(raw).map_err(|_| malformed("invalid TWSE OpenAPI publication"))?;
+    from_wire(values, DAY_ALL, retrieved)
+}
+
+fn parse_csv_snapshot(raw: &[u8], retrieved: i64) -> Result<Snapshot, FeedError> {
+    // Official resource linked by the government portal (dataset 11549).
+    // Only observed trades from this publication, never the monthly report.
+    let mut reader = csv::ReaderBuilder::new().flexible(false).from_reader(raw);
+    let headers = reader
+        .headers()
+        .map_err(|_| malformed("invalid TWSE CSV header"))?;
+    let unique: std::collections::HashSet<_> = headers.iter().collect();
+    if unique.len() != headers.len() {
+        return Err(malformed("duplicate TWSE CSV columns"));
+    }
+    let columns = [
+        "日期",
+        "證券代號",
+        "證券名稱",
+        "開盤價",
+        "最高價",
+        "最低價",
+        "收盤價",
+        "成交股數",
+        "成交筆數",
+    ]
+    .map(|column| headers.iter().position(|k| k == column));
+    let [Some(d), Some(c), Some(n), Some(o), Some(h), Some(l), Some(x), Some(q), Some(t)] = columns
+    else {
+        return Err(malformed("missing required TWSE CSV columns"));
+    };
+    let mut values = Vec::new();
+    for record in reader.records() {
+        if values.len() == 20_000 {
+            return Err(malformed("too many TWSE CSV records"));
+        }
+        let r = record.map_err(|_| malformed("invalid TWSE CSV record"))?;
+        let get = |i| r.get(i).map(str::to_string);
+        values.push(WireRow {
+            date: get(d),
+            code: get(c),
+            name: get(n),
+            opening_price: get(o),
+            highest_price: get(h),
+            lowest_price: get(l),
+            closing_price: get(x),
+            trade_volume: get(q),
+            transaction: get(t),
+        });
+    }
+    from_wire(values, DAY_ALL_CSV, retrieved)
+}
+
+fn from_wire(
+    values: Vec<WireRow>,
+    resource: &'static str,
+    retrieved: i64,
+) -> Result<Snapshot, FeedError> {
+    if values.is_empty() || values.len() > 20_000 {
         return Err(malformed("invalid TWSE open-data row count"));
     }
     let today = DateTime::<Utc>::from_timestamp(retrieved, 0)
         .and_then(|d| FixedOffset::east_opt(8 * 3600).map(|z| d.with_timezone(&z).date_naive()))
         .ok_or_else(|| malformed("invalid exchange snapshot retrieval time"))?;
-    let mut rows = HashMap::with_capacity(values.len().min(3000));
-    let mut refs: HashMap<String, TwsePublishedListing> = HashMap::new();
+    let mut rows: HashMap<String, LocatedRow> = HashMap::with_capacity(values.len().min(3000));
     for mut item in values {
-        // The dated publication covers additional product codes (e.g. dual-
-        // currency and active ETFs). They are references, not presumed TWD.
         let Some(id) = item.code.take().filter(|s| {
             !s.is_empty()
                 && s.len() <= 32
@@ -357,36 +432,148 @@ fn parse_snapshot(raw: &[u8], retrieved: i64) -> Result<Snapshot, FeedError> {
             .take()
             .filter(|s| !s.trim().is_empty() && s.len() <= 384 && !s.chars().any(char::is_control));
         let date = item.date.as_deref().and_then(|d| roc_date(d, today));
-        if rows.contains_key(&id) {
-            rows.insert(id.clone(), Row::Ambiguous);
-            refs.remove(&id);
-            continue;
-        }
-        let result = decode_row(item, today);
-        if let (Some(name), Some(date)) = (name, date) {
-            refs.insert(
-                id.clone(),
-                TwsePublishedListing {
-                    code: id.clone(),
+        use std::collections::hash_map::Entry;
+        match rows.entry(id) {
+            Entry::Occupied(mut old) => {
+                let v = old.get_mut();
+                v.observation = Row::Ambiguous;
+                v.name = None;
+                // Two coded records in one edition cannot establish unique identity,
+                // even if the visible prices or printed dates happen to match.
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(LocatedRow {
+                    date,
                     name,
-                    session_date: date.to_string(),
-                    has_published_close: matches!(result, Row::Close { .. }),
-                },
-            );
+                    resource,
+                    received: retrieved,
+                    observation: decode_row(item, today),
+                });
+            }
         }
-        rows.insert(id, result);
     }
     if rows.is_empty() {
         return Err(malformed("no recognizable instruments in TWSE snapshot"));
     }
-    let mut directory: Vec<_> = refs.into_values().collect();
+    Ok(make_snapshot(rows, retrieved))
+}
+
+fn make_snapshot(rows: HashMap<String, LocatedRow>, retrieved: i64) -> Snapshot {
+    let mut directory: Vec<_> = rows
+        .iter()
+        .filter_map(|(code, r)| {
+            if matches!(r.observation, Row::Ambiguous) {
+                return None;
+            }
+            Some(TwsePublishedListing {
+                code: code.clone(),
+                name: r.name.clone()?,
+                session_date: r.date?.to_string(),
+                resource_url: r.resource,
+                received_at_s: r.received,
+                has_published_close: matches!(r.observation, Row::Close { .. }),
+            })
+        })
+        .collect();
     directory.sort_unstable_by(|a, b| a.code.cmp(&b.code));
-    Ok(Snapshot {
+    Snapshot {
         retrieved,
         rows,
         directory,
-    })
+    }
 }
+
+fn equal_observations(a: &Row, b: &Row) -> bool {
+    match (a, b) {
+        (
+            Row::Close {
+                price: p,
+                session: s,
+                ..
+            },
+            Row::Close {
+                price: q,
+                session: t,
+                ..
+            },
+        ) => {
+            let amt = |v: &Option<String>| v.as_deref().and_then(|p| fixed(p).ok());
+            p == q
+                && amt(&s.open_decimal) == amt(&t.open_decimal)
+                && amt(&s.high_decimal) == amt(&t.high_decimal)
+                && amt(&s.low_decimal) == amt(&t.low_decimal)
+                && s.volume == t.volume
+                && s.transactions == t.transactions
+        }
+        (Row::Unavailable, Row::Unavailable) => true,
+        _ => false,
+    }
+}
+
+fn joined_row(a: LocatedRow, mut b: LocatedRow) -> LocatedRow {
+    // Same code with an unverified name, source date or duplicate is not
+    // sufficient to join records from two publications, regardless of price.
+    if matches!(a.observation, Row::Ambiguous)
+        || matches!(b.observation, Row::Ambiguous)
+        || a.name.is_none()
+        || a.name != b.name
+    {
+        b.name = None;
+        b.observation = Row::Ambiguous;
+        return b;
+    }
+    let (Some(ad), Some(bd)) = (a.date, b.date) else {
+        b.observation = Row::Invalid;
+        return b;
+    };
+    match ad.cmp(&bd) {
+        std::cmp::Ordering::Greater => a,
+        std::cmp::Ordering::Less => b, // A newer no-trade row does not inherit an older close.
+        std::cmp::Ordering::Equal => {
+            if !equal_observations(&a.observation, &b.observation) {
+                b.observation = Row::Revision;
+            }
+            b
+        }
+    }
+}
+
+fn merge_editions(mut first: Snapshot, mut second: Snapshot) -> Result<Snapshot, FeedError> {
+    // A code absent from a newer edition must not silently acquire an old
+    // price. A newly published official code in the later edition remains usable.
+    // The date for each accepted value always comes from that particular row.
+    fn newest(s: &Snapshot) -> Result<NaiveDate, FeedError> {
+        s.rows
+            .values()
+            .filter(|r| r.name.is_some() && !matches!(r.observation, Row::Ambiguous))
+            .filter_map(|r| r.date)
+            .max()
+            .ok_or_else(|| malformed("official edition contains no valid dated identity"))
+    }
+    let ad = newest(&first)?;
+    let bd = newest(&second)?;
+    let checked = first.retrieved.max(second.retrieved);
+    let mut out = HashMap::with_capacity(first.rows.len().max(second.rows.len()));
+    for (code, a) in first.rows.drain() {
+        if let Some(b) = second.rows.remove(&code) {
+            out.insert(code, joined_row(a, b));
+        } else if a.date.is_some_and(|d| d >= bd) {
+            out.insert(code, a);
+        }
+    }
+    for (code, b) in second.rows.drain() {
+        if b.date.is_some_and(|d| d >= ad) {
+            out.insert(code, b);
+        }
+    }
+    if out.is_empty() {
+        return Err(malformed(
+            "no current instruments in official TWSE editions",
+        ));
+    }
+    Ok(make_snapshot(out, checked))
+}
+
 fn validate_current_mapping_date(session_date: &str, now: i64) -> Result<(), FeedError> {
     let today = DateTime::<Utc>::from_timestamp(now, 0)
         .and_then(|d| FixedOffset::east_opt(8 * 3600).map(|z| d.with_timezone(&z).date_naive()))
@@ -395,7 +582,7 @@ fn validate_current_mapping_date(session_date: &str, now: i64) -> Result<(), Fee
         .map_err(|_| malformed("invalid official listing session date"))?;
     if !(0..=14).contains(&today.signed_duration_since(day).num_days()) {
         return Err(FeedError::NoData(
-            "TWSE publication within 14 days of current OpenFIGI identity",
+            "TWSE publication within 14 days of current venue identity",
         ));
     }
     Ok(())
@@ -408,30 +595,44 @@ fn extract(
     snapshot: &Snapshot,
     verified: i64,
 ) -> Result<PublishedClose, FeedError> {
-    match snapshot.rows.get(&id.symbol) {
-        Some(Row::Close {
+    let selected = snapshot
+        .rows
+        .get(&id.symbol)
+        .ok_or(FeedError::NoData(EXCHANGE))?;
+    match &selected.observation {
+        Row::Close {
             date,
             raw,
             price,
             session,
-        }) => Ok(PublishedClose {
-            symbol: symbol.clone(),
-            exchange_name: id.exchange.clone(),
-            mic_code: id.mic_code.clone(),
-            currency: id.currency.clone(),
-            instrument_type: kind.to_owned(),
-            session_date: date.to_string(),
-            close: *price,
-            close_decimal: raw.clone(),
-            session: session.clone(),
-            received_at_s: snapshot.retrieved,
-            reference_checked_at_s: verified,
-        }),
-        Some(Row::Ambiguous) => Err(FeedError::IdentityMismatch(EXCHANGE)),
-        Some(Row::Invalid) => Err(malformed(
+        } => {
+            if selected.name.is_none() {
+                return Err(FeedError::IdentityMismatch(EXCHANGE));
+            }
+            validate_current_mapping_date(&date.to_string(), verified)?;
+            Ok(PublishedClose {
+                symbol: symbol.clone(),
+                exchange_name: id.exchange.clone(),
+                mic_code: id.mic_code.clone(),
+                currency: id.currency.clone(),
+                instrument_type: kind.to_owned(),
+                session_date: date.to_string(),
+                close: *price,
+                close_decimal: raw.clone(),
+                session: session.clone(),
+                received_at_s: selected.received,
+                resource_url: selected.resource,
+                reference_checked_at_s: verified,
+            })
+        }
+        Row::Ambiguous => Err(FeedError::IdentityMismatch(EXCHANGE)),
+        Row::Revision => Err(malformed(
+            "the official editions disagree for this session; no close selected",
+        )),
+        Row::Invalid => Err(malformed(
             "invalid or future TWSE session date or official trading figures",
         )),
-        None | Some(Row::Unavailable) => Err(FeedError::NoData(EXCHANGE)),
+        Row::Unavailable => Err(FeedError::NoData(EXCHANGE)),
     }
 }
 impl TwseFeed {
@@ -460,7 +661,9 @@ impl TwseFeed {
 
     async fn snapshot(&self) -> Result<Arc<Snapshot>, FeedError> {
         let f = self.source()?;
-        // Cloned feeds and both consumers share one TTL and one HTTP request.
+        // One opt-in refresh for all clones: both documented editions are
+        // checked exactly once. No switching hosts after a restriction; if
+        // either endpoint fails we cannot assert which publication is newer.
         let mut slot = f
             .snapshot
             .try_lock()
@@ -469,7 +672,14 @@ impl TwseFeed {
             return Ok(s.clone());
         }
         let raw = f.market.get(f.client.get(DAY_ALL), 2 * 1024 * 1024).await?;
-        let result = Arc::new(parse_snapshot(&raw, crate::quote::unix_now()?)?);
+        let oas = parse_snapshot(&raw, crate::quote::unix_now()?)?;
+        drop(raw);
+        let csv = f
+            .market
+            .get(f.client.get(DAY_ALL_CSV), 2 * 1024 * 1024)
+            .await?;
+        let published = parse_csv_snapshot(&csv, crate::quote::unix_now()?)?;
+        let result = Arc::new(merge_editions(oas, published)?);
         *slot = Some((Instant::now(), result.clone()));
         Ok(result)
     }
@@ -670,7 +880,10 @@ mod tests {
                 ("1699", "2024-01-02", false)
             ]
         );
-        assert!(matches!(data.rows.get("3190"), Some(Row::Ambiguous)));
+        assert!(matches!(
+            data.rows.get("3190").map(|r| &r.observation),
+            Some(Row::Ambiguous)
+        ));
         assert_eq!(data.directory[1].name, "actual source name fixture");
     }
 
@@ -840,6 +1053,99 @@ mod tests {
         let g = json!({"status":"ok","data":[{"symbol":"0050","exchange":"TWSE","mic_code":"XTAI","currency":"TWD"}]});
         assert!(validate_reference(&serde_json::to_vec(&g).unwrap(), &etf).is_ok());
     }
+    fn csv_edition(rows: &[&str], checked: i64) -> Result<Snapshot, FeedError> {
+        let mut payload =
+            "日期,證券代號,證券名稱,開盤價,最高價,最低價,收盤價,成交股數,成交筆數\n".to_owned();
+        for r in rows {
+            payload.push_str(r);
+            payload.push('\n');
+        }
+        parse_csv_snapshot(payload.as_bytes(), checked)
+    }
+    const EQUAL: &str = "1130102,2330,test fixture,8.10,9.0,7.750,8.50,220,11";
+    const JAN3: &str = "1130103,2330,test fixture,8.0,10,7,9.5,300,21";
+    fn combined(rows: &[Value], csvs: &[&str]) -> Snapshot {
+        let a = parse_snapshot(&serde_json::to_vec(rows).unwrap(), CHECKED).unwrap();
+        let b = csv_edition(csvs, CHECKED + 60).unwrap();
+        merge_editions(a, b).unwrap()
+    }
+    fn selected(data: &Snapshot) -> Result<PublishedClose, FeedError> {
+        let h = hit();
+        let id = validate_reference(&serde_json::to_vec(&identity()).unwrap(), &h)?;
+        extract(&h.symbol, &h.kind, &id, data, CHECKED + 300)
+    }
+    #[test]
+    fn csv_resource_checks_real_columns_and_rejects_malformed_or_ambiguous_schema() {
+        let x = csv_edition(&[EQUAL], CHECKED).unwrap();
+        let s = selected(&x).unwrap();
+        assert_eq!(s.resource_url, DAY_ALL_CSV);
+        assert!(s.source_label().contains("government-linked CSV"));
+        assert_eq!(s.session.volume, Some(220));
+        assert_eq!(s.session.transactions, Some(11));
+        assert!(parse_csv_snapshot(b"Date,Code,Close\nx,2330,9\n", CHECKED).is_err());
+        assert!(parse_csv_snapshot(
+            "日期,證券代號,證券名稱,開盤價,最高價,最低價,收盤價,成交股數,成交筆數,成交股數\n"
+                .as_bytes(),
+            CHECKED
+        )
+        .is_err());
+        assert!(csv_edition(&["1130102,2330,too few columns"], CHECKED).is_err());
+        assert!(matches!(
+            selected(&csv_edition(&[EQUAL, EQUAL], CHECKED).unwrap()),
+            Err(FeedError::IdentityMismatch(_))
+        ));
+    }
+    #[test]
+    fn chooses_most_recent_actual_publication_in_either_direction_and_preserves_receipt_clock() {
+        let a = selected(&combined(&[price()], &[JAN3])).unwrap();
+        assert_eq!(a.resource_url, DAY_ALL_CSV);
+        assert_eq!(a.received_at_s, CHECKED + 60);
+        assert_eq!(a.session_date, "2024-01-03");
+        assert_eq!(a.close_decimal, "9.5");
+        let later = "1130101,2330,test fixture,8.10,9.0,7.75,8.50,220,11";
+        let a = selected(&combined(&[price()], &[later])).unwrap();
+        assert_eq!(a.resource_url, DAY_ALL);
+        assert_eq!(a.received_at_s, CHECKED);
+        assert_eq!(a.session_date, "2024-01-02");
+        assert_eq!(a.close_decimal, "8.5000");
+    }
+    #[test]
+    fn equal_dates_tolerate_decimal_spelling_but_not_unexplained_revision_or_missing_volume() {
+        let a = selected(&combined(&[price()], &[EQUAL])).unwrap();
+        assert_eq!(a.resource_url, DAY_ALL_CSV);
+        assert_eq!(a.close_decimal, "8.50");
+        for bad in [
+            "1130102,2330,test fixture,8.10,9.0,7.750,8.55,220,11",
+            "1130102,2330,test fixture,8.10,9.0,7.750,8.50,220,12",
+            "1130102,2330,test fixture,8.10,9.0,7.750,8.50,,11",
+            "1130102,2330,test fixture,8.10,9.0,7.750,8.50,0,0",
+        ] {
+            let x = combined(&[price()], &[bad]);
+            assert!(selected(&x).is_err());
+            assert!(!x.directory[0].has_published_close);
+        }
+    }
+    #[test]
+    fn newer_no_trade_or_missing_listing_does_not_inherit_the_previous_price() {
+        let no = "1130103,2330,test fixture,--,--,--,--,0,0";
+        let x = combined(&[price()], &[no]);
+        assert!(matches!(selected(&x), Err(FeedError::NoData(_))));
+        assert_eq!(x.directory[0].session_date, "2024-01-03");
+        assert!(!x.directory[0].has_published_close);
+        let y = combined(
+            &[price()],
+            &["1130103,1623,new company,8.1,9,7.75,8.5,220,11"],
+        );
+        assert!(matches!(selected(&y), Err(FeedError::NoData(_))));
+        assert_eq!(y.directory.len(), 1);
+        assert_eq!(y.directory[0].code, "1623");
+        let z = combined(
+            &[price()],
+            &["1130103,2330,different issuer,8.1,9,7.75,8.5,220,11"],
+        );
+        assert!(matches!(selected(&z), Err(FeedError::IdentityMismatch(_))));
+    }
+
     #[test]
     fn roc_accepts_real_leap_days_and_is_capped_by_taipei_day_not_utc_today() {
         let t = DateTime::parse_from_rfc3339("2024-02-28T16:01:00Z")
@@ -848,7 +1154,10 @@ mod tests {
         let mut r = price();
         r["Date"] = json!("1130229");
         let s = parse_snapshot(&serde_json::to_vec(&vec![r]).unwrap(), t).unwrap();
-        assert!(matches!(s.rows.get("2330"), Some(Row::Close { .. })));
+        assert!(matches!(
+            s.rows.get("2330").map(|r| &r.observation),
+            Some(Row::Close { .. })
+        ));
         let bd = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
         assert!(roc_date("1120229", bd).is_none());
     }

@@ -18,7 +18,6 @@ async fn actual_taiwan_common_stock_and_etf_cross_check_against_the_dated_govern
         .all(|r| !r.name.trim().is_empty() && r.session_date.len() == 10));
     let sample=d.rows.iter().find(|r|r.code=="1623").expect("real November 2026 TWSE reference 1623; review the official publication if this security delists");
     eprintln!("Verified {} named, dated official TWSE publication rows. Official-only sample {} {}, session {}, has reported close: {} (unit not inferred).",d.rows.len(),sample.code,sample.name,sample.session_date,sample.has_published_close);
-    let mut snapshot_clock = Some(d.received_at_s);
     for (code, kind) in [("2330", "Common Stock"), ("0050", "ETF")] {
         let selected = SearchHit {
             reference_provider: Some(candel_feed::ReferenceProvider::TwelveData),
@@ -40,10 +39,15 @@ async fn actual_taiwan_common_stock_and_etf_cross_check_against_the_dated_govern
         assert_eq!(q.mic_code, "XTAI");
         assert!(q.close.raw() > 0);
         assert_eq!(q.session_date.len(), 10);
-        if let Some(first) = snapshot_clock {
-            assert_eq!(q.received_at_s, first);
-        }
-        snapshot_clock = Some(q.received_at_s);
+        let published = d
+            .rows
+            .iter()
+            .find(|row| row.code == code)
+            .expect("same official directory record");
+        assert_eq!(q.received_at_s, published.received_at_s);
+        assert_eq!(q.resource_url, published.resource_url);
+        assert_eq!(q.session_date, published.session_date);
+        assert!(d.received_at_s >= q.received_at_s);
         eprintln!(
             "Verified {} {} {} TWD, {}: {}",
             q.mic_code,

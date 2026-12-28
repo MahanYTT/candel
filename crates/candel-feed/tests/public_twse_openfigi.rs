@@ -33,7 +33,9 @@ async fn actual_official_only_missing_reference_1623_resolves_real_unit_and_date
     assert_eq!(r.reference_provider, "OpenFIGI");
     assert_eq!(r.official_name, raw.name);
     assert_eq!(r.published.session_date, raw.session_date);
-    assert_eq!(r.published.received_at_s, d.received_at_s);
+    assert_eq!(r.published.received_at_s, raw.received_at_s);
+    assert!(r.published.received_at_s <= d.received_at_s);
+    assert_eq!(r.published.resource_url, raw.resource_url);
     assert_eq!(
         r.venue_figi, "BBG01MZFC0C1",
         "review the published venue identity if listing changes"
