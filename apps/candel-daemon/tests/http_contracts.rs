@@ -843,6 +843,9 @@ async fn public_twse_returns_sourced_dated_closes_not_quotes_or_history() {
             .is_some_and(|v| v > 0));
         assert_eq!(body["attribution"], candel_feed::TWSE_ATTRIBUTION);
         assert_eq!(body["dataset_url"], candel_feed::TWSE_DATASET_URL);
+        assert!(body["resource_url"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("https://") && s.contains("twse.com.tw")));
         assert_eq!(body["license_url"], candel_feed::TWSE_LICENSE_URL);
         for omitted in ["bars", "change", "volume", "live"] {
             assert!(body.get(omitted).is_none());

@@ -619,7 +619,7 @@ pub(crate) async fn published_close(
         "volume":result.session.volume.map(|v|v.to_string()),"volume_unit":volume_unit,"transactions":result.session.transactions.map(|v|v.to_string())},
         "received_at_ms":timestamp_ms(result.received_at_s)?,"reference_checked_at_ms":timestamp_ms(result.reference_checked_at_s)?,
         "is_intraday":false,"attribution":candel_feed::TWSE_ATTRIBUTION,
-        "dataset_url":candel_feed::TWSE_DATASET_URL,"license_url":candel_feed::TWSE_LICENSE_URL});
+        "resource_url":result.resource_url,"dataset_url":candel_feed::TWSE_DATASET_URL,"license_url":candel_feed::TWSE_LICENSE_URL});
     if let (Some(map), Some(serde_json::Value::Object(reference))) = (body.as_object_mut(), extra) {
         map.extend(reference);
     }
