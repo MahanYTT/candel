@@ -19,7 +19,7 @@ struct Provenance {
     quote_minute_time_supplied: bool,
     quote_and_last_close_match_when_same_session: Option<bool>,
 }
-async fn wait_for(
+pub(super) async fn wait_for(
     handle: Desk,
     cx: &mut AsyncApp,
     seconds: u64,

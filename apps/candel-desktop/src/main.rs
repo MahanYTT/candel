@@ -14,6 +14,8 @@ mod plot;
 #[cfg(feature = "native-qa")]
 mod qa;
 #[cfg(feature = "native-qa")]
+mod qa_layout;
+#[cfg(feature = "native-qa")]
 mod qa_market;
 mod view;
 mod watchlist;
