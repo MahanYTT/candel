@@ -545,7 +545,7 @@ impl Terminal {
                     this.search.update(cx,|field,cx|{field.reset(w,cx);field.replace_text_in_range(None,pair,w,cx);});
                     this.lookup_request(pair.to_string(),Some(Symbol::new("COINBASE","BTC-USD")),cx);
                 }))))
-                .child(button("csv","Open OHLCV CSV",false).on_click(cx.listener(|this,_,_,cx|this.import(cx))))
+                .child(button("csv","Open price CSV",false).on_click(cx.listener(|this,_,_,cx|this.import(cx))))
                 .when(self.listing.is_some(),|e|e.child(button("pin-unloaded",if pinned{"Watching"}else{"+ Watch"},pinned).on_click(cx.listener(|this,_,_,cx|{this.watch_toggle(cx);cx.notify();}))))))
             .when(loading,|e|e.child(button("stop-load","Cancel",false).on_click(cx.listener(|this,_,_,cx|{this.cancel_history();cx.notify();}))))
             .when(!loading,|e|e.child(col().pt_4().border_t_1().border_color(rgb(LINE)).gap_2()
@@ -553,7 +553,7 @@ impl Terminal {
                 .child(muted("Search does not require price access. Twelve Data history and quotes require a key with venue coverage. Eligible Taiwan listings also offer an official published close without a key. Crypto history comes from the selected exchange."))
                 .child(button("welcome-market-access","Market data access",false).on_click(cx.listener(|s,_,w,cx|s.open_market_access(w,cx))))
                 .when(self.equity_listing().is_some(),|e|e.child(button("open-quote-details","View quote sources",false).on_click(cx.listener(|s,_,w,cx|s.presentation(Panel::Details,w,cx)))))
-                .child(muted("Offline OHLCV CSV: use Date for session dates, timestamp_ms for Unix milliseconds, or RFC 3339 timestamps with an explicit timezone. Include Open, High, Low, Close and Volume."))))
+                .child(muted("Offline price CSV: include Date or an exact timestamp and Open, High, Low, Close. Volume is optional; missing quantities stay unknown."))))
         ).child(div().flex_1())
     }
     fn assistant(&self, w: &Window, cx: &mut Context<Self>, width: f32) -> Div {
@@ -678,8 +678,8 @@ impl Terminal {
         col().id("turns").track_scroll(&self.scroll).flex_1().overflow_y_scroll().p_3().gap_4()
         .when(self.turns.is_empty()&&self.chart.is_none()&&self.price_history.is_none()&&!self.setup,|e|e.child(col().gap_3().flex_shrink_0().pt_3()
             .child(bold("A workspace for your chart").text_size(px(17.)))
-            .child(muted("Open a listing or an OHLCV CSV. Copilot can mark price levels, explain the visible bars and draw moving averages."))
-            .child(button("copilot-open","Open OHLCV CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
+            .child(muted("Open a listing or a price CSV. Copilot can summarize reported observations and, on complete OHLCV, mark price levels and draw moving averages."))
+            .child(button("copilot-open","Open price CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
             .child(button("copilot-find","Find a listing",false).on_click(cx.listener(|s,_,w,cx|s.show_search(w,cx))))))
         .when(self.turns.is_empty()&&self.price_history.is_some(),|e|e.child(col().gap_2().child(bold("Reported prices")).child(muted("Price history is available; complete reported volume is not.")).child(button("summarize-price-only","Summarize reported prices",false).on_click(cx.listener(|s,_,_,cx|s.draw(Action::Summary,cx))))))
         .when(self.turns.is_empty()&&self.chart.is_some(),|e|e.child(col().gap_3().flex_shrink_0().pt_3()
@@ -773,7 +773,9 @@ impl Terminal {
             .read(cx)
             .focus_handle(cx)
             .is_focused(w);
-        let typing = self.composer.read(cx).focus_handle(cx).is_focused(w)
+        let price_focused = self.price_jump.read(cx).focus_handle(cx).is_focused(w);
+        let typing = price_focused
+            || self.composer.read(cx).focus_handle(cx).is_focused(w)
             || self.search.read(cx).focus_handle(cx).is_focused(w)
             || jump_focused
             || issuer_focused;
@@ -830,6 +832,9 @@ impl Terminal {
             && self.search.read(cx).marked_range.is_some())
             || (self.composer.read(cx).focus_handle(cx).is_focused(w)
                 && self.composer.read(cx).marked_range.is_some())
+            || (issuer_focused && self.browse.issuer_query.read(cx).marked_range.is_some())
+            || (jump_focused && self.browse.jump.read(cx).marked_range.is_some())
+            || (price_focused && self.price_jump.read(cx).marked_range.is_some())
         {
             return;
         }
@@ -915,7 +920,11 @@ impl Terminal {
             self.focus_issuer_result(w, cx);
             cx.stop_propagation();
         } else if key == "enter" {
-            if issuer_focused && !self.results_open {
+            if price_focused && !self.results_open {
+                if self.price_jump.read(cx).marked_range.is_none() {
+                    self.jump_observation(cx);
+                }
+            } else if issuer_focused && !self.results_open {
                 self.filter_taiwan_issuers(cx);
             } else if jump_focused && !self.results_open {
                 self.jump_catalog_page(w, cx);
@@ -1066,9 +1075,23 @@ impl Terminal {
             .chart
             .as_ref()
             .map(|c| c.series.symbol.ticker.clone())
+            .or_else(|| {
+                self.price_history
+                    .as_ref()
+                    .map(|p| p.data.symbol.ticker.clone())
+            })
             .or_else(|| self.listing.as_ref().map(|s| s.symbol.ticker.clone()))
             .unwrap_or_else(|| "Search".into());
-        let category = self.chart.as_ref().map(|c| c.series.asset_class.badge());
+        let category = self
+            .chart
+            .as_ref()
+            .map(|c| c.series.asset_class.badge())
+            .or_else(|| {
+                self.price_history
+                    .as_ref()
+                    .filter(|p| p.local_basis().is_some())
+                    .map(|_| "CSV")
+            });
         let local = self.local_path.is_some();
         let source = self
             .listing
@@ -1142,7 +1165,7 @@ impl Terminal {
                     .bg(rgb(0x141414))
                     .p(px(2.))
                     .rounded(px(9.))
-                    .when(local,|e|e.child(muted(self.chart.as_ref().map(Chart::interval_label).unwrap_or_else(||"File observations".into())).px_2()))
+                    .when(local,|e|e.child(muted(self.chart.as_ref().map(Chart::interval_label).or_else(||self.price_history.as_ref().map(|p|p.interval_label())).unwrap_or_else(||"File observations".into())).px_2()))
                     .children(
                         choices
                             .into_iter()
@@ -1605,7 +1628,8 @@ impl Terminal {
                         panel
                             .child(bold("Reported OHLC prices"))
                             .child(muted(data.summary()))
-                            .child(self.quote_panel(cx)),
+                            .when(data.local_basis().is_none(),|p|p.child(self.quote_panel(cx)))
+                            .when(data.local_basis().is_some(),|p|p.child(muted("A local file does not establish a market venue, currency or a live quote."))),
                     );
                 }
                 return frame.child(panel.child(muted("This source reports price observations but not a complete volume series. The native OHLCV drawing and indicator workspace is unavailable. Choose a bar in the price history to inspect it.")));
@@ -1976,6 +2000,7 @@ impl Terminal {
                 self.chart
                     .as_ref()
                     .map(Chart::clock_detail)
+                    .or_else(|| self.price_history.as_ref().and_then(|p| p.clock_detail()))
                     .unwrap_or_else(|| "Local data as supplied.".into()),
             ));
         }
@@ -2105,7 +2130,7 @@ impl Terminal {
             .py_2()
             .gap_2();
         if key == Drawer::Data {
-            content=content.child(row().gap_2().flex_wrap().child(button("data-csv","OHLCV CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
+            content=content.child(row().gap_2().flex_wrap().child(button("data-csv","Open price CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
                 .child(button("data-sec","Import listing files",false).on_click(cx.listener(|s,_,_,cx|s.open_directory_file(cx))))
                 .when(self.listing.as_ref().is_some_and(Self::history_allowed)||self.local_path.is_some(),|e|e.child(button("data-reload","Reload history",false).on_click(cx.listener(|s,_,_,cx|s.load(s.timeframe,cx)))))
                 .when(self.listing.as_ref().is_some_and(|h|!Self::history_allowed(h)),|e|e.child(button("data-find-priced","Find priced listing",false).on_click(cx.listener(|s,_,w,cx|s.find_reference_pricing(w,cx))))))
@@ -2174,7 +2199,9 @@ impl Terminal {
             content = if let Some(data) = &self.price_history {
                 content.child(muted(data.summary())).child(muted("Select a reported bar in the chart above. Volume-based indicators, full OHLCV replay and drawing tools are unavailable for this source."))
             } else {
-                content.child(muted("Open a market or an OHLCV CSV to inspect its bars."))
+                content.child(muted(
+                    "Open a market or a price CSV to inspect reported observations.",
+                ))
             };
         }
         shell = shell.child(content);
@@ -2650,7 +2677,7 @@ impl Render for Tip {
 fn hint(id: &str) -> &'static str {
     match id {
         "symbolSearchBtn" => "Search · Ctrl K",
-        "compareBtn" => "Open OHLCV CSV · Ctrl O",
+        "compareBtn" => "Open price CSV · Ctrl O",
         "chartTypeBtn" => "Switch candles / line",
         "indicatorsModalBtn" => "Indicators · /",
         "vpvrToggleBtn" | "frvp" => "Visible range volume profile",
@@ -2852,7 +2879,7 @@ impl Render for Terminal {
                     e.child(self.chart_surface(c, cx, center, height - lower - 66.))
                 })
                 .when_some(self.price_history.as_ref(), |e, p| {
-                    e.child(self.price_history_surface(p, cx))
+                    e.child(self.price_history_surface(p, w, cx))
                 })
                 .when(self.chart.is_none() && self.price_history.is_none(), |e| {
                     e.child(self.welcome(cx))

@@ -209,7 +209,7 @@ fn market_origin(
 fn provenance(
     hit: Option<&SearchHit>,
     symbol: &Symbol,
-    tf: Timeframe,
+    tf: Option<Timeframe>,
     local: Option<chart::LocalBasis>,
     scope: &'static str,
     retained: bool,
@@ -232,6 +232,7 @@ fn provenance(
                 },
             )
         } else {
+            let tf = tf.ok_or("No verified interval was supplied for this market history.")?;
             let (p, a, u, c, b) = market_origin(hit, symbol, tf)?;
             (
                 p,
@@ -463,7 +464,7 @@ impl Terminal {
             let origin = provenance(
                 hit,
                 &c.series.symbol,
-                c.tf,
+                Some(c.tf),
                 c.local_basis(),
                 if scope == Scope::View {
                     "displayed chart range"
@@ -490,8 +491,8 @@ impl Terminal {
             let origin = provenance(
                 hit,
                 &p.data.symbol,
-                p.tf,
-                None,
+                p.market_interval(),
+                p.local_basis(),
                 if scope == Scope::View {
                     "displayed OHLC detail page"
                 } else {
@@ -672,7 +673,7 @@ impl Terminal {
         if let Some(v) = &self.export_ui.prepared {
             ui=ui.child(bold(v.title.clone())).child(muted(v.summary.clone())).child(muted(v.range.clone()))
                 .child(muted("CSV contains the observations only. The optional JSON source note includes the provider, time basis, verified currency when available, and a checksum matching this exact CSV. No personal file paths."))
-                .when(v.missing>0,|p|p.child(muted(format!("Volume is unreported in {} exported row(s) and left empty. A volume-required OHLCV importer will reject those rows, not substitute zero.",v.missing))))
+                .when(v.missing>0,|p|p.child(muted(format!("Volume is unreported in {} exported row(s) and left empty. Candel can reopen them as OHLC; volume-required tools reject the missing quantities, not substitute zero.",v.missing))))
                 .when(self.export_ui.stage==Stage::Idle,|p|p.child(row().gap_2().flex_wrap()
                     .child(button("write-observations","Save CSV",true).on_click(cx.listener(|s,_,_,cx|s.save_export(Output::Csv,cx))))
                     .child(button("write-observation-source","Save source note",false).on_click(cx.listener(|s,_,_,cx|s.save_export(Output::Source,cx))))
@@ -705,7 +706,7 @@ mod tests {
         let origin = provenance(
             None,
             &Symbol::new("LOCAL", "private-folder-personal-file"),
-            Timeframe::Days(1),
+            None,
             Some(basis),
             "displayed test slice",
             false,

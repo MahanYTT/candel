@@ -123,6 +123,7 @@ struct Terminal {
     timeframe: Timeframe,
     chart: Option<Chart>,
     price_history: Option<price_history::PriceHistory>,
+    price_jump: Entity<TextInput>,
     data_error: String,
     history_request: HistoryRequest,
     active_workspace: Option<WorkspaceKey>,
@@ -184,6 +185,7 @@ impl Terminal {
             timeframe: Timeframe::Days(1),
             chart: None,
             price_history: None,
+            price_jump: cx.new(|cx| TextInput::new("Row #, date, or UTC instant", cx)),
             data_error: String::new(),
             history_request: HistoryRequest::Replace,
             active_workspace: None,
@@ -382,8 +384,9 @@ impl Terminal {
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
         {
-            self.desk
-                .notice("Choose a .csv file with OHLCV session dates or UTC timestamps.");
+            self.desk.notice(
+                "Choose a .csv file with dated or time-stamped OHLC prices; volume is optional.",
+            );
             cx.notify();
             return;
         }
@@ -393,11 +396,23 @@ impl Terminal {
             self.data_error.clear();
         }
         let job = self.runtime.spawn(async move {
-            tokio::task::spawn_blocking(move || candel_feed::read_ohlcv_csv(&source))
-                .await
-                .map_err(|_| "CSV import interrupted.".to_string())?
-                .map_err(|e| e.to_string())
-                .and_then(Chart::from_import)
+            tokio::task::spawn_blocking(move || {
+                let data =
+                    candel_feed::read_observed_ohlcv_csv(&source).map_err(|e| e.to_string())?;
+                let basis = match data.time_basis {
+                    candel_feed::OhlcvTimeBasis::SessionDate => chart::LocalBasis::SessionDates,
+                    candel_feed::OhlcvTimeBasis::UtcInstant => chart::LocalBasis::UtcObservations,
+                };
+                let view = if data.missing_volumes() == 0 {
+                    let data = data.into_complete().map_err(|e| e.to_string())?;
+                    OpenHistory::Ohlcv(Box::new(Chart::from_import(data)?))
+                } else {
+                    OpenHistory::Prices(price_history::PriceHistory::local(data)?)
+                };
+                Ok::<_, String>((basis, view))
+            })
+            .await
+            .map_err(|_| "CSV import interrupted.".to_string())?
         });
         let generation = self.fetch.begin(job.abort_handle());
         cx.notify();
@@ -410,7 +425,7 @@ impl Terminal {
                     return;
                 }
                 match outcome {
-                    Ok(chart) => {
+                    Ok((basis, view)) => {
                         this.invalidate();
                         this.directory.stop();
                         this.results_open = false;
@@ -424,17 +439,20 @@ impl Terminal {
                         }
                         this.market_ui.clear_quote();
                         this.listing = None;
-                        let key = WorkspaceKey::File(
-                            path.clone(),
-                            chart.local_basis().expect("imported CSV time basis"),
-                        );
+                        let key = WorkspaceKey::File(path.clone(), basis);
                         this.local_path = Some(path);
+                        // Provider timeframe selection is inactive for every local file.
                         this.timeframe = Timeframe::Days(1);
-                        this.accept_chart(key, chart);
+                        match view {
+                            OpenHistory::Ohlcv(chart) => this.accept_chart(key, *chart),
+                            OpenHistory::Prices(data) => this.accept_price_history(key, data),
+                        }
                         this.data_error.clear();
                     }
                     Err(err) => {
-                        if this.chart.is_some() && kind == HistoryRequest::Refresh {
+                        if (this.chart.is_some() || this.price_history.is_some())
+                            && kind == HistoryRequest::Refresh
+                        {
                             this.data_error = format!("CSV refresh failed: {err}");
                         } else if this.chart.is_some() || this.price_history.is_some() {
                             this.desk.notice(format!("CSV not opened: {err}"));
@@ -477,7 +495,7 @@ impl Terminal {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open OHLCV CSV".into()),
+            prompt: Some("Open price CSV (OHLC; volume optional)".into()),
         });
         cx.spawn(async move |entity, cx| match response.await {
             Ok(Ok(Some(paths))) => {
@@ -851,15 +869,23 @@ impl Terminal {
                     .unwrap_or("not supplied");
                 format!(
                     "{}\nSource: {}\nCurrency: {}\nHistorical bars, not a live quote.",
-                    c.summary(),
+                    c.model_summary(),
                     source.chars().take(400).collect::<String>(),
                     currency
                 )
             })
             .or_else(|| {
-                self.price_history
-                    .as_ref()
-                    .map(|p| format!("{}\nSource: {}", p.summary(), p.data.source_label()))
+                self.price_history.as_ref().map(|p| {
+                    format!(
+                        "{}\nSource: {}",
+                        p.summary(),
+                        if p.local_basis().is_some() {
+                            "User-selected local CSV, currency not established".to_owned()
+                        } else {
+                            p.data.source_label()
+                        }
+                    )
+                })
             })
             .unwrap_or_else(|| {
                 "No chart is loaded. There are no prices or listings to analyze.".into()

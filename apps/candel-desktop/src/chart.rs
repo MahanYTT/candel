@@ -216,7 +216,7 @@ struct LocalClock {
     spacing: Option<i64>,
     multiple_on_day: bool,
 }
-fn spacing_text(step: i64) -> String {
+pub(super) fn spacing_text(step: i64) -> String {
     for (unit, suffix) in [
         (86_400_000_000_000i64, "d"),
         (3_600_000_000_000, "h"),
@@ -632,6 +632,16 @@ impl Chart {
         (low, high)
     }
     pub fn summary(&self) -> String {
+        self.named_summary(&self.series.symbol.to_string())
+    }
+    pub(super) fn model_summary(&self) -> String {
+        if self.local_basis().is_some() {
+            self.named_summary("Local CSV")
+        } else {
+            self.summary()
+        }
+    }
+    fn named_summary(&self, name: &str) -> String {
         let (low, high) = self.bounds();
         let open = self.visible()[0].open.to_f64();
         let close = self.latest().close.to_f64();
@@ -642,7 +652,7 @@ impl Chart {
         };
         format!(
             "{} · {} bars at {}\n{} to {}\nOpen {} · close {}{}\nHigh {} · low {}",
-            self.series.symbol,
+            name,
             self.count(),
             self.interval_label(),
             self.label_stamp(&self.visible()[0]),
