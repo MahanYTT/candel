@@ -18,6 +18,25 @@ pub fn stamp(candle: &Candle, tf: Timeframe) -> String {
     date.format(fmt).to_string()
 }
 
+/// Exact decimal from Candel's fixed-point storage. Use on quotes, raw OHLCV
+/// rows and prices quoted as source data. The graph axes may use compact labels.
+pub fn exact(raw: i64, min_fraction: usize) -> String {
+    let v = raw.unsigned_abs();
+    let mut digits = format!("{:08}", v % candel_core::Price::SCALE as u64);
+    while digits.len() > min_fraction.min(8) && digits.ends_with('0') {
+        digits.pop();
+    }
+    let sign = if raw < 0 { "-" } else { "" };
+    let unit = v / candel_core::Price::SCALE as u64;
+    if digits.is_empty() {
+        format!("{sign}{unit}")
+    } else {
+        format!("{sign}{unit}.{digits}")
+    }
+}
+pub fn signed_exact(raw: i64) -> String {
+    format!("{}{}", if raw >= 0 { "+" } else { "" }, exact(raw, 2))
+}
 pub fn price(n: f64) -> String {
     let scale = if n.abs() >= 10. {
         2
@@ -351,10 +370,16 @@ impl Chart {
         *self = fresh;
         missing
     }
-    pub fn prior_close_change(&self, at: usize) -> Option<(f64, f64)> {
-        let previous = self.series.candles.get(at.checked_sub(1)?)?.close.to_f64();
-        let close = self.series.candles.get(at)?.close.to_f64();
-        (previous > 0.).then(|| (close - previous, (close - previous) / previous * 100.))
+    pub fn prior_close_change(&self, at: usize) -> Option<(i64, f64)> {
+        let previous = self.series.candles.get(at.checked_sub(1)?)?.close.raw();
+        let delta = self
+            .series
+            .candles
+            .get(at)?
+            .close
+            .raw()
+            .checked_sub(previous)?;
+        (previous > 0).then(|| (delta, 100. * (delta as f64 / previous as f64)))
     }
     pub fn visible(&self) -> &[Candle] {
         &self.series.candles[self.start..self.end]
@@ -406,11 +431,11 @@ impl Chart {
             self.tf.label(),
             stamp(&self.visible()[0], self.tf),
             stamp(self.latest(), self.tf),
-            price(open),
-            price(close),
+            exact(self.visible()[0].open.raw(), 2),
+            exact(self.latest().close.raw(), 2),
             change,
-            price(high.value),
-            price(low.value)
+            exact(self.series.candles[high.at].high.raw(), 2),
+            exact(self.series.candles[low.at].low.raw(), 2)
         )
     }
     pub fn reposition(&mut self, step: isize, count: usize) {
@@ -937,12 +962,23 @@ mod tests {
         let c = chart();
         assert_eq!(c.prior_close_change(0), None);
         assert_eq!(c.prior_close_change(c.series.candles.len()), None);
-        let p = c.series.candles[0].close.to_f64();
-        let expected = c.series.candles[1].close.to_f64() - p;
+        let p = c.series.candles[0].close.raw();
+        let expected = c.series.candles[1].close.raw() - p;
         assert_eq!(
             c.prior_close_change(1),
-            Some((expected, expected / p * 100.))
+            Some((expected, 100. * (expected as f64 / p as f64)))
         );
+    }
+    #[test]
+    fn exact_display_preserves_original_provider_ticks_without_float_rounding() {
+        assert_eq!(exact(2_345_671_231, 2), "23.45671231");
+        assert_eq!(exact(10_000_000_000, 2), "100.00");
+        assert_eq!(exact(1, 2), "0.00000001");
+        assert_eq!(exact(i64::MAX, 0), "92233720368.54775807");
+        assert_eq!(exact(i64::MIN, 0), "-92233720368.54775808");
+        assert_eq!(exact(10_000_000_000, 0), "100");
+        assert_eq!(signed_exact(-1), "-0.00000001");
+        assert_eq!(signed_exact(1), "+0.00000001");
     }
     #[test]
     fn edit_redo_and_branch_are_atomic() {

@@ -196,7 +196,7 @@ impl Terminal {
             panel = panel
                 .child(bold(format!(
                     "{} {} · {}",
-                    chart::price(q.close.to_f64()),
+                    chart::exact(q.close.raw(), 2),
                     q.currency,
                     q.symbol
                 )))
@@ -209,8 +209,8 @@ impl Terminal {
                     q.daily_change()
                         .map(|(amount, pct)| {
                             format!(
-                                "Against previous close: {:+.4} ({pct:+.2}%)",
-                                amount.to_f64()
+                                "Against previous close: {} ({pct:+.2}%)",
+                                chart::signed_exact(amount.raw())
                             )
                         })
                         .unwrap_or_else(|| {

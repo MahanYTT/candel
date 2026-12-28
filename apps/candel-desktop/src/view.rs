@@ -847,10 +847,11 @@ impl Terminal {
             .unwrap_or_else(|| "Search".into());
         let category = self.chart.as_ref().map(|c| c.series.asset_class.badge());
         let local = self.local_path.is_some();
-        let coinbase = self
+        let source = self
             .listing
             .as_ref()
-            .is_some_and(|h| h.symbol.exchange == "COINBASE");
+            .map(|h| h.symbol.clone())
+            .or_else(|| local.then(|| Symbol::new("LOCAL", "CSV")));
         let choices = [
             Timeframe::Minutes(1),
             Timeframe::Minutes(5),
@@ -933,14 +934,7 @@ impl Terminal {
                             })
                             .map(|(i, tf)| {
                                 let selected = tf == self.timeframe;
-                                let supported = (!local || tf == Timeframe::Days(1))
-                                    && (!coinbase
-                                        || !matches!(
-                                            tf,
-                                            Timeframe::Weeks(_)
-                                                | Timeframe::Hours(4)
-                                                | Timeframe::Minutes(30)
-                                        ));
+                                let supported = source.as_ref().is_some_and(|sym|candel_feed::supports_timeframe(sym,tf));
                                 tab(("interval", i), tf.label().replace('h', "H"), selected)
                                     .h(px(24.))
                                     .px(px(5.5))
@@ -951,12 +945,10 @@ impl Terminal {
                                     })
                                     .when(!supported, |e| e.opacity(0.35))
                                     .on_click(cx.listener(move |s, _, _, cx| {
-                                        if !supported {
-                                            s.desk.notice(
-                                                "This source does not provide that interval.",
-                                            );
-                                        } else if s.listing.is_none() && !local {
+                                        if s.listing.is_none() && !local {
                                             s.desk.notice("Choose a listing first.");
+                                        } else if !supported {
+                                            s.desk.notice("This source does not provide that interval. See Data for supported intervals.");
                                         } else if !selected {
                                             s.load(tf, cx);
                                         }
@@ -1430,7 +1422,7 @@ impl Terminal {
                 panel = panel
                     .child(muted("Historical chart · not a streaming quote"))
                     .child(
-                        bold(price(latest.close.to_f64()))
+                        bold(chart::exact(latest.close.raw(), 2))
                             .font_family("JetBrains Mono")
                             .text_size(px(23.))
                             .line_height(px(30.)),
@@ -1489,7 +1481,7 @@ impl Terminal {
             0.5
         };
         let ink = change
-            .map(|(delta, _)| if delta >= 0. { UP } else { DOWN })
+            .map(|(delta, _)| if delta >= 0 { UP } else { DOWN })
             .unwrap_or(DIM);
         let pair = |label: &'static str, number: Option<f64>| {
             row()
@@ -1531,7 +1523,11 @@ impl Terminal {
                         col()
                             .items_end()
                             .font_family("JetBrains Mono")
-                            .child(bold(price(close)).text_size(px(16.)).line_height(px(19.)))
+                            .child(
+                                bold(chart::exact(last.close.raw(), 2))
+                                    .text_size(px(16.))
+                                    .line_height(px(19.)),
+                            )
                             .child(
                                 div().text_size(px(11.)).text_color(rgb(ink)).child(
                                     change
@@ -1678,6 +1674,60 @@ impl Terminal {
         )
     }
 
+    fn interval_picker(&self, cx: &mut Context<Self>) -> Div {
+        let symbol = self.listing.as_ref().map(|h| h.symbol.clone()).or_else(|| {
+            self.local_path
+                .as_ref()
+                .map(|_| Symbol::new("LOCAL", "CSV"))
+        });
+        let Some(symbol) = symbol else {
+            return col().child(muted(
+                "Select a listing to see the intervals its source supports.",
+            ));
+        };
+        use Timeframe::{
+            Days as D, Hours as H, Minutes as M, Months as Mo, Seconds as S, Weeks as W,
+        };
+        let choices = [
+            S(1),
+            M(1),
+            M(3),
+            M(5),
+            M(15),
+            M(30),
+            M(45),
+            H(1),
+            H(2),
+            H(4),
+            H(6),
+            H(8),
+            H(12),
+            D(1),
+            D(3),
+            W(1),
+            Mo(1),
+        ];
+        col()
+            .gap_1()
+            .child(bold("Supported chart intervals"))
+            .child(
+                row().gap_1().flex_wrap().children(
+                    choices
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(_, tf)| candel_feed::supports_timeframe(&symbol, *tf))
+                        .map(|(i, tf)| {
+                            tab(("data-interval", i), tf.label(), self.timeframe == tf).on_click(
+                                cx.listener(move |s, _, _, cx| {
+                                    if s.timeframe != tf || !s.data_error.is_empty() {
+                                        s.load(tf, cx);
+                                    }
+                                }),
+                            )
+                        }),
+                ),
+            )
+    }
     fn drawer(&self, cx: &mut Context<Self>, height: f32, r: f32) -> Div {
         let active = self.desk.drawer;
         let mut shell = island(r, PANEL).h(px(height)).flex_shrink_0().child(
@@ -1754,6 +1804,7 @@ impl Terminal {
             content=content.child(row().gap_2().flex_wrap().child(button("data-csv","Daily CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
                 .child(button("data-sec","SEC directory",false).on_click(cx.listener(|s,_,_,cx|s.open_directory_file(cx))))
                 .when(self.listing.is_some()||self.local_path.is_some(),|e|e.child(button("data-reload","Reload",false).on_click(cx.listener(|s,_,_,cx|s.load(s.timeframe,cx))))))
+                .child(self.interval_picker(cx))
                 .child(button("drawer-market-access","Market data access",false).on_click(cx.listener(|s,_,w,cx|s.open_market_access(w,cx))))
                 .child(muted("Daily CSV: Date, Open, High, Low, Close, Volume. SEC files provide listings, not prices. Provider coverage and market-data entitlements vary by venue."))
                 .child(muted("Ctrl K   Find market      Ctrl O   Open CSV      Ctrl J   Copilot      Ctrl Z / Y   Undo / redo      Esc   Cancel"));
@@ -1780,11 +1831,11 @@ impl Terminal {
                                 .child(format!(
                                     "{}    {}    {}    {}    {}    {}",
                                     stamp(b, c.tf),
-                                    price(b.open.to_f64()),
-                                    price(b.high.to_f64()),
-                                    price(b.low.to_f64()),
-                                    price(b.close.to_f64()),
-                                    price(b.volume.to_f64())
+                                    chart::exact(b.open.raw(), 2),
+                                    chart::exact(b.high.raw(), 2),
+                                    chart::exact(b.low.raw(), 2),
+                                    chart::exact(b.close.raw(), 2),
+                                    chart::exact(b.volume.0, 0)
                                 ))
                         }));
                 }
@@ -2082,14 +2133,17 @@ impl Terminal {
                                             row()
                                                 .gap(px(1.))
                                                 .child(div().text_color(rgb(0x878787)).child(k))
-                                                .child(price(v.to_f64()))
+                                                .child(chart::exact(v.raw(), 2))
                                         }),
                                     )
                                     .when(width > 620. && !tiny, |e| {
                                         e.child(
                                             change
                                                 .map(|(delta, pct)| {
-                                                    format!("{delta:+.2} ({pct:+.2}% vs prior bar)")
+                                                    format!(
+                                                        "{} ({pct:+.2}% vs prior bar)",
+                                                        chart::signed_exact(delta)
+                                                    )
                                                 })
                                                 .unwrap_or_else(|| "No prior close".into()),
                                         )
