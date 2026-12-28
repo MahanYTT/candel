@@ -66,7 +66,7 @@ impl PriceHistory {
     fn pages(&self) -> usize {
         self.data.bars.len().div_ceil(PAGE)
     }
-    fn range(&self) -> std::ops::Range<usize> {
+    pub(super) fn range(&self) -> std::ops::Range<usize> {
         let end = self.data.bars.len().saturating_sub(self.page * PAGE);
         end.saturating_sub(PAGE)..end
     }

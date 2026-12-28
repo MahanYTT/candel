@@ -156,6 +156,7 @@ pub(super) async fn exercise(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) 
         .update(cx, |s, _, _| s.chart.as_ref().unwrap().end == 2)
         .unwrap());
     qa::capture(handle, cx, "flow-14-historical-replay");
+    crate::observation_export::exercise_replay(handle, cx).await;
     qa::key(handle, cx, "left");
     assert!(handle
         .update(cx, |s, _, _| s.chart.as_ref().unwrap().end == 1)

@@ -841,6 +841,8 @@ impl Terminal {
         if key == "escape" {
             if self.results_open {
                 self.dismiss_search(w, cx);
+            } else if self.export_ui.dismiss() {
+                // No prepared CSV or optional source note is saved on Escape.
             } else if self.layout_ui.dismiss() {
                 // The preview was dismissed without replacing drawings.
             } else if self.setup {
@@ -867,6 +869,24 @@ impl Terminal {
                 "j" => self.toggle_chat(w, cx),
                 "o" if m.shift && !self.results_open && !typing => self.choose_layout(false, w, cx),
                 "s" if !self.results_open && !typing => self.choose_layout(true, w, cx),
+                "e" if m.shift && !self.results_open && !typing => {
+                    self.prepare_export(observation_export::Scope::View, cx)
+                }
+                "enter"
+                    if !self.results_open
+                        && !typing
+                        && self.desk.drawer == Some(Drawer::Data)
+                        && self.export_ui.ready() =>
+                {
+                    self.save_export(
+                        if m.shift {
+                            observation_export::Output::Source
+                        } else {
+                            observation_export::Output::Csv
+                        },
+                        cx,
+                    )
+                }
                 "enter" if !self.results_open && !typing && self.desk.panel == Panel::Objects => {
                     self.apply_layout(cx)
                 }
@@ -2083,6 +2103,7 @@ impl Terminal {
                 .child(button("data-sec","Import listing files",false).on_click(cx.listener(|s,_,_,cx|s.open_directory_file(cx))))
                 .when(self.listing.as_ref().is_some_and(Self::history_allowed)||self.local_path.is_some(),|e|e.child(button("data-reload","Reload history",false).on_click(cx.listener(|s,_,_,cx|s.load(s.timeframe,cx)))))
                 .when(self.listing.as_ref().is_some_and(|h|!Self::history_allowed(h)),|e|e.child(button("data-find-priced","Find priced listing",false).on_click(cx.listener(|s,_,w,cx|s.find_reference_pricing(w,cx))))))
+                .child(self.export_controls(cx))
                 .child(self.interval_picker(cx))
                 .child(button("drawer-market-access","Market data access",false).on_click(cx.listener(|s,_,w,cx|s.open_market_access(w,cx))))
                 .child(muted("CSV: session dates or exact timestamped OHLCV observations, as supplied. Select one SEC JSON or one/both NasdaqTrader symbol TXT files for directory records, not prices. Provider data coverage varies by venue."))

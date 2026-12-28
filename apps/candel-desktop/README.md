@@ -23,13 +23,19 @@ Open **Market data access** (Ctrl+Shift+M) to set a Twelve Data key **for this p
 
 Complete reported OHLCV produces the full workspace. If a stock provider reports valid prices but omits volume for any bar, Candel instead shows a separate OHLC chart with exact inspectable prices and the reported quantities that actually exist. **Not reported** differs from an observed **0**. Volume-dependent studies, full OHLCV drawings and replay are not run on this incomplete dataset. A failed refresh never substitutes another instrument's history. A retained same-instrument snapshot is explicitly marked.
 
-## Bring a CSV
-
 Market data rights depend on your provider agreement and the venue. The app links to [Twelve Data](https://twelvedata.com/) beside its results, charts, quotes and chart-context responses; that attribution is not a license to redistribute the data. See [the provider attribution guide](https://support.twelvedata.com/en/articles/12647398-attribution-rules).
+
+## Bring a CSV
 
 Use `Date,Open,High,Low,Close,Volume` for session dates, or `timestamp_ms,open,high,low,close,volume` for Unix milliseconds. The shared reader also supports explicit Unix seconds/microseconds/nanoseconds and RFC 3339 instants with timezone offsets. Numeric times without a unit are not guessed. See the [feed documentation](../../crates/candel-feed/README.md) for accepted forms.
 
 Session dates have no inferred opening time. UTC observations keep their exact timestamps, including subseconds, even if irregular. When at least three observations have equal spacing, that spacing describes only the imported rows; it does not establish an official interval. No time, price, volume or currency is filled in. The import is bounded to 8 MiB / 50,000 rows. Failed imports keep the prior chart.
+
+## Export only the observations you see
+
+**Data > Prepare visible bars** (Ctrl+Shift+E) freezes the actual chart view. In an OHLC-only view this captures the displayed raw-price page. **Prepare through displayed end** starts at the oldest loaded bar and stops at the last displayed one. Both options exclude future replay bars. The source may still revise its most recent bar: an export does not certify exchange finality. No prices are fetched and nothing is saved until you choose a file.
+
+**Save CSV** (Ctrl+Enter in the prepared Data drawer) writes the six actual observation columns. Session dates stay dates; UTC instants use explicit milliseconds when exact, otherwise nanoseconds. An unreported volume is blank, not zero. The volume-required importer cannot open such a file as an OHLCV chart. **Save source note** (Ctrl+Shift+Enter) separately writes matching JSON with the source, verified identifiers and currency when known, time basis, observation count, and checksum of the exact CSV. The note contains no keys or local input paths; no data is sent anywhere. Choose a new name: existing files are never overwritten. An exported local CSV still carries no verified exchange or trading currency.
 
 ## Work in a chart
 

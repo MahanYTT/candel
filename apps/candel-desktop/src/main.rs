@@ -10,6 +10,7 @@ mod glyphs;
 mod inference;
 mod market_browse;
 mod market_ui;
+mod observation_export;
 mod plot;
 mod price_history;
 #[cfg(feature = "native-qa")]
@@ -96,6 +97,7 @@ struct Terminal {
     router: Arc<MarketRouter>,
     market_ui: market_ui::MarketUi,
     layout_ui: chart_layout::LayoutUi,
+    export_ui: observation_export::ExportUi,
     browse: market_browse::BrowseState,
     search: Entity<TextInput>,
     composer: Entity<TextInput>,
@@ -155,6 +157,7 @@ impl Terminal {
             router: Arc::new(MarketRouter::new()),
             market_ui: market_ui::MarketUi::new(cx),
             layout_ui: chart_layout::LayoutUi::default(),
+            export_ui: observation_export::ExportUi::default(),
             browse: market_browse::BrowseState::new(cx),
             search,
             composer: cx.new(|cx| TextInput::new("Ask about the chart…", cx)),
@@ -714,6 +717,7 @@ impl Terminal {
         }
     }
     fn invalidate(&mut self) {
+        self.export_ui.chart_changed();
         self.cancel();
         self.context = self.context.wrapping_add(1);
         for turn in &mut self.turns {
