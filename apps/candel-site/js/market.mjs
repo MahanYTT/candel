@@ -11,14 +11,40 @@ const cooldown = new Map();
 const cleaner = (v, max=200) => typeof v === 'string' && v.length <= max && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(v) ? v.trim() : '';
 export const textField=cleaner;
 export function providerFailure(code, retryAt) {
-  const cases={401:['key','A valid Twelve Data key is required.'],403:['entitlement','This data is not available to the connected plan.'],404:['not_found','This source has no matching resource.'],429:['limited','The provider is rate-limiting requests. Wait before retrying.'],414:['invalid','The provider rejected the request.']};
+  const cases={418:['limited','The provider is rate-limiting requests. Wait before retrying.'],401:['key','A valid Twelve Data key is required.'],403:['entitlement','This data is not available to the connected plan.'],404:['not_found','This source has no matching resource.'],429:['limited','The provider is rate-limiting requests. Wait before retrying.'],414:['invalid','The provider rejected the request.']};
   const item=cases[code] || (code>=500?['service','The provider is temporarily unavailable.']:['provider','The provider could not return this request.']);
   return error(item[0],item[1],retryAt);
 }
-export function retryAt(header,now=Date.now()) {
-  const n=header!=null && /^\d+$/.test(header)?Number(header):NaN;
-  const val=Number.isFinite(n)?now+n*1000:Date.parse(header || '');
-  return Number.isFinite(val)?Math.min(8640000000000000,Math.max(now,val)):now+60000;
+// Distinguish an upstream deadline from a local retry policy. Keep only a
+// bounded method-family gate, never credentials, queries or user symbols.
+function reportedRetryAt(header,now) {
+  if(typeof header!=='string')return null;
+  const h=header.trim(),max=8640000000000000;
+  if(/^\d+$/.test(h))return Math.min(max,now+Number(h)*1000);
+  // IMF-fixdate and both obsolete HTTP-date formats.
+  if(!/^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT|[A-Za-z]+, \d{2}-[A-Z][a-z]{2}-\d{2} \d\d:\d\d:\d\d GMT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d \d{4})$/.test(h))return null;
+  const date=Date.parse(h);return Number.isFinite(date)?Math.max(now,date):null;
+}
+export function retryAt(header,now=Date.now()) {return reportedRetryAt(header,now)??now+60000;}
+function routeGate(u){
+  let path=u.pathname;
+  if(u.origin===new URL(CB).origin){
+    if(/^\/products\/[^/]+\/candles$/.test(path))path='/products/:id/candles';
+    else if(/^\/products\/[^/]+$/.test(path))path='/products/:id';
+  }
+  return u.origin+':'+(['/','/stocks','/etf','/symbol_search','/quote','/time_series','/products','/products/:id','/products/:id/candles'].includes(path)?path:'other');
+}
+function gateError(gate){
+  const e=providerFailure(gate.code,gate.until);e.providerRetryAt=gate.reported;e.httpStatus=gate.code;return e;
+}
+function failureWithGate(code,header,u,now,gates){
+  const limited=code===418||code===429,reported=reportedRetryAt(header,now);
+  const until=limited?(reported??now+60000):code===503&&reported!==null?reported:0;
+  const key=limited?u.origin:routeGate(u),current=gates.get(key);
+  // Concurrent short failures cannot shorten an observed quiet period.
+  const gate={code,until,reported:(limited||code===503)?reported:null};
+  if(until>now&&(!current||current.until<until))gates.set(key,gate);
+  return gateError(current&&current.until>until&&current.until>now?current:gate);
 }
 // Bound both declared and actually delivered bytes; never buffer an entire
 // same-origin node or external price response before checking its length.
@@ -39,12 +65,15 @@ export async function readBoundedText(res,maxBytes) {
     try{return text+decoder.decode();}catch{throw error('format','Invalid source text encoding.');}
   }finally{rd.releaseLock();}
 }
-export async function fetchSource(url,{key='',signal,kind='json',maxBytes=2_000_000,timeout=8500,fetcher=globalThis.fetch}={}) {
+export async function fetchSource(url,{key='',signal,kind='json',maxBytes=2_000_000,timeout=8500,fetcher=globalThis.fetch,now=Date.now,gates=cooldown}={}) {
   const u=new URL(url), trusted=u.origin===new URL(TD).origin;
   if ((!trusted && u.origin!==new URL(CB).origin) || u.protocol!=='https:' || u.username || u.password || u.searchParams.has('apikey') || (key&&!trusted)) throw error('source','Unrecognized source.');
   if (key && (!cleaner(key,256)||/\s/.test(key))) throw error('key','The key format is invalid.');
-  const held=cooldown.get(u.origin);
-  if(held?.until>Date.now())throw providerFailure(held.code,held.until);
+  for(const scope of [u.origin,routeGate(u)]){
+    const held=gates.get(scope);if(!held)continue;
+    if(held.until>now())throw gateError(held);
+    gates.delete(scope);
+  }
   if(signal?.aborted) throw error('cancelled','Request cancelled.');
   const ac=new AbortController();let timed=false;
   const abort=()=>ac.abort();signal?.addEventListener('abort',abort,{once:true});
@@ -53,14 +82,21 @@ export async function fetchSource(url,{key='',signal,kind='json',maxBytes=2_000_
   if(key)headers.Authorization='apikey '+key;
   try {
     const res=await fetcher(u.href,{method:'GET',headers,signal:ac.signal,mode:'cors',credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
-    if(!res.ok){
-      const retry=res.headers.get('Retry-After');const till=res.status===429||(res.status===503&&retry!==null)?retryAt(retry):0;if(till)cooldown.set(u.origin,{code:res.status,until:till});
-      throw providerFailure(res.status,till);
-    }
+    const hint=res.headers.get('Retry-After');
+    if(!res.ok)throw failureWithGate(res.status,hint,u,now(),gates);
     const text=await readBoundedText(res,maxBytes);
     if(kind==='text')return text;
+    if(kind==='reference'){
+      // An HTTP-200 transfer can still be a rate/service envelope. Conversely,
+      // an incidental Retry-After header alone does not invalidate real CSV.
+      if(!/^\s*\{/.test(text))return text;
+      if(text.length>65536)throw error('format','Expected a stock or ETF reference directory.');
+      let body;try{body=JSON.parse(text);}catch{throw error('format','Expected a stock or ETF reference directory.');}
+      if(body?.status==='error'||Number.isInteger(body?.code))throw failureWithGate(Number(body.code)||400,hint,u,now(),gates);
+      throw error('format','Expected a stock or ETF reference directory.');
+    }
     let data;try{data=parseFinancialJson(text)}catch{throw error('format','The source returned invalid JSON.');}
-    if(data?.status==='error'||(data?.code && !Array.isArray(data))){const code=Number(data.code)||400;const retry=res.headers.get('Retry-After');const until=code===429||(code===503&&retry!==null)?retryAt(retry):0;if(until)cooldown.set(u.origin,{code,until});throw providerFailure(code,until);}
+    if(data?.status==='error'||(data?.code && !Array.isArray(data)))throw failureWithGate(Number(data.code)||400,hint,u,now(),gates);
     return data;
   }catch(e){if(e instanceof MarketError)throw e;if(signal?.aborted)throw error('cancelled','Request cancelled.');throw error(timed?'timeout':'network',timed?'The source did not respond in time.':'Cannot reach the source. Check your connection or try again later.');}
   finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}

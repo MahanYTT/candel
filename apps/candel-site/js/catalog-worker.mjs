@@ -8,17 +8,24 @@ const BACKOFF_MS=60_000;
 // worker's memory; a paused or overnight tab never upgrades stale metadata
 // into a fresh listing claim without an actual refresh.
 export function createDirectoryWorker({fetcher,now=Date.now,post=()=>{}}={}){
-  const store=new Map(),failures=new Map();
+  const store=new Map(),failures=new Map(),gates=new Map();
   let active,lastGroups=[],index=null,blockedUntil=0;
   function describe(){
     const at=now(),loaded=[],failed=[],expired=[];
     for(const kind of ['stocks','etf']){
       const entry=store.get(kind),failure=failures.get(kind);
-      if(entry){
+      if(entry?.expiredSummary){
+        expired.push(entry.expiredSummary);
+      }else if(entry){
         const age=at-entry.asOf;
-        const summary={kind,rows:entry.rows.length,rawRows:entry.rawRows,skipped:entry.skipped,excluded:entry.excluded,asOf:entry.asOf,stale:age<0||age>=FRESH_MS};
+        const summary={kind,rows:entry.rows.length,rawRows:entry.rawRows,skipped:entry.skipped,excluded:entry.excluded,asOf:entry.asOf,stale:age<0||age>=FRESH_MS||Boolean(failure)};
         if(age>=0&&age<=MAX_STALE_MS)loaded.push(summary);
-        else expired.push(summary);
+        else {
+          // A suspended mobile tab should not retain hundreds of thousands of
+          // unusable rows just to explain which reference file has expired.
+          expired.push(summary);store.set(kind,{asOf:entry.asOf,expiredSummary:summary});
+          index=null;lastGroups=[];
+        }
       }
       if(failure)failed.push({kind,...failure});
     }
@@ -43,21 +50,25 @@ export function createDirectoryWorker({fetcher,now=Date.now,post=()=>{}}={}){
       for(const kind of ['stocks','etf']){
         const at=now(),previous=store.get(kind),failure=failures.get(kind);
         if(failure&&failure.retryAt>at)continue;
-        if(!force&&previous&&at>=previous.asOf&&at-previous.asOf<FRESH_MS)continue;
+        const somePaused=[...failures.values()].some(f=>f.retryAt>at);
+        if((!force||somePaused)&&previous&&!previous.expiredSummary&&at>=previous.asOf&&at-previous.asOf<FRESH_MS)continue;
         try{
-          const csv=await fetchSource(new URL(kind+'?format=CSV',TD),{kind:'text',fetcher,maxBytes:kind==='stocks'?48*1024*1024:24*1024*1024,timeout:60000});
+          const csv=await fetchSource(new URL(kind+'?format=CSV',TD),{kind:'reference',fetcher,now,gates,maxBytes:kind==='stocks'?48*1024*1024:24*1024*1024,timeout:60000});
           const record=unpackDirectory(csv,kind,now());
           store.set(kind,record);failures.delete(kind);
           // Release the old flattened index before allocating the other file.
           index=null;lastGroups=[];
         }catch(e){
-          const retryAt=Math.max(now()+BACKOFF_MS,Number.isFinite(e.retryAt)?e.retryAt:0);
-          failures.set(kind,{message:e instanceof MarketError?e.message:'Reference directory unavailable.',code:e.code||'unavailable',retryAt});
+          const checked=now(),providerRetryAt=Number.isSafeInteger(e.providerRetryAt)?e.providerRetryAt:null;
+          const retryAt=Math.max(checked+BACKOFF_MS,Number.isFinite(e.retryAt)?e.retryAt:0);
+          const safeMessage=e instanceof MarketError?e.message:'Reference directory unavailable.';
+          const message=providerRetryAt!==null?safeMessage+' Earliest provider retry: '+new Date(providerRetryAt).toISOString()+'.':safeMessage;
+          failures.set(kind,{message,code:e.code||'unavailable',status:e.httpStatus??null,retryAt,providerRetryAt});
           // Respect provider-wide throttles for both reference endpoints.
           if(e.code==='limited'){
             blockedUntil=retryAt;
             for(const other of ['stocks','etf']){if(other!==kind&&!store.has(other)&&!failures.has(other))
-              failures.set(other,{message:'Provider rate limit in effect. Wait before refreshing.',code:'limited',retryAt});}
+              failures.set(other,{message,code:'limited',status:e.httpStatus??null,retryAt,providerRetryAt});}
             break;
           }
         }
