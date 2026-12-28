@@ -58,11 +58,45 @@ impl DirectoryQuery {
         }
     }
 }
+fn listing(h: candel_feed::SearchHit) -> Value {
+    use candel_feed::ReferenceProvider;
+    let price_candidate = h.market_provider_id();
+    // A provider label is not evidence for a MIC, currency, instrument type,
+    // a price source, or its entitlement. SEC venue names can be four letters.
+    let mic = match h.reference_provider {
+        Some(ReferenceProvider::TwelveData | ReferenceProvider::Twse)
+            if h.symbol.exchange.len() == 4
+                && h.symbol
+                    .exchange
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) =>
+        {
+            Some(h.symbol.exchange.as_str())
+        }
+        _ => None,
+    };
+    let kind = match h.reference_provider {
+        Some(ReferenceProvider::TwelveData) if !h.kind.trim().is_empty() => Some(h.kind.as_str()),
+        Some(ReferenceProvider::Twse) if matches!(h.kind.as_str(), "Common Stock" | "ETF") => {
+            Some(h.kind.as_str())
+        }
+        _ => None,
+    };
+    json!({"symbol":h.symbol.ticker,"exchange":h.exchange_name,"mic_code":mic,"name":h.name,
+        "currency":h.currency,"instrument_type":kind,"reference_source":h.source,
+        "reference_provider":h.reference_provider,"market_provider":price_candidate})
+}
 pub(crate) async fn listings(
     State(state): State<AppState>,
     Query(q): Query<DirectoryQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let kind = q.validate()?;
+    let _slot = state.directory_slots.try_acquire().map_err(|_| {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            "directory is busy; wait for an existing request to complete".to_owned(),
+        )
+    })?;
     let query = q.q.trim();
     let data = state
         .router
@@ -112,12 +146,7 @@ pub(crate) async fn listings(
         .page
         .checked_add(1)
         .filter(|p| p.saturating_mul(data.page_size) < data.total);
-    let listings:Vec<_>=data.hits.into_iter().map(|h|{
-        let has_provider_identity=h.kind!="SEC directory";
-        json!({"symbol":h.symbol.ticker,"exchange":h.exchange_name,"mic_code":if has_provider_identity{Some(h.symbol.exchange)}else{None},
-          "name":h.name,"currency":h.currency,"instrument_type":if has_provider_identity{Some(h.kind)}else{None},
-          "reference_source":h.source})
-    }).collect();
+    let listings: Vec<_> = data.hits.into_iter().map(listing).collect();
     Ok(Json(
         json!({"schema_version":1,"source":"node_reference_catalog","kind":q.kind,"query":query,"scope":data.scope,
         "page":data.page,"page_size":data.page_size,"total":data.total,"previous_page":previous,"next_page":next,
@@ -128,6 +157,35 @@ pub(crate) async fn listings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typed_reference_only_rows_do_not_claim_prices_or_invent_mics_or_classes() {
+        use candel_core::Symbol;
+        use candel_feed::{ReferenceProvider, SearchHit};
+        let base = SearchHit {
+            reference_provider: Some(ReferenceProvider::TwelveData),
+            symbol: Symbol::new("XNAS", "TEST"),
+            exchange_name: "NASDAQ".into(),
+            kind: "Common Stock".into(),
+            currency: Some("USD".into()),
+            name: String::new(),
+            source: "display label".into(),
+        };
+        let tradable = listing(base.clone());
+        assert_eq!(tradable["market_provider"], "twelve");
+        assert_eq!(tradable["name"], "");
+        let mut no_unit = base.clone();
+        no_unit.currency = None;
+        assert_eq!(listing(no_unit)["market_provider"], "reference");
+        let mut sec = base.clone();
+        sec.reference_provider = Some(ReferenceProvider::Sec);
+        sec.symbol.exchange = "NYSE".into();
+        let r = listing(sec);
+        assert_eq!(r["market_provider"], "reference");
+        assert!(r["mic_code"].is_null() && r["instrument_type"].is_null());
+        let mut unknown = base;
+        unknown.reference_provider = None;
+        assert!(listing(unknown)["market_provider"].is_null());
+    }
     #[test]
     fn request_bounds_are_checked_before_directory_access() {
         let mut q = DirectoryQuery {

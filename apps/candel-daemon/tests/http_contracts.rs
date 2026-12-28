@@ -657,6 +657,11 @@ async fn public_demo_aapl_history_and_offline_restart_are_the_same_provider_bars
     assert_eq!(all["page"], 0);
     assert_eq!(all["listings"].as_array().unwrap().len(), 1);
     assert_eq!(all["universe_complete"], false);
+    assert!(all["listings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|h| h.get("market_provider").is_some() && h.get("reference_provider").is_some()));
     assert!(all["total"].as_u64().unwrap() > 1);
     let snapshot = all["snapshot_id"]
         .as_str()
