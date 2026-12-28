@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "candel-ai"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-backtest",
  "candel-compute",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "candel-alpha"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "serde",
@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "candel-auth"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "base64 0.22.1",
  "candel-store",
@@ -890,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "candel-backtest"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "candel-script",
@@ -902,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "candel-broker"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "reqwest",
  "serde",
@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "candel-cli"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-alpha",
  "candel-backtest",
@@ -932,7 +932,7 @@ dependencies = [
 
 [[package]]
 name = "candel-compute"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "serde",
@@ -940,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "candel-core"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "schemars 0.8.22",
  "serde",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "candel-daemon"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "axum",
  "candel-ai",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "candel-desktop"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "candel-exec"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "serde",
@@ -1026,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "candel-feed"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "chrono",
@@ -1047,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "candel-fix"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "serde",
@@ -1057,7 +1057,7 @@ dependencies = [
 
 [[package]]
 name = "candel-intel"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "serde",
@@ -1065,7 +1065,7 @@ dependencies = [
 
 [[package]]
 name = "candel-lake"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "rayon",
@@ -1076,7 +1076,7 @@ dependencies = [
 
 [[package]]
 name = "candel-macro"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "serde",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "candel-options"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "serde",
@@ -1094,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "candel-orderflow"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "reqwest",
@@ -1105,7 +1105,7 @@ dependencies = [
 
 [[package]]
 name = "candel-render"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "bytemuck",
  "candel-core",
@@ -1114,7 +1114,7 @@ dependencies = [
 
 [[package]]
 name = "candel-script"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "serde",
@@ -1124,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "candel-store"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "thiserror 2.0.21",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "candel-stream"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "candel-exec",
@@ -1143,7 +1143,7 @@ dependencies = [
 
 [[package]]
 name = "candel-sync"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "base64 0.22.1",
  "candel-core",
@@ -1155,7 +1155,7 @@ dependencies = [
 
 [[package]]
 name = "candel-wasm"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-core",
  "serde",
@@ -1164,7 +1164,7 @@ dependencies = [
 
 [[package]]
 name = "candel-web-wasm"
-version = "6.1.0"
+version = "6.2.0-dev.1"
 dependencies = [
  "candel-alpha",
  "candel-backtest",
