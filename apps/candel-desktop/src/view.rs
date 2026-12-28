@@ -104,17 +104,32 @@ pub(super) fn input(entity: &Entity<TextInput>, window: &Window, cx: &App) -> Di
 }
 
 impl Terminal {
-    fn load_directory_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn import_listing_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
         self.results_open = true;
+        self.directory.stop();
         self.matches.clear();
-        self.active_match = None;
         self.match_rows.clear();
+        self.active_match = None;
+        self.match_page = 0;
+        self.last_query.clear();
         self.search_warning = None;
-        self.search_note = "Loading the selected local listing file.".into();
+        let inputs = paths.len();
+        if inputs > 2 {
+            self.search_note="Select one SEC JSON file, or one or both complementary NasdaqTrader TXT files. Your previous directory is unchanged.".into();
+            cx.notify();
+            return;
+        }
+        self.search_note = format!(
+            "Reading {inputs} selected local listing file{}.",
+            if inputs == 1 { "" } else { "s" }
+        );
         let router = self.router.clone();
         let job = self.runtime.spawn(async move {
             router
-                .load_sec_directory(&path)
+                .load_listing_directories(&paths)
                 .await
                 .map_err(|e| e.to_string())
         });
@@ -123,12 +138,11 @@ impl Terminal {
         cx.spawn(async move|entity,cx|{
             let result=job.await.unwrap_or_else(|_|Err("Directory import interrupted.".into()));
             let _=entity.update(cx,|this,cx|{
-                if this.directory.finish(id){
-                    this.search_note=match result{
-                        Ok(count)=>{this.imported_directory=true;this.file_browse_mode();this.invalidate_catalog(cx);format!("Imported {count} listings for this session. Search by company or ticker.")},
-                        Err(err)=>err
-                    };cx.notify();
-                }
+                if !this.directory.finish(id){return;}
+                this.search_note=match result{
+                    Ok(count)=>{this.imported_directory=true;this.file_browse_mode();this.invalidate_catalog(cx);format!("Imported {count} listing records from {inputs} file{} for this session. Search by company, ticker or venue.",if inputs==1{""}else{"s"})},
+                    Err(err)=>format!("Directory import failed. Your previous directory is unchanged. {err}")
+                };cx.notify();
             });
         }).detach();
     }
@@ -193,20 +207,18 @@ impl Terminal {
     pub(super) fn open_directory_file(&mut self, cx: &mut Context<Self>) {
         #[cfg(feature = "native-qa")]
         if let Some(path) = self.qa_files.as_ref().map(|f| f.sec.clone()) {
-            self.load_directory_path(path, cx);
+            self.import_listing_paths(vec![path], cx);
             return;
         }
         let response = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
-            prompt: Some("Open SEC JSON or NasdaqTrader TXT".into()),
+            multiple: true,
+            prompt: Some("Open one SEC JSON or one/both NasdaqTrader TXT files".into()),
         });
         cx.spawn(async move |entity, cx| match response.await {
             Ok(Ok(Some(paths))) => {
-                if let Some(path) = paths.into_iter().next() {
-                    let _ = entity.update(cx, |this, cx| this.load_directory_path(path, cx));
-                }
+                let _ = entity.update(cx, |this, cx| this.import_listing_paths(paths, cx));
             }
             Ok(Ok(None)) => {}
             _ => {
@@ -430,7 +442,7 @@ impl Terminal {
                 row()
                     .gap_2()
                     .child(
-                        button("sec-file", "Import listing file", false)
+                        button("sec-file", "Import listing files", false)
                             .when(!self.imported_directory, |e| {
                                 e.track_focus(&self.modal_last)
                             })
@@ -2031,12 +2043,12 @@ impl Terminal {
             .gap_2();
         if key == Drawer::Data {
             content=content.child(row().gap_2().flex_wrap().child(button("data-csv","OHLCV CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
-                .child(button("data-sec","Import listing file",false).on_click(cx.listener(|s,_,_,cx|s.open_directory_file(cx))))
+                .child(button("data-sec","Import listing files",false).on_click(cx.listener(|s,_,_,cx|s.open_directory_file(cx))))
                 .when(self.listing.as_ref().is_some_and(Self::history_allowed)||self.local_path.is_some(),|e|e.child(button("data-reload","Reload history",false).on_click(cx.listener(|s,_,_,cx|s.load(s.timeframe,cx)))))
                 .when(self.listing.as_ref().is_some_and(|h|!Self::history_allowed(h)),|e|e.child(button("data-find-priced","Find priced listing",false).on_click(cx.listener(|s,_,w,cx|s.find_reference_pricing(w,cx))))))
                 .child(self.interval_picker(cx))
                 .child(button("drawer-market-access","Market data access",false).on_click(cx.listener(|s,_,w,cx|s.open_market_access(w,cx))))
-                .child(muted("CSV: session dates or exact timestamped OHLCV observations, as supplied. SEC JSON and NasdaqTrader symbol TXT contain directory records, not prices. Provider data coverage varies by venue."))
+                .child(muted("CSV: session dates or exact timestamped OHLCV observations, as supplied. Select one SEC JSON or one/both NasdaqTrader symbol TXT files for directory records, not prices. Provider data coverage varies by venue."))
                 .child(muted("Alt R: replay · Ctrl S: save layout · Ctrl Shift O: open layout · Ctrl Enter: apply preview"))
                 .child(muted("Ctrl K: find · Ctrl O: CSV · Ctrl J: Copilot · Alt D: details · Ctrl Shift M: market access · Ctrl Z / Y: undo / redo · Esc: cancel"));
         } else if let Some(c) = &self.chart {
