@@ -483,13 +483,31 @@ async fn self_hosted_pages_and_every_browser_module_are_served_with_their_actual
 async fn public_demo_aapl_history_and_offline_restart_are_the_same_provider_bars() {
     let dir = Scratch::new();
     let n = Node::start(&dir.0, true).await;
-    let provider = ok(n.get(HISTORY)).await;
+    // Select the exchange segment reported by the provider's current catalog.
+    // The operator MIC and the listing's segment MIC are not interchangeable.
+    let directory = ok(n.get("/api/v1/search?q=AAPL&limit=120")).await;
+    let selected = directory["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["symbol"]["ticker"] == "AAPL"
+                && r["exchange_name"] == "NASDAQ"
+                && r["currency"] == "USD"
+                && r["kind"] == "Common Stock"
+        })
+        .expect("current USD NASDAQ AAPL listing");
+    let mic = selected["symbol"]["exchange"].as_str().unwrap();
+    assert!(mic.len() == 4 && mic.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let history =
+        format!("/api/v1/market/history?exchange={mic}&ticker=AAPL&tf=1D&limit=5&currency=USD");
+    let provider = ok(n.get(&history)).await;
     assert_eq!(provider["schema_version"], 1);
     assert_eq!(provider["source"], "provider");
     assert_eq!(provider["provider"], "Twelve Data");
     assert_eq!(provider["listing"]["symbol"], "AAPL");
     assert_eq!(provider["listing"]["currency"], "USD");
-    assert_eq!(provider["listing"]["mic_code"], "XNAS");
+    assert_eq!(provider["listing"]["mic_code"], mic);
     assert_eq!(provider["interval"], "1day");
     assert!(provider["saved_at_ms"].as_i64().is_some_and(|v| v > 0));
     let bars = provider["bars"].as_array().unwrap();
@@ -510,8 +528,8 @@ async fn public_demo_aapl_history_and_offline_restart_are_the_same_provider_bars
     }
     drop(n);
     let n = Node::start(&dir.0, false).await;
-    expect(n.get(HISTORY), StatusCode::SERVICE_UNAVAILABLE).await;
-    let cached = ok(n.get(&format!("{HISTORY}&source=cache"))).await;
+    expect(n.get(&history), StatusCode::SERVICE_UNAVAILABLE).await;
+    let cached = ok(n.get(&format!("{history}&source=cache"))).await;
     assert_eq!(cached["source"], "local_cache");
     for key in [
         "schema_version",
@@ -528,7 +546,7 @@ async fn public_demo_aapl_history_and_offline_restart_are_the_same_provider_bars
     expect(
         n.get(&format!(
             "{}&source=cache",
-            HISTORY.replace("currency=USD", "currency=GBp")
+            history.replace("currency=USD", "currency=GBp")
         )),
         StatusCode::NOT_FOUND,
     )
