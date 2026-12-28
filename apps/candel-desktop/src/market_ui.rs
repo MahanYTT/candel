@@ -470,6 +470,12 @@ impl Terminal {
     }
     fn twse_panel(&self, cx: &mut Context<Self>) -> Div {
         let state = &self.market_ui;
+        // Link the actual dated edition, not invariably the slower OAS mirror.
+        let edition = state
+            .twse
+            .as_ref()
+            .map(|q| q.published().resource_url)
+            .unwrap_or(candel_feed::TWSE_DATASET_URL);
         let verify = self
             .equity_listing()
             .is_some_and(candel_feed::twse_openfigi_eligible);
@@ -484,7 +490,7 @@ impl Terminal {
             pane = pane.child(muted(format!("Reported session activity · {}", q.currency)));
             pane=pane.child(bold(format!("{} {} · {}",q.close_decimal,q.currency,q.symbol)))
                 .child(muted(format!("Trading session {} (Asia/Taipei) · {}",q.session_date,q.mic_code)))
-                .child(muted(prices)).child(muted(activity))
+                .child(muted(q.source_label())).child(muted(prices)).child(muted(activity))
                 .child(muted(format!("Source snapshot retrieved {}. No minute price or prior close is provided by this source.",timestamp(q.received_at_s))));
         }
         if let Some(NativeClose::Verified(ref verified)) = state.twse {
@@ -569,9 +575,10 @@ impl Terminal {
             row()
                 .gap_2()
                 .flex_wrap()
-                .child(button("twse-source", "Official dataset ↗", false).on_click(
-                    cx.listener(|_, _, _, cx| cx.open_url(candel_feed::TWSE_DATASET_URL)),
-                ))
+                .child(
+                    button("twse-source", "Official dataset ↗", false)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.open_url(edition))),
+                )
                 .child(button("twse-license", "Data license ↗", false).on_click(
                     cx.listener(|_, _, _, cx| cx.open_url(candel_feed::TWSE_LICENSE_URL)),
                 )),
