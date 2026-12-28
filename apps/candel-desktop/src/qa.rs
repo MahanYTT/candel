@@ -410,6 +410,12 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
         std::env::var_os("TWELVE_DATA_API_KEY").is_none(),
         "run this isolated tests with provider key unset"
     );
+    if let Some(phase) =
+        std::env::args().find_map(|s| s.strip_prefix("--qa-watch=").map(str::to_owned))
+    {
+        watch_restart_flow(handle, cx, &phase).await;
+        return;
+    }
     let dir = PathBuf::from("target/native-v3-qa/inputs");
     std::fs::create_dir_all(&dir).unwrap();
     let csv = dir.join("QA_FIXTURE.csv");
@@ -436,7 +442,7 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
         "QAFIX",
         "Nasdaq"
     ])];
-    for n in 1..=25 {
+    for n in 1..=65 {
         instruments.push(serde_json::json!([
             1000 + n,
             format!("Paging Fixture {n:02} Corporation"),
@@ -674,10 +680,91 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
     until(
         handle,
         cx,
-        |a, _, _| a.search_note.starts_with("Imported 26"),
+        |a, _, _| a.search_note.starts_with("Imported 66"),
         "local index import",
     )
     .await;
+    // Stock browsing and search are separate request lanes. Read imported labels only; never
+    // request prices, classify SEC issuer associations as ETFs, or use incomplete page counts.
+    handle
+        .update(cx, |a, _, cx| a.set_market_filter(0, cx))
+        .unwrap();
+    until(
+        handle,
+        cx,
+        |a, _, _| !a.browse.qa_pending() && a.browse.qa_page().is_some(),
+        "open 66-row local directory",
+    )
+    .await;
+    handle
+        .update(cx, |a, w, cx| {
+            let p = a.browse.qa_page().unwrap();
+            assert_eq!(
+                (p.total, p.page, p.page_size, p.hits.len()),
+                (66, 0, 32, 32)
+            );
+            assert_eq!(p.scope, "your imported SEC directory");
+            assert!(
+                p.warning.is_none() && a.browse.qa_error().is_empty() && a.fetch.task.is_none()
+            );
+            a.browse
+                .jump
+                .update(cx, |box_, cx| box_.replace_text_in_range(None, "3", w, cx));
+            a.jump_catalog_page(w, cx);
+        })
+        .unwrap();
+    until(
+        handle,
+        cx,
+        |a, _, _| !a.browse.qa_pending() && a.browse.qa_page().is_some_and(|p| p.page == 2),
+        "jump directly to last imported page",
+    )
+    .await;
+    handle
+        .update(cx, |a, w, cx| {
+            let p = a.browse.qa_page().unwrap();
+            assert_eq!(p.hits.len(), 2);
+            assert!(p.hits.iter().any(|h| h.symbol.ticker == "QASET65"));
+            a.browse.jump.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "4", w, cx)
+            });
+            a.jump_catalog_page(w, cx);
+            assert!(!a.browse.qa_pending() && a.browse.qa_error().contains("outside"));
+            assert_eq!(a.browse.qa_page().unwrap().page, 2);
+        })
+        .unwrap();
+    capture(handle, cx, "flow-11-directory-last-page");
+    for filter in [1, 2] {
+        handle
+            .update(cx, |a, _, cx| a.set_market_filter(filter, cx))
+            .unwrap();
+        until(
+            handle,
+            cx,
+            |a, _, _| {
+                !a.browse.qa_pending()
+                    && a.browse.qa_page().is_some_and(|p| {
+                        p.total == 0
+                            && p.warning
+                                .as_deref()
+                                .is_some_and(|w| w.contains("does not report instrument types"))
+                    })
+            },
+            "unknown SEC types stay explicitly unknown",
+        )
+        .await;
+    }
+    handle
+        .update(cx, |a, _, cx| {
+            assert!(
+                a.chart
+                    .as_ref()
+                    .is_some_and(|c| c.series.symbol.exchange == "LOCAL")
+                    && a.fetch.task.is_none()
+            );
+            a.set_market_filter(4, cx);
+        })
+        .unwrap();
     // Use only the local directory. Hold the original result's hitbox through an edit:
     // accepting a vanished row must never change the selected instrument or chart.
     fill(handle, cx, false, "QAFIX");
@@ -728,8 +815,8 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
     until(
         handle,
         cx,
-        |a, _, _| a.matches.len() == 25,
-        "all 25 local matches visible to paging",
+        |a, _, _| a.matches.len() == 65,
+        "all 65 local matches visible to paging",
     )
     .await;
     for _ in 0..23 {
@@ -858,4 +945,110 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
         })
         .unwrap();
     std::fs::write(dir.join(if std::env::args_os().any(|a|a=="--compact"){"flow-compact-pass.txt"}else{"flow-regular-pass.txt"}),"first-start, CSV, keys, drawing/cancel, pan/zoom, overlay, offline directory, no-data recovery, compact, typeahead, stale rows, paging, session credential mask").unwrap();
+}
+
+// This QA-only driver keeps the same isolated data directory across four *different native
+// processes*. A single in-memory read/write check cannot prove the desktop actually reopens a pin.
+async fn watch_restart_flow(handle: WindowHandle<Terminal>, cx: &mut AsyncApp, phase: &str) {
+    let path = std::env::var_os("CANDEL_DATA_DIR")
+        .map(PathBuf::from)
+        .expect("a QA data directory is required");
+    assert!(
+        path.is_absolute() && path.file_name().is_some_and(|n| n == "qa-watch-restarts"),
+        "refuse non-QA watch storage"
+    );
+    let fixtures: Vec<_> = [("XLON", "GBp"), ("XLON", "GBP"), ("XETR", "EUR")]
+        .into_iter()
+        .map(|(venue, unit)| SearchHit {
+            symbol: Symbol::new(venue, "QA_FIXTURE"),
+            name: "Synthetic watch-restart identity, no price".into(),
+            exchange_name: venue.into(),
+            kind: "QA fixture".into(),
+            currency: Some(unit.into()),
+            source: "Disposable offline restart regression only".into(),
+        })
+        .collect();
+    let expected: &[usize] = match phase {
+        "seed" | "empty" => &[],
+        "remove" => &[0, 1, 2],
+        "clear" => &[0, 2],
+        _ => panic!("unknown QA watch phase"),
+    };
+    until(
+        handle,
+        cx,
+        |a, _, _| !a.watch_busy,
+        "load watchlist in a new native process",
+    )
+    .await;
+    handle
+        .update(cx, |a, _, _| {
+            assert!(
+                a.chart.is_none() && a.fetch.task.is_none(),
+                "reopening a pin must not request or invent prices"
+            );
+            assert_eq!(
+                a.watch.len(),
+                expected.len(),
+                "unexpected persistent watchlist length"
+            );
+            for i in expected {
+                assert!(
+                    a.watch
+                        .iter()
+                        .any(|x| watchlist::same_listing(x, &fixtures[*i])),
+                    "missing exact venue/currency after restart"
+                );
+            }
+        })
+        .unwrap();
+    let actions: &[usize] = match phase {
+        "seed" => &[0, 1, 2],
+        "remove" => &[1],
+        "clear" => &[0, 2],
+        _ => &[],
+    };
+    for i in actions {
+        handle
+            .update(cx, |a, _, cx| {
+                a.listing = Some(fixtures[*i].clone());
+                a.watch_toggle(cx);
+            })
+            .unwrap();
+        until(
+            handle,
+            cx,
+            |a, _, _| !a.watch_busy,
+            "persist exact native pin via real watch path",
+        )
+        .await;
+    }
+    let final_set: &[usize] = match phase {
+        "seed" => &[0, 1, 2],
+        "remove" => &[0, 2],
+        _ => &[],
+    };
+    handle
+        .update(cx, |a, _, cx| {
+            a.set_market_filter(4, cx);
+            assert!(a.chart.is_none() && a.fetch.task.is_none() && !a.browse.qa_pending());
+            assert_eq!(a.watch.len(), final_set.len(), "failed native watch update");
+            for i in final_set {
+                assert!(a
+                    .watch
+                    .iter()
+                    .any(|x| watchlist::same_listing(x, &fixtures[*i])));
+            }
+        })
+        .unwrap();
+    let evidence = PathBuf::from("target/native-v3-qa");
+    std::fs::create_dir_all(&evidence).unwrap();
+    std::fs::write(
+        evidence.join(format!("watch-{phase}-pass.txt")),
+        format!(
+            "separate native process; {phase}; {} exact identities; no quote or history request",
+            final_set.len()
+        ),
+    )
+    .unwrap();
 }

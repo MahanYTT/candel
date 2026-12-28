@@ -12,21 +12,23 @@ $base = [System.IO.Path]::GetFullPath($EvidenceDir)
 $run = Join-Path $base ([guid]::NewGuid().ToString('N'))
 [void][System.IO.Directory]::CreateDirectory($run)
 $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-$modes = if ($Flows) { @('regular','compact') } else { @('production') }
+$modes = if ($Flows) { @('regular','compact','watch-seed','watch-remove','watch-clear','watch-empty') } else { @('production') }
 foreach ($mode in $modes) {
+    $watchPhase = $mode.StartsWith('watch-')
+    $phase=if($watchPhase){$mode.Substring(6)}else{''}
     $out = Join-Path $run $mode
     [void][System.IO.Directory]::CreateDirectory($out)
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $exe
     $info.WorkingDirectory = $out
-    $info.Arguments = if ($Flows) { "--verify-native --flow --$mode" } else { '--verify-native' }
+    $info.Arguments = if ($watchPhase) { "--verify-native --flow --qa-watch=$phase" } elseif ($Flows) { "--verify-native --flow --$mode" } else { '--verify-native' }
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
     $info.RedirectStandardError = $true
     $info.RedirectStandardOutput = $true
     # Change only the child's environment. Never inspect a credential or user's Candel profile.
-    $info.EnvironmentVariables['CANDEL_DATA_DIR'] = Join-Path $out 'data'
+    $info.EnvironmentVariables['CANDEL_DATA_DIR'] = if ($watchPhase) { Join-Path $run 'qa-watch-restarts' } else { Join-Path $out 'data' }
     foreach ($name in @('TWELVE_DATA_API_KEY','CANDEL_UPSTREAM_SYMBOL','SEC_USER_AGENT',
                          'CANDEL_SEC_USER_AGENT','OPENAI_API_KEY','ANTHROPIC_API_KEY',
                          'GEMINI_API_KEY','OPENROUTER_API_KEY','OLLAMA_HOST')) {
@@ -51,11 +53,15 @@ foreach ($mode in $modes) {
         [IO.File]::WriteAllText((Join-Path $out 'stdout.txt'), $stdout.GetAwaiter().GetResult())
         if ($proc.ExitCode -ne 0) { throw "Hidden native $mode verification exited $($proc.ExitCode). See $out." }
     } finally { $proc.Dispose() }
-    if ($Flows) {
+    if ($watchPhase) {
+        $path=Join-Path $out "target/native-v3-qa/watch-$phase-pass.txt"
+        if (-not(Test-Path -LiteralPath $path -PathType Leaf)){throw "No cross-process watchlist assertion for $phase."}
+        Write-Output ("Watchlist "+(Get-Content -LiteralPath $path -Raw).Trim())
+    } elseif ($Flows) {
         $marker = Join-Path $out "target/native-v3-qa/inputs/flow-$mode-pass.txt"
         if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "Flow assertions did not complete for $mode." }
         $frames = @(Get-ChildItem -LiteralPath (Join-Path $out "target/native-v3-qa/$mode") -Filter 'flow-*.png' -File)
-        if ($frames.Count -lt 10) { throw "Missing offscreen frames for $mode." }
+        if ($frames.Count -lt 11) { throw "Missing offscreen frames for $mode." }
         foreach ($frame in $frames) {
             $stream = [IO.File]::OpenRead($frame.FullName)
             try {
