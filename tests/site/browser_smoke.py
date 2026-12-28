@@ -30,13 +30,31 @@ def fixtures(route,tracked):
     if u.path=='/symbol_search':
         data=[instrument('ASML','Fixture Amsterdam','XAMS','Euronext','EUR'),instrument('ASML','Fixture US','XNGS','NASDAQ','USD')] if params.get('symbol')==['ASML'] else []
     elif u.path=='/time_series':
-        assert 'apikey' not in params
+        assert 'apikey' not in params and params.get('adjust')==['none']
         if not req.headers.get('authorization'):return route.fulfill(status=401,headers=headers,content_type='application/json',body='{}')
         mic=params['mic_code'][0];cur='EUR' if mic=='XAMS' else 'USD';x='Euronext' if mic=='XAMS' else 'NASDAQ';tf=params['interval'][0]
         intraday=tf not in ('1day','1week');rows=[{'datetime':'2026-03-16'+(' 09:00:00' if intraday else ''),'open':'25.9','high':'27','low':'25.5','close':'26.75','volume':None}]
         return route.fulfill(headers=headers,content_type='application/json',body=json.dumps({'meta':{'symbol':'ASML','type':'Common Stock','mic_code':mic,'currency':cur,'interval':tf,'exchange':x,'exchange_timezone':'Europe/Amsterdam'},'values':rows}))
-    elif u.path.endswith('/candles'):return route.fulfill(headers=headers,content_type='application/json',body=json.dumps([[1773392400,90,120,105,110.50,3],[1773396000,100,130,110,125.25,4]]))
-    elif u.path=='/products':return route.fulfill(headers=headers,content_type='application/json',body=json.dumps([{'id':'ETH-USD','base_currency':'ETH','quote_currency':'USD','display_name':'Ethereum / USD','status':'online'}]))
+    elif re.fullmatch(r'/products/(BTC|ETH)-USD',u.path):
+        product=u.path.rsplit('/',1)[1]
+        return route.fulfill(headers=headers,content_type='application/json',body=json.dumps({'id':product,'base_currency':product.split('-')[0],'quote_currency':'USD','status':'online','trading_disabled':False}))
+    elif re.fullmatch(r'/products/(BTC|ETH)-USD/candles',u.path):
+        from datetime import datetime
+        def epoch(raw):
+            return float(raw) if re.fullmatch(r'[+-]?\d+(?:\.\d+)?',raw) else datetime.fromisoformat(raw.replace('Z','+00:00')).timestamp()
+        step=int(params['granularity'][0])
+        assert step in (60,300,900,3600,21600,86400)
+        if 'start' in params and 'end' in params:
+            start,end=epoch(params['start'][0]),epoch(params['end'][0])
+        else:
+            # Supports the previous API caller as well. The contract test separately requires explicit bounds.
+            from time import time
+            end=time();start=end-240*step
+        last=(int(end)//step-1)*step
+        assert start<=last-step and last<=end
+        bars=[[last,100,130,110,125.25,4],[last-step,90,120,105,110.50,3]]
+        return route.fulfill(headers=headers,content_type='application/json',body=json.dumps(bars))
+    elif u.path=='/products':return route.fulfill(headers=headers,content_type='application/json',body=json.dumps([{'id':'ETH-USD','base_currency':'ETH','quote_currency':'USD','display_name':'Ethereum / USD','status':'online','trading_disabled':False}]))
     elif u.path in ('/stocks','/etf'):
         hd='symbol;name;currency;exchange;mic_code;country;type\n'
         csv_text=hd+'\n'.join(f'S{i};Fixture Co {i};USD;TEST;XEXA;Example;Common Stock' for i in range(125))
