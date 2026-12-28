@@ -312,10 +312,49 @@ pub(crate) fn search_catalogs(
     } else {
         books[0].book.label()
     };
-    let mut hits = Vec::new();
-    let mut unknown = 0;
-    for book in books {
-        unknown += book.add_matches(query, &mut hits);
+    let mut warnings = notices;
+    let collect = |q: &Query| {
+        let mut found = Vec::new();
+        let hidden = books
+            .iter()
+            .map(|b| b.add_matches(q, &mut found))
+            .sum::<usize>();
+        (found, hidden)
+    };
+    let (mut hits, mut unknown) = collect(query);
+    if hits.is_empty() && unknown == 0 {
+        let mut groups = Vec::new();
+        let mut unresolved = 0;
+        for spelling in query.hk_candidates() {
+            if let Ok(q) = Query::parse(&format!("XHKG:{spelling}")) {
+                let (alternates, hidden) = collect(&q);
+                unresolved += hidden;
+                if !alternates.is_empty() {
+                    groups.push((spelling, alternates));
+                }
+            }
+        }
+        if groups.len() == 1 && unresolved == 0 && books.len() == 2 {
+            let (spelling, matches) = groups.pop().unwrap();
+            warnings.push(format!("HKEX code {} is written {spelling} in this directory. The listing keeps its source spelling.", query.text));
+            hits = matches;
+        } else if groups.len() > 1 || unresolved > 0 {
+            warnings.push("This HKEX code has ambiguous zero-padded spellings. Search the exact code as written by the source.".into());
+            unknown += unresolved;
+        } else if let Some((spelling, _)) = groups.first() {
+            warnings.push(format!("Only part of the directory is available. To inspect the separately confirmed spelling, search XHKG:{spelling}."));
+        }
+    }
+    if let Some((segment, reported, narrower)) = query.segment {
+        if narrower && hits.is_empty() {
+            if let Ok(q) = Query::parse(&format!("{reported}:{}", query.text)) {
+                if !collect(&q).0.is_empty() {
+                    warnings.push(format!("The source reports {reported}:{}, but does not confirm {segment}. Search that exact reported listing separately.", query.text));
+                }
+            }
+        } else if !narrower && !hits.is_empty() {
+            warnings.push(format!("These records use the source's {reported} venue. Its data does not independently confirm the {segment} segment."));
+        }
     }
     // Keep distinct cross-listings. If a provider ever supplies incompatible
     // currency/name/type for one exact MIC+ticker, don't pick the first one.
@@ -347,7 +386,6 @@ pub(crate) fn search_catalogs(
         unique.truncate(MAX_MATCHES);
     }
     unique.sort_unstable_by(by_rank);
-    let mut warnings = notices;
     if unknown != 0 {
         warnings.push(format!("{unknown} matching record(s) had incomplete or conflicting identity and cannot be selected."));
     }
@@ -612,6 +650,47 @@ mod tests {
         let s = find(&[&c], "NASDAQ:A");
         assert!(s.hits.is_empty());
         assert!(s.warning.is_some());
+    }
+    #[test]
+    fn regional_suffixes_never_promote_the_wrong_venue_or_counter() {
+        let c=stock("88E;AIM stock;GBp;LSE;AIMX;United Kingdom;Common Stock\n0700;HK 700;HKD;HKEX;XHKG;Hong Kong;Common Stock\n80700;Separate counter;CNY;HKEX;XHKG;Hong Kong;Common Stock\n247540;Reported only under KRX;KRW;KRX;XKRX;South Korea;Common Stock\n6488;Reported only under TWSE;TWD;TWSE;XTAI;Taiwan;Common Stock\n");
+        let e = Catalog::parse(
+            Book::Etfs,
+            format!("{ETF}100;Other fund;USD;NYSE;XNYS;US\n").as_bytes(),
+            SystemTime::now(),
+        )
+        .unwrap();
+        let sources = [&c, &e];
+        assert_eq!(find(&sources, "88E.L").hits[0].symbol.exchange, "AIMX");
+        assert!(find(&sources, "XLON:88E").hits.is_empty());
+        for q in ["00700.HK", "HKEX:700"] {
+            let r = find(&sources, q);
+            assert_eq!(r.hits.len(), 1);
+            assert_eq!(r.hits[0].symbol.ticker, "0700");
+            assert!(r.warning.unwrap().contains("written 0700"));
+        }
+        assert!(find(&sources, "XJPX:00700").hits.is_empty());
+        assert_eq!(find(&sources, "80700.HK").hits[0].symbol.ticker, "80700");
+        assert!(find(&sources, "0700.HK").warning.is_none());
+        let partial = find(&[&c], "00700.HK");
+        assert!(partial.hits.is_empty());
+        assert!(partial.warning.unwrap().contains("XHKG:0700"));
+        for (q, id) in [("247540.KQ", "XKRX:247540"), ("6488.TWO", "XTAI:6488")] {
+            let r = find(&sources, q);
+            assert!(r.hits.is_empty());
+            assert!(r.warning.unwrap().contains(id));
+        }
+        let r = find(&sources, "247540.KS");
+        assert_eq!(r.hits[0].symbol.exchange, "XKRX");
+        assert!(r
+            .warning
+            .unwrap()
+            .contains("does not independently confirm"));
+        let amb=stock("700;First spelling;HKD;HKEX;XHKG;HK;Common Stock\n0700;Second spelling;HKD;HKEX;XHKG;HK;Common Stock\n");
+        let a = find(&[&amb, &e], "00700.HK");
+        assert!(a.hits.is_empty());
+        assert!(a.warning.unwrap().contains("ambiguous"));
+        assert_eq!(find(&[&amb, &e], "700.HK").hits[0].name, "First spelling");
     }
     #[test]
     fn instrument_kind_commas_unicode_and_provider_punctuation_roundtrip() {

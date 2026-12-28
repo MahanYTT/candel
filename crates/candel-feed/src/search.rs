@@ -142,6 +142,9 @@ pub(crate) struct Query {
     ticker_key: String,
     terms: Vec<String>,
     substring: bool,
+    /// Some providers label two distinct local markets under their operating
+    /// venue. A suffix is not independent confirmation of the finer segment.
+    pub segment: Option<(&'static str, &'static str, bool)>,
 }
 
 fn suffix_mic(s: &str) -> Option<&'static str> {
@@ -153,7 +156,7 @@ fn suffix_mic(s: &str) -> Option<&'static str> {
         "PA" => "XPAR",
         "BR" => "XBRU",
         "LS" => "XLIS",
-        "L" => "XLON",
+        "L" => "LSE", // includes both the Main Market (XLON) and AIM (AIMX)
         "DE" => "XETR",
         "F" => "XFRA",
         "MI" => "XMIL",
@@ -208,7 +211,21 @@ impl Query {
         if folded.is_empty() {
             return Err(FeedError::InvalidQuery("enter a name or ticker"));
         }
+        let segment = if raw.contains(':') {
+            None
+        } else {
+            raw.rsplit_once('.').and_then(|(_, suffix)| {
+                match suffix.to_ascii_uppercase().as_str() {
+                    "KQ" => Some(("KOSDAQ", "XKRX", true)),
+                    "TWO" => Some(("Taipei Exchange", "XTAI", true)),
+                    "KS" => Some(("KOSPI", "XKRX", false)),
+                    "TW" => Some(("Taiwan Stock Exchange", "XTAI", false)),
+                    _ => None,
+                }
+            })
+        };
         Ok(Self {
+            segment,
             exchange,
             text: text.to_owned(),
             ticker_key: ticker_key(text),
@@ -220,6 +237,26 @@ impl Query {
             substring: folded.chars().count() >= 3,
             folded,
         })
+    }
+
+    /// Only HKEX stock codes have this explicit alternate display convention.
+    /// Callers must try the literal first and confirm an unambiguous original
+    /// spelling. These strings are search candidates, never returned as IDs.
+    pub fn hk_candidates(&self) -> Vec<String> {
+        if !matches!(self.exchange.as_deref(), Some("XHKG" | "HKEX"))
+            || self.text.len() > 5
+            || !self.text.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Vec::new();
+        }
+        let significant = self.text.trim_start_matches('0');
+        if significant.is_empty() {
+            return Vec::new();
+        }
+        (significant.len()..=5)
+            .map(|n| format!("{significant:0>n$}"))
+            .filter(|s| s != &self.text)
+            .collect()
     }
 
     pub fn exact_key(&self) -> Option<&str> {
