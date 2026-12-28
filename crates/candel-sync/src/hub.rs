@@ -40,7 +40,12 @@ pub struct QuantHubPackage {
     pub source_code: String,
     pub tear_sheet: TearSheetBadge,
     pub sha256_hash: String,
+    /// Legacy name: this bit only confirms the script manifest checksum.
     pub verified: bool,
+    #[serde(default, skip_deserializing)]
+    pub returns_independently_verified: bool,
+    #[serde(default, skip_deserializing)]
+    pub publisher_identity_externally_verified: bool,
 }
 
 impl QuantHubPackage {
@@ -104,6 +109,8 @@ impl QuantHubPackage {
             tear_sheet,
             sha256_hash,
             verified: true,
+            returns_independently_verified: false,
+            publisher_identity_externally_verified: false,
         }
     }
 
@@ -122,6 +129,8 @@ impl QuantHubPackage {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QuantHubRegistry {
     packages: Vec<QuantHubPackage>,
+    #[serde(default)]
+    owners: std::collections::BTreeMap<String, String>,
 }
 
 impl QuantHubRegistry {
@@ -167,7 +176,34 @@ impl QuantHubRegistry {
             .collect()
     }
 
-    pub fn publish(&mut self, mut pkg: QuantHubPackage) -> Result<QuantHubPackage, String> {
+    /// Authenticated daemon updates never take over an existing user's ID
+    /// (nor an ownerless file from an older local installation).
+    pub fn publish_owned(
+        &mut self,
+        owner: &str,
+        pkg: QuantHubPackage,
+    ) -> Result<QuantHubPackage, String> {
+        if owner.is_empty()
+            || (self.packages.iter().any(|p| p.id == pkg.id)
+                && self.owners.get(&pkg.id).is_none_or(|o| o != owner))
+        {
+            return Err("package identifier belongs to another or legacy publisher".into());
+        }
+        let id = pkg.id.clone();
+        let saved = self.publish_validated(pkg)?;
+        self.owners.insert(id, owner.to_string());
+        Ok(saved)
+    }
+    pub fn publish(&mut self, pkg: QuantHubPackage) -> Result<QuantHubPackage, String> {
+        if self.owners.contains_key(&pkg.id) {
+            return Err("verified session required for this package".into());
+        }
+        self.publish_validated(pkg)
+    }
+    fn publish_validated(&mut self, mut pkg: QuantHubPackage) -> Result<QuantHubPackage, String> {
+        if self.packages.len() >= 1024 && !self.packages.iter().any(|p| p.id == pkg.id) {
+            return Err("local package limit reached".into());
+        }
         if Self::legacy_example(&pkg) {
             return Err(
                 "Older demonstration packages cannot be published as measured results".into(),

@@ -420,23 +420,17 @@ impl PaperAccount {
 
     /// Cancels all working limit orders and market-closes every open position immediately.
     /// Returns `(cancelled_working_orders, closed_positions, net_flattened_pnl_usd)`.
-    pub fn emergency_flatten_all(&mut self, fallback_price: f64) -> (usize, usize, f64) {
+    pub fn emergency_flatten_all(&mut self) -> (usize, usize, f64) {
         let cancelled = self.working_orders.len();
         self.working_orders.clear();
 
         let ids_and_prices: Vec<(Uuid, f64)> = self
             .positions
             .iter()
-            .map(|p| {
-                let px = if p.last_price > 0.0 {
-                    p.last_price
-                } else if p.entry_price > 0.0 {
-                    p.entry_price
-                } else {
-                    fallback_price.max(0.01)
-                };
-                (p.id, px)
-            })
+            // No quote means no fill. Never borrow another symbol's price
+            // or invent a mark to make an emergency operation appear complete.
+            .filter(|p| p.last_price.is_finite() && p.last_price > 0.0)
+            .map(|p| (p.id,p.last_price))
             .collect();
 
         let mut closed_count = 0usize;
@@ -620,7 +614,7 @@ mod tests {
             take_profit: None,
         })
         .unwrap();
-        let (cancelled, closed, _pnl) = acct.emergency_flatten_all(95_100.0);
+        let (cancelled, closed, _pnl) = acct.emergency_flatten_all();
         assert_eq!(cancelled, 1);
         assert_eq!(closed, 1);
         assert!(acct.positions.is_empty());

@@ -6,7 +6,7 @@ use candel_core::{Candle, Price, Quantity, Symbol, Timeframe};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use thiserror::Error;
 
 /// Packed 48-byte fixed-width binary record per candle (little-endian).

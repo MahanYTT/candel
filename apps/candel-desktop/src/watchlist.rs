@@ -62,7 +62,8 @@ fn validate_hit(hit: &SearchHit) -> io::Result<()> {
     }
     if !clean(&hit.symbol.exchange, 128)
         || !clean(&hit.symbol.ticker, 128)
-        || !clean(&hit.name, 768)
+        || hit.name.len() > 768
+        || hit.name.chars().any(char::is_control)
         || !clean(&hit.exchange_name, 256)
         || !clean(&hit.kind, 128)
         || !clean(&hit.source, 512)
@@ -186,6 +187,13 @@ mod tests {
         set(&p, &pence, true).unwrap();
         assert_eq!(load(&p).unwrap(), vec![pounds.clone(), pence.clone()]);
         assert_eq!(set(&p, &pounds, false).unwrap(), vec![pence]);
+    }
+    #[test]
+    fn venue_verified_ticker_can_be_pinned_without_a_company_name() {
+        let d = Temp::new();
+        let mut item = hit("XTST");
+        item.name.clear();
+        assert_eq!(set(&d.path(), &item, true).unwrap(), vec![item]);
     }
     #[test]
     fn bad_or_future_state_is_neither_erased_nor_replaced() {
