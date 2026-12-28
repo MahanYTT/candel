@@ -32,6 +32,10 @@ actions!(
     ]
 );
 
+/// Emitted for changes to a focused field, including IME composition.
+pub struct TextEdited;
+impl gpui::EventEmitter<TextEdited> for TextInput {}
+
 pub struct TextInput {
     focus_handle: FocusHandle,
     pub content: SharedString,
@@ -45,6 +49,13 @@ pub struct TextInput {
 }
 
 impl TextInput {
+    fn notify_edit(&self, window: &Window, cx: &mut Context<Self>) {
+        window.notify_text_input_changed(&self.focus_handle);
+        if self.focus_handle.is_focused(window) {
+            cx.emit(TextEdited);
+        }
+        cx.notify();
+    }
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             self.move_to(self.previous_boundary(self.cursor_offset()), window, cx);
@@ -281,8 +292,7 @@ impl TextInput {
         self.last_layout = None;
         self.last_bounds = None;
         self.is_selecting = false;
-        window.notify_text_input_changed(&self.focus_handle);
-        cx.notify();
+        self.notify_edit(window, cx);
     }
 }
 
@@ -343,8 +353,7 @@ impl EntityInputHandler for TextInput {
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
-        window.notify_text_input_changed(&self.focus_handle);
-        cx.notify();
+        self.notify_edit(window, cx);
     }
 
     fn replace_text_in_range(
@@ -373,8 +382,7 @@ impl EntityInputHandler for TextInput {
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
         self.marked_range.take();
-        window.notify_text_input_changed(&self.focus_handle);
-        cx.notify();
+        self.notify_edit(window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -418,8 +426,7 @@ impl EntityInputHandler for TextInput {
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.selection_reversed = false;
 
-        window.notify_text_input_changed(&self.focus_handle);
-        cx.notify();
+        self.notify_edit(window, cx);
     }
 
     fn bounds_for_range(

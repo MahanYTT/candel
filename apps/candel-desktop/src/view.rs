@@ -133,7 +133,30 @@ impl Terminal {
         self.root_focus.focus(w, cx);
         cx.notify();
     }
+    fn pick_result(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.results_open
+            || self.search.read(cx).marked_range.is_some()
+            || self.search.read(cx).content.trim() != self.last_query
+        {
+            return;
+        }
+        if let Some(hit) = self.matches.get(index).cloned() {
+            self.dismiss_search(w, cx);
+            self.open_listing(hit, cx);
+        }
+    }
+    fn select_result(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.matches.len() {
+            self.match_page = index / SEARCH_PAGE;
+            self.active_match = Some(index);
+            self.results_scroll.scroll_to_item(index % SEARCH_PAGE);
+            cx.notify();
+        }
+    }
     fn results(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let bounds = page_bounds(self.matches.len(), self.match_page);
+        let start = bounds.start;
+        let end = bounds.end;
         col()
             .child(row().gap_2().child(input(&self.search, w, cx)).child(
                 primary("lookup", "Search").on_click(cx.listener(|this, _, _, cx| {
@@ -156,50 +179,87 @@ impl Terminal {
             .child(
                 col()
                     .id("results")
+                    .track_scroll(&self.results_scroll)
                     .overflow_y_scroll()
                     .flex_1()
                     .gap_1()
-                    .children(self.matches.iter().enumerate().map(|(i, hit)| {
-                        let selected = hit.clone();
-                        col()
-                            .id(("listing", i))
-                            .flex_shrink_0()
-                            .rounded(px(7.))
-                            .cursor_pointer()
-                            .p_3()
-                            .gap_1()
-                            .bg(rgb(if self.active_match == Some(i) {
-                                ACTIVE
-                            } else {
-                                PANEL
-                            }))
-                            .hover(|e| e.bg(rgb(TILE)))
-                            .child(
-                                row()
-                                    .gap_3()
+                    .children(
+                        self.matches[bounds]
+                            .iter()
+                            .enumerate()
+                            .map(|(offset, hit)| {
+                                let i = start + offset;
+                                col()
+                                    .id(("listing", i))
+                                    .flex_shrink_0()
+                                    .rounded(px(7.))
+                                    .cursor_pointer()
+                                    .p_3()
+                                    .gap_1()
+                                    .bg(rgb(if self.active_match == Some(i) {
+                                        ACTIVE
+                                    } else {
+                                        PANEL
+                                    }))
+                                    .hover(|e| e.bg(rgb(TILE)))
                                     .child(
-                                        bold(hit.symbol.to_string())
-                                            .text_color(rgb(ACCENT))
-                                            .truncate(),
+                                        row()
+                                            .gap_3()
+                                            .child(
+                                                bold(hit.symbol.to_string())
+                                                    .text_color(rgb(ACCENT))
+                                                    .truncate(),
+                                            )
+                                            .child(muted(hit.kind.clone()).truncate())
+                                            .child(
+                                                muted(hit.currency.clone().unwrap_or_else(|| {
+                                                    "Currency not supplied".into()
+                                                }))
+                                                .truncate(),
+                                            ),
                                     )
-                                    .child(muted(hit.kind.clone()).truncate())
-                                    .child(
-                                        muted(
-                                            hit.currency
-                                                .clone()
-                                                .unwrap_or_else(|| "Currency not supplied".into()),
-                                        )
-                                        .truncate(),
-                                    ),
-                            )
-                            .child(div().child(hit.name.clone()))
-                            .child(muted(format!("{} · {}", hit.exchange_name, hit.source)))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.dismiss_search(w, cx);
-                                this.open_listing(selected.clone(), cx)
-                            }))
-                    })),
+                                    .child(div().child(hit.name.clone()))
+                                    .child(muted(format!("{} · {}", hit.exchange_name, hit.source)))
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.pick_result(i, w, cx);
+                                    }))
+                            }),
+                    ),
             )
+            .when(!self.matches.is_empty(), |e| {
+                e.child(
+                    row()
+                        .gap_2()
+                        .justify_between()
+                        .child(muted(format!(
+                            "{}–{} of {} listings",
+                            start + 1,
+                            end,
+                            self.matches.len()
+                        )))
+                        .child(
+                            row()
+                                .gap_1()
+                                .when(start > 0, |e| {
+                                    e.child(
+                                        button("previous-listings", "Previous", false).on_click(
+                                            cx.listener(move |s, _, _, cx| {
+                                                s.select_result(
+                                                    start.saturating_sub(SEARCH_PAGE),
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .when(end < self.matches.len(), |e| {
+                                    e.child(button("next-listings", "Next", false).on_click(
+                                        cx.listener(move |s, _, _, cx| s.select_result(end, cx)),
+                                    ))
+                                }),
+                        ),
+                )
+            })
             .child(
                 row()
                     .gap_2()
@@ -414,7 +474,10 @@ impl Terminal {
         self.active_match = None;
         self.desk.playing = false;
         self.results_open = true;
-        self.search_note = "Enter a company, exact ticker or exchange:ticker.".into();
+        self.last_query.clear();
+        self.match_page = 0;
+        self.results_scroll.set_offset(Default::default());
+        self.search_note = "Search by company, ticker or EXCHANGE:TICKER. Use Up/Down to choose, then Enter to open.".into();
         self.matches.clear();
         self.search.read(cx).focus_handle(cx).focus(w, cx);
         cx.notify();
@@ -444,6 +507,20 @@ impl Terminal {
         let m = &event.keystroke.modifiers;
         let typing = self.composer.read(cx).focus_handle(cx).is_focused(w)
             || self.search.read(cx).focus_handle(cx).is_focused(w);
+        // Let the system input method handle its own candidate choices and Escape.
+        if (self.search.read(cx).focus_handle(cx).is_focused(w)
+            && self.search.read(cx).marked_range.is_some())
+            || (self.composer.read(cx).focus_handle(cx).is_focused(w)
+                && self.composer.read(cx).marked_range.is_some())
+        {
+            return;
+        }
+        if self.results_open
+            && (m.control || m.platform)
+            && !matches!(key, "k" | "o" | "a" | "c" | "v" | "x")
+        {
+            return;
+        }
         if key == "escape" {
             if self.results_open {
                 self.dismiss_search(w, cx);
@@ -481,25 +558,30 @@ impl Terminal {
                 }
                 _ => return,
             }
-        } else if self.results_open && matches!(key, "up" | "down") && !self.matches.is_empty() {
-            self.active_match = Some(match (key, self.active_match) {
-                ("up", Some(i)) => i.saturating_sub(1),
-                ("down", Some(i)) => (i + 1).min(self.matches.len() - 1),
-                _ => 0,
-            });
+        } else if self.results_open && matches!(key, "up" | "down" | "pageup" | "pagedown") {
+            if let Some(index) = next_search_match(self.matches.len(), self.active_match, key) {
+                self.select_result(index, cx);
+            }
             cx.stop_propagation();
         } else if key == "enter" {
-            if self.search.read(cx).focus_handle(cx).is_focused(w)
-                && self.search.read(cx).marked_range.is_none()
-            {
-                if let Some(hit) = self
-                    .active_match
-                    .and_then(|i| self.matches.get(i))
-                    .cloned()
-                    .filter(|_| self.search.read(cx).content.trim() == self.last_query)
-                {
-                    self.dismiss_search(w, cx);
-                    self.open_listing(hit, cx);
+            if self.search.read(cx).focus_handle(cx).is_focused(w) {
+                let query = self.search.read(cx).content.trim();
+                if self.results_open && query == self.last_query && !self.matches.is_empty() {
+                    let exact = self
+                        .matches
+                        .first()
+                        .filter(|hit| {
+                            self.matches.len() == 1
+                                && (hit.symbol.ticker.eq_ignore_ascii_case(query)
+                                    || format!("{}:{}", hit.symbol.exchange, hit.symbol.ticker)
+                                        .eq_ignore_ascii_case(query))
+                        })
+                        .map(|_| 0);
+                    if let Some(index) = self.active_match.or(exact) {
+                        self.pick_result(index, w, cx);
+                    } else {
+                        self.select_result(0, cx);
+                    }
                 } else {
                     self.lookup(self.search.read(cx).content.to_string(), cx);
                 }
@@ -774,7 +856,7 @@ impl Terminal {
             )
             .when(width >= 1440., |e| {
                 e.child(
-                    muted("v6.1.0")
+                    muted(concat!("v", env!("CARGO_PKG_VERSION")))
                         .font_family("JetBrains Mono")
                         .text_size(px(11.))
                         .px_1(),
@@ -1050,9 +1132,9 @@ impl Terminal {
                         .overflow_y_scroll()
                         .flex_1()
                         .when(market_filter == 4 && self.watch.is_empty(), |e| {
-                            e.child(
-                                muted("Select a listing, then pin it here for this session.").p_3(),
-                            )
+                            e.child(muted("No pinned listings. Open a listing, then choose Pin to add it here.").p_3())
+                                .child(button("pinned-find","Find a listing",false)
+                                    .on_click(cx.listener(|s,_,w,cx|s.show_search(w,cx))))
                         })
                         .when(market_filter == 4, |e| {
                             e.children(self.watch.iter().enumerate().map(|(i, hit)| {

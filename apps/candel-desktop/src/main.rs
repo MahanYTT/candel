@@ -78,6 +78,8 @@ struct Terminal {
     directory: Lane,
     matches: Vec<SearchHit>,
     active_match: Option<usize>,
+    match_page: usize,
+    results_scroll: ScrollHandle,
     last_query: String,
     search_note: String,
     results_open: bool,
@@ -108,14 +110,21 @@ struct Terminal {
 }
 impl Terminal {
     fn new(runtime: Handle, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| TextInput::new("Search company or ticker", cx));
+        cx.subscribe(&search, |this, _, _: &editor::TextEdited, cx| {
+            this.query_edited(cx);
+        })
+        .detach();
         Self {
             runtime,
             router: Arc::new(MarketRouter::new()),
-            search: cx.new(|cx| TextInput::new("Search company or ticker", cx)),
+            search,
             composer: cx.new(|cx| TextInput::new("Ask about the chart…", cx)),
             directory: Lane::default(),
             matches: vec![],
             active_match: None,
+            match_page: 0,
+            results_scroll: ScrollHandle::new(),
             last_query: String::new(),
             search_note: String::new(),
             results_open: false,
@@ -146,36 +155,81 @@ impl Terminal {
         }
     }
 
+    fn query_edited(&mut self, cx: &mut Context<Self>) {
+        let field = self.search.read(cx);
+        let query = field.content.trim().to_owned();
+        if field.marked_range.is_some() {
+            self.directory.stop();
+            self.results_open = true;
+            self.last_query.clear();
+            self.matches.clear();
+            self.active_match = None;
+            self.search_note = "Finish composing to search.".into();
+            cx.notify();
+            return;
+        }
+        // Programmatic field updates may have already submitted this exact query.
+        if self.results_open
+            && self.last_query == query
+            && (!query.is_empty() || self.matches.is_empty())
+        {
+            return;
+        }
+        self.start_lookup(query, None, true, cx);
+    }
+
     fn lookup(&mut self, query: String, cx: &mut Context<Self>) {
         self.lookup_request(query, None, cx);
     }
     fn lookup_request(&mut self, query: String, exact: Option<Symbol>, cx: &mut Context<Self>) {
+        self.start_lookup(query, exact, false, cx);
+    }
+    fn start_lookup(
+        &mut self,
+        query: String,
+        exact: Option<Symbol>,
+        debounce: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.chart.as_ref().is_some_and(|c| c.flight.is_some()) {
             self.cancel();
         }
         self.directory.stop();
         self.matches.clear();
         self.active_match = None;
+        self.match_page = 0;
+        self.results_scroll.set_offset(Default::default());
         self.results_open = true;
         cx.notify();
         let query = query.trim().to_owned();
-        if query.is_empty() || query.len() > 128 {
-            self.search_note = "Enter a company name or ticker, up to 128 bytes.".into();
+        self.last_query = query.clone();
+        if let Some(hint) = search_hint(&query, debounce) {
+            self.search_note = hint.into();
             return;
         }
-        self.last_query = query.clone();
-        self.search_note = format!("Looking up {query}…");
+        self.search_note = if debounce {
+            "Searching after you finish typing.".into()
+        } else {
+            format!("Looking up {query}.")
+        };
         let router = self.router.clone();
-        let job = self
-            .runtime
-            .spawn(async move { router.search(&query, 20).await.map_err(|e| e.to_string()) });
+        let job = self.runtime.spawn(async move {
+            if debounce {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            router.search(&query, 200).await.map_err(|e| e.to_string())
+        });
         let id = self.directory.begin(job.abort_handle());
         cx.spawn(async move |entity, cx| {
             let outcome = job
                 .await
                 .unwrap_or_else(|_| Err("Directory lookup interrupted.".into()));
             let _ = entity.update(cx, |this, cx| {
-                if !this.directory.finish(id) {
+                if !this.directory.finish(id)
+                    || !this.results_open
+                    || this.search.read(cx).marked_range.is_some()
+                    || this.search.read(cx).content.trim() != this.last_query
+                {
                     return;
                 }
                 match outcome {
@@ -194,6 +248,9 @@ impl Terminal {
                             return;
                         }
                         this.matches = hits;
+                        // Selection is not implicit: keyboard and mouse may open only an
+                        // explicitly selected listing for the text still present in the field.
+                        this.active_match = None;
                         this.search_note = if this.matches.is_empty() {
                             "No match in this directory. Try a ticker or exchange.".into()
                         } else {
@@ -624,6 +681,37 @@ impl Terminal {
     }
 }
 
+const SEARCH_PAGE: usize = 20;
+fn search_hint(query: &str, automatic: bool) -> Option<&'static str> {
+    if query.is_empty() {
+        Some("Enter a company name, ticker or EXCHANGE:TICKER.")
+    } else if query.len() > 256 || query.chars().any(char::is_control) {
+        Some("Enter a company name or ticker up to 256 bytes without control characters.")
+    } else if automatic && query.chars().count() < 2 {
+        Some("Press Enter for a one-character ticker, or keep typing.")
+    } else {
+        None
+    }
+}
+/// Absolute indexes into one directory snapshot, never a second paid search.
+fn page_bounds(total: usize, page: usize) -> std::ops::Range<usize> {
+    let first = page.min(total.saturating_sub(1) / SEARCH_PAGE) * SEARCH_PAGE;
+    first..first.saturating_add(SEARCH_PAGE).min(total)
+}
+fn next_search_match(len: usize, active: Option<usize>, key: &str) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let last = len - 1;
+    let active = active.filter(|&i| i < len);
+    match key {
+        "up" => Some(active.map_or(last, |i| i.saturating_sub(1))),
+        "down" => Some(active.map_or(0, |i| (i + 1).min(last))),
+        "pageup" => Some(active.unwrap_or(0).saturating_sub(SEARCH_PAGE)),
+        "pagedown" => Some(active.unwrap_or(0).saturating_add(SEARCH_PAGE).min(last)),
+        _ => None,
+    }
+}
 fn matches_symbol(series: &LoadedSeries, requested: &Symbol) -> bool {
     series.symbol == *requested
 }
@@ -721,6 +809,39 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn search_debounces_but_explicit_one_letter_tickers_work() {
+        assert!(search_hint("F", true).is_some());
+        assert!(search_hint("F", false).is_none());
+        assert!(search_hint("TSX:TD", true).is_none());
+        assert!(search_hint("", false).is_some());
+        assert!(search_hint("A\nB", false).is_some());
+        assert!(search_hint(&"é".repeat(129), false).is_some());
+    }
+    #[test]
+    fn keyboard_cursors_never_address_stale_or_offscreen_pages() {
+        assert_eq!(next_search_match(0, Some(99), "down"), None);
+        assert_eq!(next_search_match(43, None, "down"), Some(0));
+        assert_eq!(next_search_match(43, None, "up"), Some(42));
+        assert_eq!(next_search_match(43, Some(20), "up"), Some(19));
+        assert_eq!(next_search_match(43, Some(19), "down"), Some(20));
+        assert_eq!(next_search_match(43, Some(41), "pagedown"), Some(42));
+        assert_eq!(next_search_match(43, Some(4), "pageup"), Some(0));
+        assert_eq!(next_search_match(3, Some(5), "down"), Some(0));
+        assert_eq!(next_search_match(3, Some(1), "left"), None);
+    }
+    #[test]
+    fn search_pages_have_no_holes_or_wraparound() {
+        for total in [0usize, 1, 19, 20, 21, 40, 1003] {
+            let pages = total.div_ceil(SEARCH_PAGE).max(1);
+            let across: Vec<_> = (0..pages).flat_map(|p| page_bounds(total, p)).collect();
+            assert_eq!(across, (0..total).collect::<Vec<_>>());
+            assert_eq!(
+                page_bounds(total, usize::MAX),
+                page_bounds(total, pages - 1)
+            );
+        }
+    }
     #[tokio::test]
     async fn stale_cancelled_and_duplicate_completions_are_discarded() {
         let mut lane = Lane::default();
