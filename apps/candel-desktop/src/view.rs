@@ -222,11 +222,12 @@ impl Terminal {
             cx.notify();
         }
     }
-    fn results(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn results(&self, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let bounds = page_bounds(self.matches.len(), self.match_page);
         let start = bounds.start;
         let end = bounds.end;
         col()
+            .id("instrument-dialog")
             .track_focus(&self.modal_focus)
             .role(gpui::Role::Dialog)
             .aria_label("Find an instrument")
@@ -249,6 +250,7 @@ impl Terminal {
             )
             .child(
                 muted(self.search_note.clone())
+                    .id("search-status")
                     .role(gpui::Role::Status)
                     .aria_label(self.search_note.clone()),
             )
@@ -275,6 +277,11 @@ impl Terminal {
                                 let generation = self.directory.generation;
                                 Some(
                                     col()
+                                        .id(format!(
+                                            "listing:{generation}:{original}:{}:{}",
+                                            hit.symbol,
+                                            hit.currency.as_deref().unwrap_or("")
+                                        ))
                                         .role(gpui::Role::Button)
                                         .aria_label(format!(
                                             "Open {}, {}, {}, {}",
@@ -284,11 +291,6 @@ impl Terminal {
                                             hit.currency
                                                 .as_deref()
                                                 .unwrap_or("currency unspecified")
-                                        ))
-                                        .id(format!(
-                                            "listing:{generation}:{original}:{}:{}",
-                                            hit.symbol,
-                                            hit.currency.as_deref().unwrap_or("")
                                         ))
                                         .flex_shrink_0()
                                         .rounded(px(7.))

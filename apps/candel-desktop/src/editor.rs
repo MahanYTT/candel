@@ -706,6 +706,7 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("editor-text")
             .flex()
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
