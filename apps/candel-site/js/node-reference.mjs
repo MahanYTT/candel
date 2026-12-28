@@ -1,5 +1,5 @@
 /* Candel. AGPL-3.0-or-later. Read-only local-node observations, never a source fallback. */
-import {MarketError, dateUtc, instrument, readBoundedText, retryAt, notFuture} from './market.mjs';
+import {MarketError, dateUtc, instrument, readInstrument, readBoundedText, retryAt, notFuture} from './market.mjs';
 import {decimal} from './decimal.mjs';
 
 const err=(code,message,after=0)=>new MarketError(code,message,after);
@@ -83,7 +83,7 @@ export function parseNodeDirectory(raw,expected,now=Date.now()) {
     if(!item||ids.has(item.id)||item.symbol!==r.symbol||item.exchange!==r.exchange||item.currency!==(r.currency??'')
       ||item.mic!==(r.mic_code??'')||item.type!==kind)fail('The node returned an ambiguous listing identity.');
     item.referenceName=r.reference_source;item.referenceOrigin=['twelve','twse','sec','nasdaq_trader'].includes(r.reference_provider)?r.reference_provider:null;item.classification=r.classification==='listed_issuer'?'listed_issuer':null;
-    ids.add(item.id);return item;
+    const exact=readInstrument(item);if(!exact||ids.has(exact.id))fail('The node returned a duplicate source-qualified listing.');ids.add(exact.id);return exact;
   });
   return {items,page:raw.page,total:raw.total,scope:raw.scope,partial:raw.partial,stale:raw.stale,
     warning:raw.warning,snapshot:raw.snapshot_id??null,sources};

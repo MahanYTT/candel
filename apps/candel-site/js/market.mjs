@@ -73,7 +73,7 @@ export function instrument(provider,symbol,name,exchange,mic,country,currency,ty
   const i={provider,symbol:s,name:n,exchange:x,mic:m,country:cn,currency:cc,type:t};
   i.id=JSON.stringify([provider,s,x,m,cc,t]);return i;
 }
-export function readInstrument(o){if(!o||typeof o!=='object')return null;const i=instrument(o.provider,o.symbol,o.name,o.exchange,o.mic,o.country,o.currency,o.type);if(i&&['reference','twse','open_twse'].includes(i.provider)){i.referenceName=cleaner(o.referenceName,512);i.referenceDate=cleaner(o.referenceDate,120);i.referenceOrigin=['twelve','twse','sec','nasdaq_trader'].includes(o.referenceOrigin)?o.referenceOrigin:null;i.classification=o.classification==='listed_issuer'?'listed_issuer':null;}return i;}
+export function readInstrument(o){if(!o||typeof o!=='object')return null;const i=instrument(o.provider,o.symbol,o.name,o.exchange,o.mic,o.country,o.currency,o.type);if(i&&['reference','twse','open_twse'].includes(i.provider)){i.referenceName=cleaner(o.referenceName,512);i.referenceDate=cleaner(o.referenceDate,120);i.referenceOrigin=['twelve','twse','sec','nasdaq_trader'].includes(o.referenceOrigin)?o.referenceOrigin:null;i.classification=o.classification==='listed_issuer'?'listed_issuer':null;if(i.provider==='reference')i.id=JSON.stringify([i.provider,i.symbol,i.exchange,i.mic,i.currency,i.type,i.referenceOrigin,i.classification]);}return i;}
 // The currency of a persisted/custom entry is never proof of quote units.
 // Coinbase spot product IDs consist of their exact base and quote currencies.
 function coinbasePair(i){

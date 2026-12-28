@@ -14,6 +14,7 @@ import {nodeHistory} from './node-source.mjs';
 const hostedOnNode=document.documentElement.dataset.candelTarget==='node';
 import {parseLocal,saveCsv} from './import.mjs';
 import {attachAccount} from './account.mjs';
+import {attachAccountPins} from './account-pins.mjs';
 import {attachOffline} from './offline.mjs';
 const $=id=>document.getElementById(id);
 const say=(id,s)=>{const e=$(id);if(e)e.textContent=s;};
@@ -108,7 +109,7 @@ $('quote-read').addEventListener('click',async()=>{if(!priceable(selected)||repl
   finally{if(q===quoteEpoch)button.disabled=false;}
 });
 function resetOfficial(){resetQuote();closeGeneration++;closeRequest?.abort();closeRequest=null;officialRead=null;$('exchange-card').hidden=!hostedOnNode||(!twseEligible(selected)&&!canVerifyTwse(selected));$('exchange-close').disabled=false;say('exchange-close',canVerifyTwse(selected)?'Verify listing with OpenFIGI and check close':'Check official TWSE close');say('exchange-explain',canVerifyTwse(selected)?'The official issuer list does not state currency or share class. This optional action sends the exact ticker to OpenFIGI via your node to verify a TWD common stock, then checks the exchange report.':'One published Taiwan Stock Exchange session, separate from chart history. No price key required.');$('exchange-value').replaceChildren();}
-function selectedUI(){resetOfficial();say('reload',selected.provider==='open_twse'?'Reopen published snapshot':'Refresh history');say('source-name',selected.provider==='open_twse'?'Taiwan Stock Exchange / public archive':selected.provider==='csv'?'Local observations':selected.provider==='twelve'?'Twelve Data / listed instrument':selected.provider==='coinbase'?'Coinbase Exchange / spot':selected.provider==='twse'?'Taiwan Stock Exchange / reference':'Reference listing only');
+function selectedUI(){for(const b of $('open-listings').querySelectorAll('button[data-listing-id]'))b.setAttribute('aria-pressed',String(b.dataset.listingId===selected?.id));resetOfficial();say('reload',selected.provider==='open_twse'?'Reopen published snapshot':'Refresh history');say('source-name',selected.provider==='open_twse'?'Taiwan Stock Exchange / public archive':selected.provider==='csv'?'Local observations':selected.provider==='twelve'?'Twelve Data / listed instrument':selected.provider==='coinbase'?'Coinbase Exchange / spot':selected.provider==='twse'?'Taiwan Stock Exchange / reference':'Reference listing only');
   say('symbol',selected.symbol);say('identity',[selected.name,selected.exchange,selected.mic,selected.country,selected.currency,selected.type,selected.referenceName,selected.referenceDate].filter(Boolean).join(' · '));$('reload').disabled=!['twelve','coinbase','open_twse'].includes(selected.provider);$('node-cache').hidden=!hostedOnNode||selected.provider!=='twelve'||!selected.currency;frames();renderPins();}
 $('exchange-close').addEventListener('click',async()=>{
   if(!hostedOnNode||replay.active||(!twseEligible(selected)&&!canVerifyTwse(selected)))return;const item=selected,req=++closeGeneration;closeRequest?.abort();closeRequest=new AbortController();
@@ -129,7 +130,7 @@ async function load(refresh,source='provider'){
   if(selected.provider==='open_twse'){
     const n=++g,i=selected;controller?.abort();controller=new AbortController();clearChart('Opening the attributed exchange archive…');$('reload').disabled=true;
     try{const source=openReport&&!refresh?openReport:await fetchOpenReport(location.origin,controller.signal);if(n!==g)return;openReport=source;
-      const shelf=$('open-listings');shelf.replaceChildren();for(const x of source.listings){const b=btn(x.item.symbol+' · '+x.item.name,()=>select(x.item));b.setAttribute('aria-pressed',String(x.item.symbol===i.symbol));shelf.append(b);}
+      const shelf=$('open-listings');shelf.replaceChildren();for(const x of source.listings){const b=btn(x.item.symbol+' · '+x.item.name,()=>select(x.item));b.dataset.listingId=x.item.id;b.setAttribute('aria-pressed',String(x.item.id===i.id));shelf.append(b);}
       const o=chartFromOpen(source,i.symbol);selected=o.item;selectedUI();
       if(o.series)show(o.series,selected.id+'|published');
       else{clearChart('This published observation has a close but not a full OHLC bar. No missing prices were filled.');say('price',o.last.close+' '+selected.currency);say('observation','Published session '+o.last.date+' (Asia/Taipei)');say('source-status','Taiwan Stock Exchange, published dated report.');seriesCredit({observationMode:'published',sourceReport:source});}
@@ -241,4 +242,5 @@ if(node)node.addEventListener('click',async()=>{node.disabled=true;const c=new A
  }catch{say('node-state','No compatible Candel daemon at this origin. Open the companion on your own node to check its status.');}finally{clearTimeout(timer);node.disabled=false;}});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(qTimer);});selectedUI();load(false);
 
-attachAccount();attachOffline();
+const pinOwner=attachAccountPins({getLocal:()=>pins.slice(),mergeLocal:items=>{const seen=new Set(pins.map(i=>i.id)),newItems=items.filter(i=>!seen.has(i.id)&&seen.add(i.id));if(newItems.length+pins.length>200)throw Error('This browser permits 200 pins. No change was made.');pins.push(...newItems);writePins();if(!storageOk)throw Error('Browser storage is unavailable. The selected pins are temporary in this tab, not saved on disk.');return newItems.length;}});
+attachAccount({onSession:pinOwner});attachOffline();

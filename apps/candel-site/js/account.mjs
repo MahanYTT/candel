@@ -18,14 +18,14 @@ export async function accountCall(action,body,fetcher=globalThis.fetch){
     const data=await r.json();if(!data||typeof data!=='object'||data.session_token)throw Error('The node did not return a cookie-only session.');return data;
   }finally{clearTimeout(timer);}
 }
-export function attachAccount(){
+export function attachAccount({onSession=()=>{}}={}){
   const panel=document.getElementById('account-panel');
   if(!panel||document.documentElement.dataset.candelTarget!=='node')return;
   panel.hidden=false;if(!window.isSecureContext){msg('account-state','Use an HTTPS or loopback connection before signing in.');return;}
-  const $=id=>document.getElementById(id),form=$('account-form'),mode=$('auth-mode');let status='unknown',busy=false,last=0,epoch=0;
+  const $=id=>document.getElementById(id),form=$('account-form'),mode=$('auth-mode');let status='unknown',currentOwner=null,busy=false,last=0,epoch=0;
   const note=s=>msg('account-state',s);
   function paint(){
-    const signed=status==='signed',offline=status==='offline';
+    const signed=status==='signed',offline=status==='offline';onSession(signed&&!busy?currentOwner:null);
     $('account-editor').hidden=signed;$('account-signout').hidden=!signed;
     for(const node of panel.querySelectorAll('button,input,select'))node.disabled=busy||offline;
     $('account-check').disabled=busy;
@@ -39,7 +39,7 @@ export function attachAccount(){
     if(busy)return;const id=++epoch;busy=true;paint();
     try{const j=await accountCall('session');if(id!==epoch)return;
       if(j?.profile?.email_verified!==true||typeof j.profile.id!=='string'||!Number.isSafeInteger(j.expires_at_ms)||j.expires_at_ms<=Date.now()){status='unknown';note('The node did not confirm an unexpired session.');}
-      else{status='signed';const n=typeof j.profile.display_name==='string'&&j.profile.display_name.trim()?j.profile.display_name:'your account';note('Signed in on this node as '+n+'. Session checked '+new Date().toISOString().slice(11,19)+' UTC.');}
+      else{status='signed';currentOwner=j.profile.id;const n=typeof j.profile.display_name==='string'&&j.profile.display_name.trim()?j.profile.display_name:'your account';note('Signed in on this node as '+n+'. Session checked '+new Date().toISOString().slice(11,19)+' UTC.');}
     }catch(e){if(id!==epoch)return;if(e.status===401){status='out';note('No active account session on this node.');}else{status='offline';note('Cannot verify your account on this node. Account actions are unavailable.');}}
     finally{if(id===epoch){busy=false;last=Date.now();paint();}}
   }
