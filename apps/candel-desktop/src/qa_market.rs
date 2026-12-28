@@ -50,8 +50,14 @@ async fn exercise(handle: Desk, cx: &mut AsyncApp) -> Result<Provenance, String>
     if std::env::var_os("TWELVE_DATA_API_KEY").is_some() {
         return Err("Unset TWELVE_DATA_API_KEY for this public-only test.".into());
     }
+    // Real startup focuses the terminal root (main.rs). Hidden verification
+    // deliberately never focuses the OS window; give its GPUI focus tree the
+    // same internal, window-local starting point as the shipping app.
     handle
-        .update(cx, |s, _, _| s.router.set_stock_key(None))
+        .update(cx, |s, w, cx| {
+            s.root_focus.focus(w, cx);
+            s.router.set_stock_key(None)
+        })
         .map_err(|_| "Native surface missing.".to_owned())?
         .map_err(|_| "Could not isolate stock credentials.".to_owned())?;
     qa::key(handle, cx, "ctrl-shift-m");
