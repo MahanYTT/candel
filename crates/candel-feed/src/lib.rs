@@ -12,6 +12,7 @@ mod quote;
 pub mod router;
 mod search;
 pub mod stocks;
+mod twse;
 mod validated;
 
 pub use binance::BinanceFeed;
@@ -25,4 +26,8 @@ pub use router::{
 };
 pub use search::{BrowseKind, DirectoryPage, SearchHit, SearchResults};
 pub use stocks::{StockHistoryIdentity, StockKeySource, StocksFeed};
+pub use twse::{
+    twse_eligibility, PublishedClose, TwseFeed, TWSE_ATTRIBUTION, TWSE_DATASET_URL,
+    TWSE_LICENSE_URL,
+};
 pub use validated::parse_ohlcv_fields;

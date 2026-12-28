@@ -1,0 +1,453 @@
+// Candel (https://candel.app) - Copyright (C) 2026 MahanYTT
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Published session closes, not an intraday feed, exchange clock or history
+//! entitlement. This provider is requested by name and can never be a fallback.
+use crate::{
+    public_access::PublicAccess,
+    validated::{fixed, malformed},
+    FeedError, SearchHit,
+};
+use candel_core::{Price, Symbol};
+use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
+use tokio::sync::Mutex;
+
+const EXCHANGE: &str = "Taiwan Stock Exchange";
+const REFERENCE: &str = "Twelve Data reference";
+const DAY_ALL: &str = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL";
+const TD_STOCKS: &str = "https://api.twelvedata.com/stocks";
+const TD_ETFS: &str = "https://api.twelvedata.com/etf";
+const TTL: Duration = Duration::from_secs(30 * 60);
+pub const TWSE_DATASET_URL: &str = "https://data.gov.tw/en/datasets/11549";
+pub const TWSE_LICENSE_URL: &str = "https://data.gov.tw/en/license";
+pub const TWSE_ATTRIBUTION:&str="Taiwan Stock Exchange Corporation, Daily Trading Information of Listed Stocks; Taiwan Government Open Data Platform dataset 11549, Open Government Data License v1.0.";
+
+#[derive(Debug, Clone)]
+pub struct PublishedClose {
+    pub symbol: Symbol,
+    pub exchange_name: String,
+    pub mic_code: String,
+    pub currency: String,
+    pub instrument_type: String,
+    /// Date on the official row (Asia/Taipei), never the date of the request.
+    pub session_date: String,
+    pub close: Price,
+    /// The exact spelling of the published closing value, suitable for display.
+    pub close_decimal: String,
+    /// When the official session snapshot was retrieved, even on a cache hit.
+    pub received_at_s: i64,
+    pub reference_checked_at_s: i64,
+}
+impl PublishedClose {
+    pub fn source_label(&self) -> String {
+        let checked = DateTime::<Utc>::from_timestamp(self.received_at_s, 0)
+            .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
+            .unwrap_or_else(|| "unknown".into());
+        format!("Taiwan Stock Exchange | official session close {} (Asia/Taipei) | checked {} | not an intraday quote",self.session_date,checked)
+    }
+}
+
+/// A UI eligibility hint only, not evidence that the instrument or price
+/// exists. The request independently verifies a fresh reference entry and a
+/// unique government dataset row. Numeric IDs deliberately exclude alternate-
+/// currency ETF legs and type suffixes that this implementation cannot verify.
+pub fn twse_eligibility(hit: &SearchHit) -> bool {
+    hit.symbol.exchange == "XTAI"
+        && hit.exchange_name == "TWSE"
+        && hit.currency.as_deref() == Some("TWD")
+        && matches!(hit.kind.as_str(), "Common Stock" | "ETF")
+        && numeric_id(&hit.symbol.ticker)
+}
+fn numeric_id(id: &str) -> bool {
+    (4..=6).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TwseFeed {
+    inner: Arc<OnceLock<Result<Inner, ()>>>,
+}
+#[derive(Debug)]
+struct Inner {
+    client: reqwest::Client,
+    market: PublicAccess,
+    reference: PublicAccess,
+    snapshot: Mutex<Option<(Instant, Arc<Snapshot>)>>,
+}
+impl Inner {
+    fn build() -> Result<Self, ()> {
+        let c = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(12))
+            .user_agent(concat!(
+                "Candel/",
+                env!("CARGO_PKG_VERSION"),
+                " (+https://candel.app)"
+            ))
+            .build()
+            .map_err(|_| ())?;
+        Ok(Self {
+            client: c,
+            market: PublicAccess::new(EXCHANGE),
+            reference: PublicAccess::new(REFERENCE),
+            snapshot: Mutex::new(None),
+        })
+    }
+}
+#[derive(Debug)]
+struct Snapshot {
+    retrieved: i64,
+    rows: HashMap<String, Row>,
+}
+#[derive(Debug)]
+enum Row {
+    Close {
+        date: NaiveDate,
+        raw: String,
+        price: Price,
+    },
+    Unavailable,
+    Invalid,
+    Ambiguous,
+}
+
+#[derive(Deserialize)]
+struct Identity {
+    symbol: String,
+    exchange: String,
+    mic_code: String,
+    currency: String,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+fn validate_reference(raw: &[u8], hit: &SearchHit) -> Result<Identity, FeedError> {
+    #[derive(Deserialize)]
+    struct Response {
+        status: String,
+        data: Option<Vec<Identity>>,
+        code: Option<u16>,
+    }
+    let body: Response =
+        serde_json::from_slice(raw).map_err(|_| malformed("invalid listing-reference response"))?;
+    if body.status != "ok" || body.code.is_some() {
+        return Err(crate::stocks::provider_error(
+            REFERENCE,
+            body.code.unwrap_or(500),
+        ));
+    }
+    let mut entries = body
+        .data
+        .ok_or_else(|| malformed("missing listing-reference data"))?;
+    if entries.is_empty() {
+        return Err(FeedError::NoData(REFERENCE));
+    }
+    if entries.len() != 1 {
+        return Err(FeedError::IdentityMismatch(REFERENCE));
+    }
+    let id = entries.pop().ok_or(FeedError::NoData(REFERENCE))?;
+    // The dedicated ETF directory may omit a repetitive type column. It
+    // describes only ETFs; the Stocks directory must supply "Common Stock".
+    if id.symbol != hit.symbol.ticker
+        || id.exchange != "TWSE"
+        || id.mic_code != "XTAI"
+        || id.currency != "TWD"
+        || (id.kind.as_deref() != Some(hit.kind.as_str())
+            && !(hit.kind == "ETF" && id.kind.is_none()))
+    {
+        return Err(FeedError::IdentityMismatch(REFERENCE));
+    }
+    Ok(id)
+}
+
+fn roc_date(s: &str, as_of: NaiveDate) -> Option<NaiveDate> {
+    // ROC 115 is Gregorian 2026. Never use a two-year guess, system date or
+    // response HTTP Date / Last-Modified header as a trading session date.
+    if s.len() != 7 || !s.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let year = s[..3].parse::<i32>().ok()?.checked_add(1911)?;
+    let dt = NaiveDate::from_ymd_opt(year, s[3..5].parse().ok()?, s[5..7].parse().ok()?)?;
+    (dt <= as_of && year >= 2000).then_some(dt)
+}
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+struct WireRow {
+    date: Option<String>,
+    code: Option<String>,
+    opening_price: Option<String>,
+    highest_price: Option<String>,
+    lowest_price: Option<String>,
+    closing_price: Option<String>,
+    trade_volume: Option<String>,
+    transaction: Option<String>,
+}
+fn decode_row(row: WireRow, current_day: NaiveDate) -> Row {
+    let Some(date) = row.date.as_deref().and_then(|d| roc_date(d, current_day)) else {
+        return Row::Invalid;
+    };
+    let (Some(q), Some(n)) = (
+        row.trade_volume
+            .as_deref()
+            .and_then(|v| v.parse::<u64>().ok()),
+        row.transaction
+            .as_deref()
+            .and_then(|v| v.parse::<u64>().ok()),
+    ) else {
+        return Row::Invalid;
+    };
+    // Reject a reference-only / no-trades row; never substitute an auction
+    // reference, special change field, last-known price or indicative value.
+    if q == 0 || n == 0 {
+        return Row::Unavailable;
+    }
+    let (Some(o), Some(h), Some(l), Some(c)) = (
+        row.opening_price,
+        row.highest_price,
+        row.lowest_price,
+        row.closing_price,
+    ) else {
+        return Row::Invalid;
+    };
+    let (Ok(o), Ok(h), Ok(l), Ok(close)) = (fixed(&o), fixed(&h), fixed(&l), fixed(&c)) else {
+        return Row::Invalid;
+    };
+    if l <= 0 || l > o.min(close) || h < o.max(close) {
+        return Row::Invalid;
+    }
+    Row::Close {
+        date,
+        raw: c,
+        price: Price(close),
+    }
+}
+fn parse_snapshot(raw: &[u8], retrieved: i64) -> Result<Snapshot, FeedError> {
+    let values: Vec<WireRow> =
+        serde_json::from_slice(raw).map_err(|_| malformed("invalid TWSE open-data response"))?;
+    if values.is_empty() || values.len() > 20000 {
+        return Err(malformed("invalid TWSE open-data row count"));
+    }
+    let today = DateTime::<Utc>::from_timestamp(retrieved, 0)
+        .and_then(|d| FixedOffset::east_opt(8 * 3600).map(|z| d.with_timezone(&z).date_naive()))
+        .ok_or_else(|| malformed("invalid exchange snapshot retrieval time"))?;
+    let mut rows = HashMap::with_capacity(values.len().min(3000));
+    for mut item in values {
+        let Some(id) = item.code.take().filter(|s| numeric_id(s)) else {
+            continue;
+        };
+        let result = decode_row(item, today);
+        rows.entry(id)
+            .and_modify(|r| *r = Row::Ambiguous)
+            .or_insert(result);
+    }
+    if rows.is_empty() {
+        return Err(malformed("no recognizable instruments in TWSE snapshot"));
+    }
+    Ok(Snapshot { retrieved, rows })
+}
+fn extract(
+    hit: &SearchHit,
+    id: &Identity,
+    snapshot: &Snapshot,
+    verified: i64,
+) -> Result<PublishedClose, FeedError> {
+    match snapshot.rows.get(&id.symbol) {
+        Some(Row::Close { date, raw, price }) => Ok(PublishedClose {
+            symbol: hit.symbol.clone(),
+            exchange_name: id.exchange.clone(),
+            mic_code: id.mic_code.clone(),
+            currency: id.currency.clone(),
+            instrument_type: hit.kind.clone(),
+            session_date: date.to_string(),
+            close: *price,
+            close_decimal: raw.clone(),
+            received_at_s: snapshot.retrieved,
+            reference_checked_at_s: verified,
+        }),
+        Some(Row::Ambiguous) => Err(FeedError::IdentityMismatch(EXCHANGE)),
+        Some(Row::Invalid) => Err(malformed(
+            "invalid or future TWSE session date or official trading figures",
+        )),
+        None | Some(Row::Unavailable) => Err(FeedError::NoData(EXCHANGE)),
+    }
+}
+impl TwseFeed {
+    pub async fn fetch_close(&self, hit: &SearchHit) -> Result<PublishedClose, FeedError> {
+        if !twse_eligibility(hit) {
+            return Err(FeedError::InvalidQuery(
+                "choose an eligible numeric TWSE/XTAI TWD common stock or ETF",
+            ));
+        }
+        let f = self
+            .inner
+            .get_or_init(Inner::build)
+            .as_ref()
+            .map_err(|_| FeedError::Unavailable(EXCHANGE))?;
+        let url = if hit.kind == "ETF" {
+            TD_ETFS
+        } else {
+            TD_STOCKS
+        };
+        // No API key, account details, or custom network destination, including
+        // when a paid Twelve Data key is separately configured for price history.
+        let req = f
+            .client
+            .get(url)
+            .query(&[("symbol", hit.symbol.ticker.as_str()), ("mic_code", "XTAI")]);
+        let raw = f.reference.get(req, 128 * 1024).await?;
+        let id = validate_reference(&raw, hit)?;
+        let checked = crate::quote::unix_now()?;
+        let snapshot = {
+            // Single flight; don't queue unbounded repeated user clicks.
+            let mut slot = f
+                .snapshot
+                .try_lock()
+                .map_err(|_| FeedError::Busy(EXCHANGE))?;
+            if let Some((_, s)) = slot.as_ref().filter(|(t, _)| t.elapsed() < TTL) {
+                s.clone()
+            } else {
+                let raw = f.market.get(f.client.get(DAY_ALL), 2 * 1024 * 1024).await?;
+                let result = Arc::new(parse_snapshot(&raw, crate::quote::unix_now()?)?);
+                *slot = Some((Instant::now(), result.clone()));
+                result
+            }
+        };
+        extract(hit, &id, &snapshot, checked)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    const CHECKED: i64 = 1_704_304_800;
+    fn hit() -> SearchHit {
+        SearchHit {
+            symbol: Symbol::new("XTAI", "2330"),
+            exchange_name: "TWSE".into(),
+            kind: "Common Stock".into(),
+            name: "example".into(),
+            currency: Some("TWD".into()),
+            source: "directory fixture".into(),
+        }
+    }
+    fn identity() -> Value {
+        json!({"status":"ok","data":[{"symbol":"2330","exchange":"TWSE","mic_code":"XTAI","currency":"TWD","type":"Common Stock"}]})
+    }
+    fn price() -> Value {
+        json!({"Date":"1130102","Code":"2330","Name":"test fixture","OpeningPrice":"8.1","HighestPrice":"9",
+            "LowestPrice":"7.75","ClosingPrice":"8.5000","TradeVolume":"220","Transaction":"11","Change":"10000"})
+    }
+    fn deliver(rows: Vec<Value>) -> Result<PublishedClose, FeedError> {
+        let h = hit();
+        let id = validate_reference(&serde_json::to_vec(&identity()).unwrap(), &h)?;
+        let snap = parse_snapshot(&serde_json::to_vec(&rows).unwrap(), CHECKED)?;
+        extract(&h, &id, &snap, CHECKED + 10)
+    }
+    #[test]
+    fn published_close_uses_exact_roc_source_date_and_reported_price_never_change_as_previous_close(
+    ) {
+        let x = deliver(vec![price()]).unwrap();
+        assert_eq!(x.session_date, "2024-01-02");
+        assert_eq!(x.close.raw(), 850_000_000);
+        assert_eq!(x.close_decimal, "8.5000");
+        assert_eq!(x.received_at_s, CHECKED);
+        assert_eq!(x.reference_checked_at_s, CHECKED + 10);
+        assert_eq!(x.currency, "TWD");
+        assert!(x
+            .source_label()
+            .contains("official session close 2024-01-02"));
+        // Closed holiday / vendor lag may mean an older *published* date.
+        let mut old = price();
+        old["Date"] = json!("1121222");
+        assert_eq!(deliver(vec![old]).unwrap().session_date, "2023-12-22");
+    }
+    #[test]
+    fn data_unavailable_when_no_transaction_duplicate_wrong_listing_or_untrusted_figures() {
+        for (f, v) in [
+            ("Date", "1130230"),
+            ("Date", "1130105"),
+            ("Date", "20240102"),
+            ("Date", "2024-01-02"),
+            ("ClosingPrice", "1,250.0"),
+            ("ClosingPrice", "--"),
+            ("ClosingPrice", "0"),
+            ("ClosingPrice", "9.01"),
+            ("Transaction", "0"),
+            ("TradeVolume", "0"),
+            ("TradeVolume", "-1"),
+        ] {
+            let mut r = price();
+            r[f] = json!(v);
+            assert!(deliver(vec![r]).is_err(), "{f} {v}");
+        }
+        assert!(matches!(
+            deliver(vec![price(), price()]),
+            Err(FeedError::IdentityMismatch(_))
+        ));
+        let mut other = price();
+        other["Code"] = json!("2233");
+        assert!(matches!(deliver(vec![other]), Err(FeedError::NoData(_))));
+        let mut no = price();
+        no.as_object_mut().unwrap().remove("Date");
+        assert!(deliver(vec![no]).is_err());
+    }
+    #[test]
+    fn underlying_unit_exchange_and_instrument_kind_are_not_accessible_by_guessing_an_identifier() {
+        let h = hit();
+        for (field, val) in [
+            ("exchange", "TWSE OTC"),
+            ("mic_code", "ROCO"),
+            ("currency", "CNY"),
+            ("currency", "USD"),
+            ("symbol", "02330"),
+            ("type", "ETF"),
+        ] {
+            let mut d = identity();
+            d["data"][0][field] = json!(val);
+            assert!(validate_reference(&serde_json::to_vec(&d).unwrap(), &h).is_err());
+        }
+        let mut duplicate = identity();
+        duplicate["data"]
+            .as_array_mut()
+            .unwrap()
+            .push(identity()["data"][0].clone());
+        assert!(validate_reference(&serde_json::to_vec(&duplicate).unwrap(), &h).is_err());
+        for (market, code, currency, kind) in [
+            ("XJPX", "2330", "TWD", "Common Stock"),
+            ("XTAI", "00635U", "TWD", "ETF"),
+            ("XTAI", "00646K", "TWD", "ETF"),
+            ("XTAI", "0050", "CNY", "ETF"),
+            ("XTAI", "2330", "TWD", "Warrant"),
+            ("XTAI", "2330", "twd", "Common Stock"),
+        ] {
+            let mut wrong = h.clone();
+            wrong.symbol = Symbol::new(market, code);
+            wrong.currency = Some(currency.to_owned());
+            wrong.kind = kind.to_owned();
+            assert!(!twse_eligibility(&wrong));
+        }
+        let mut etf = h.clone();
+        etf.symbol = Symbol::new("XTAI", "0050");
+        etf.kind = "ETF".into();
+        assert!(twse_eligibility(&etf));
+        let g = json!({"status":"ok","data":[{"symbol":"0050","exchange":"TWSE","mic_code":"XTAI","currency":"TWD"}]});
+        assert!(validate_reference(&serde_json::to_vec(&g).unwrap(), &etf).is_ok());
+    }
+    #[test]
+    fn roc_accepts_real_leap_days_and_is_capped_by_taipei_day_not_utc_today() {
+        let t = DateTime::parse_from_rfc3339("2024-02-28T16:01:00Z")
+            .unwrap()
+            .timestamp();
+        let mut r = price();
+        r["Date"] = json!("1130229");
+        let s = parse_snapshot(&serde_json::to_vec(&vec![r]).unwrap(), t).unwrap();
+        assert!(matches!(s.rows.get("2330"), Some(Row::Close { .. })));
+        let bd = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
+        assert!(roc_date("1120229", bd).is_none());
+    }
+}

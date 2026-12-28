@@ -137,6 +137,7 @@ pub struct MarketRouter {
     pub binance: BinanceFeed,
     pub coinbase: CoinbaseFeed,
     pub stocks: StocksFeed,
+    pub twse: crate::TwseFeed,
 }
 
 impl MarketRouter {
@@ -246,6 +247,15 @@ impl MarketRouter {
             ));
         }
         self.stocks.quote(hit).await
+    }
+
+    /// Optional source selected by the user. An official, latest-published TWSE
+    /// close is not an entitlement to Twelve Data history or a live quote.
+    pub async fn fetch_twse_close(
+        &self,
+        hit: &SearchHit,
+    ) -> Result<crate::PublishedClose, FeedError> {
+        self.twse.fetch_close(hit).await
     }
 
     pub async fn fetch_listing(
