@@ -861,7 +861,9 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
     until(
         handle,
         cx,
-        |a, _, _| a.chart.is_none() && a.data_error == FeedError::MissingKey.to_string(),
+        |a, _, _| {
+            a.chart.is_none() && a.fetch.task.is_none() && a.data_error.contains("directory record")
+        },
         "specific unavailable source, never stale candles",
     )
     .await;
@@ -946,6 +948,89 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
             a.close_market_access(w, cx);
         })
         .unwrap();
+    // A real canonical export from the browser has timestamp_ms, not trade dates.
+    // Keydown opens the native picker; only the picker response is substituted. Reload
+    // must keep the original three observations on invalid new bytes, then recover.
+    let timed = dir.join("QA_IRREGULAR.csv");
+    let source="timestamp_ms,open,high,low,close,volume\n-1,2,3,1,2.1,0\n1001,2,3,1,2.2,3\n10001,2,3,1,2.12345678,4\n";
+    std::fs::write(&timed, source).unwrap();
+    handle
+        .update(cx, |a, w, cx| {
+            a.qa_files.as_mut().unwrap().csv = timed.clone();
+            a.root_focus.focus(w, cx);
+        })
+        .unwrap();
+    key(handle, cx, "ctrl-o");
+    until(
+        handle,
+        cx,
+        |a, _, _| {
+            a.chart
+                .as_ref()
+                .is_some_and(|c| c.local_basis() == Some(chart::LocalBasis::UtcObservations))
+        },
+        "open genuine timestamp_ms project file as UTC observations",
+    )
+    .await;
+    handle
+        .update(cx, |a, _, _| {
+            let c = a.chart.as_ref().unwrap();
+            assert_eq!(c.interval_label(), "UTC observations");
+            assert!(c.clock_detail().contains("No uniform spacing"));
+            assert_eq!(c.series.candles[0].timestamp_ns, -1_000_000);
+            assert!(c
+                .label_stamp(&c.series.candles[0])
+                .contains("1969-12-31 23:59:59.999 UTC"));
+            assert_eq!(c.series.candles[2].close.raw(), 212_345_678);
+            assert!(
+                c.series.source_label.contains("currency unverified") && !c.series.is_live_source
+            );
+        })
+        .unwrap();
+    capture(handle, cx, "flow-15-utc-observations");
+    std::fs::write(
+        &timed,
+        "timestamp_ms,open,high,low,close,volume\n10001,2,3,1,2,\n",
+    )
+    .unwrap();
+    handle
+        .update(cx, |a, _, cx| a.load(a.timeframe, cx))
+        .unwrap();
+    until(
+        handle,
+        cx,
+        |a, _, _| a.fetch.task.is_none() && !a.data_error.is_empty(),
+        "invalid reload preserves prior observed chart",
+    )
+    .await;
+    handle
+        .update(cx, |a, _, _| {
+            let c = a.chart.as_ref().unwrap();
+            assert_eq!(c.series.candles.len(), 3);
+            assert_eq!(c.series.candles[2].close.raw(), 212_345_678);
+            assert!(a.data_error.to_lowercase().contains("volume"));
+        })
+        .unwrap();
+    std::fs::write(&timed, source.replace("2.12345678,4", "2.12345679,4")).unwrap();
+    handle
+        .update(cx, |a, _, cx| a.load(a.timeframe, cx))
+        .unwrap();
+    until(
+        handle,
+        cx,
+        |a, _, _| {
+            a.fetch.task.is_none()
+                && a.data_error.is_empty()
+                && a.chart.as_ref().is_some_and(|c| {
+                    c.series
+                        .candles
+                        .last()
+                        .is_some_and(|b| b.close.raw() == 212_345_679)
+                })
+        },
+        "same file reload replaces only observed data",
+    )
+    .await;
     std::fs::write(dir.join(if std::env::args_os().any(|a|a=="--compact"){"flow-compact-pass.txt"}else{"flow-regular-pass.txt"}),"first-start, CSV, keys, drawing/cancel, pan/zoom, overlay, offline directory, no-data recovery, compact, typeahead, stale rows, paging, session credential mask").unwrap();
 }
 

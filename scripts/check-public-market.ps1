@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$EvidenceDir,
+    [ValidateSet('AAPL','TWSE')][string]$Source='AAPL',
     [ValidateRange(1,360)][int]$TimeoutSeconds=180
 )
 # Explicit opt-in; no live feed requests run in ordinary CI. Only the provider's
@@ -12,7 +13,7 @@ $out=Join-Path ([IO.Path]::GetFullPath($EvidenceDir)) ([guid]::NewGuid().ToStrin
 [void][IO.Directory]::CreateDirectory($out)
 $start=[Diagnostics.ProcessStartInfo]::new()
 $start.FileName=$binary
-$start.Arguments='--verify-native --live-public-market'
+$start.Arguments=if($Source -eq 'TWSE'){'--verify-native --live-public-twse'}else{'--verify-native --live-public-market'}
 $start.WorkingDirectory=$out
 $start.CreateNoWindow=$true
 $start.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
@@ -30,11 +31,13 @@ try {
     if(-not $p.WaitForExit($TimeoutSeconds*1000)){ $p.Kill(); throw 'The verification did not finish in time.' }
     [IO.File]::WriteAllText((Join-Path $out 'stdout.txt'),$stdout.GetAwaiter().GetResult())
     [IO.File]::WriteAllText((Join-Path $out 'stderr.txt'),$stderr.GetAwaiter().GetResult())
-    $proof=Join-Path $out 'target/native-v3-qa/public-market-proof.json'
+    $pf=if($Source -eq 'TWSE'){'public-twse-proof.json'}else{'public-market-proof.json'}
+    $proof=Join-Path $out ('target/native-v3-qa/'+$pf)
     if(-not(Test-Path -LiteralPath $proof -PathType Leaf)){throw "No provider provenance returned. Evidence: $out"}
     $report=Get-Content -LiteralPath $proof -Encoding utf8 -Raw | ConvertFrom-Json
     if($p.ExitCode -ne 0){throw "Public single-stock flow failed ($($p.ExitCode)): $($report.stage_error). See $proof"}
-    if(-not $report.passed -or -not $report.scope -or $report.scope.history_bars -lt 1 -or $report.scope.currency -ne 'USD'){
+    $valid=if($Source -eq 'AAPL'){$report.scope.history_bars -ge 1 -and $report.scope.currency -eq 'USD'}else{$report.scope.currency -eq 'TWD' -and $report.scope.listing -eq 'XTAI:2330' -and $report.scope.session_date}
+    if(-not $report.passed -or -not $report.scope -or -not $valid){
         throw "The public test returned no accepted equity observations. See $proof"
     }
     Write-Output ("Public native single-symbol proof, executable SHA256 " + (Get-FileHash $binary -Algorithm SHA256).Hash)
