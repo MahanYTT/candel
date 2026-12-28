@@ -1,0 +1,121 @@
+/* Candel - Copyright (C) 2026 MahanYTT. AGPL-3.0-or-later; see LICENSE and NOTICE. */
+/* Candel | AGPL-3.0-or-later. No embedding a provider credential, connected brokerage or sample prices. */
+import {defaultCrypto,MarketError,readInstrument,instrument,history,TF,canFrame,stamp,atPrice} from './market.mjs';
+import {suggestions,getPairs,filterPairs} from './catalog.mjs';
+import {CandleChart} from './chart.mjs';
+import {nodeHistory} from './node-source.mjs';
+const hostedOnNode=document.documentElement.dataset.candelTarget==='node';
+import {parseLocal,saveCsv} from './import.mjs';
+const $=id=>document.getElementById(id);
+const say=(id,s)=>{const e=$(id);if(e)e.textContent=s;};
+const el=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e;};
+const btn=(txt,fn)=>{const b=el('button',null,txt);b.type='button';b.addEventListener('click',fn);return b;};
+let selected=defaultCrypto,frame='1h',series=null,hasKey='',seriesId='',g=0,controller=null,searchId=0,searchCtrl=null,pairs=null,pairsLoading=null,qTimer=null,mode='list',page=0,resultHits=[],resultQuery='',fromDirectory=false,worker=null,dirReady=false,dirBusy=false,dirSummary=null;
+const storageId='candel.pins.v2';let pins=[],storageOk=true;
+try{const raw=localStorage.getItem(storageId);if(raw&&raw.length<=128000){const rows=JSON.parse(raw);if(Array.isArray(rows)){const seen=new Set();for(const raw of rows.slice(0,200)){const p=readInstrument(raw);if(p&&p.provider!=='csv'&&!seen.has(p.id)){pins.push(p);seen.add(p.id);}}}}}catch{storageOk=false;}
+let theme='dark';try{const saved=localStorage.getItem('candel-theme');if(saved==='light'||saved==='dark')theme=saved;}catch{}
+const switchTheme=()=>{document.documentElement.dataset.theme=theme;say('theme',theme==='dark'?'Light theme':'Dark theme');};
+switchTheme();$('theme').addEventListener('click',()=>{theme=theme==='dark'?'light':'dark';switchTheme();try{localStorage.setItem('candel-theme',theme);}catch{}});
+function writePins(){try{localStorage.setItem(storageId,JSON.stringify(pins));storageOk=true;}catch{storageOk=false;}renderPins();}
+function makeResult(i){const b=el('button','listing');b.type='button';b.dataset.symbol=i.symbol;b.dataset.venue=i.mic||i.exchange;b.append(el('strong',null,i.symbol),el('span','market',i.mic||i.exchange),el('span','name',i.name),el('small',null,[i.exchange,i.country,i.currency,i.type].filter(Boolean).join(' · ')));b.addEventListener('click',()=>select(i));return b;}
+function renderPins(){const box=$('pins');box.replaceChildren();if(!pins.length)box.append(el('p','micro','No pinned listings yet.'));
+  for(const p of pins){const row=el('div','pin-row'),b=makeResult(p),remove=btn('×',()=>{pins=pins.filter(x=>x.id!==p.id);writePins();});remove.setAttribute('aria-label','Remove '+p.symbol+' '+p.exchange);b.setAttribute('aria-label','Open '+p.name+' '+p.exchange);row.append(b,remove);box.append(row);}
+  say('pins-hint',storageOk?'Saved only on this browser. Quotes are not saved.':'Browser storage is not available. Pins last only in this tab.');
+  const pinned=!!selected&&pins.some(p=>p.id===selected.id);$('pin').disabled=!selected||selected.provider==='csv';$('pin').textContent=pinned?'Unpin':'Pin';$('pin').setAttribute('aria-pressed',String(pinned));
+}
+$('pin').addEventListener('click',()=>{if(!selected||selected.provider==='csv')return;if(pins.some(p=>p.id===selected.id))pins=pins.filter(p=>p.id!==selected.id);else if(pins.length>=200){say('pins-hint','Watchlist holds up to 200 pins. Remove one before adding another.');return;}else pins.push(selected);writePins();});
+function frames(){const box=$('frames');box.replaceChildren();if(!selected||selected.provider==='csv'){box.textContent='File interval';return;}
+  for(const [k,v] of Object.entries(TF)){if(!canFrame(selected,k))continue;const b=btn(v.label,()=>{if(frame!==k){frame=k;frames();load(false);}});b.dataset.interval=k;b.setAttribute('aria-pressed',String(frame===k));box.append(b);}
+}
+function ohlc(b){return b&&series?[stamp(series,b.t),'O '+atPrice(b.o),'H '+atPrice(b.h),'L '+atPrice(b.l),'C '+atPrice(b.c),'V '+atPrice(b.v)].join('  ·  '):'';}
+let chart;
+function report(bar,msg){say('readout',ohlc(bar||series?.bars.at(-1)));if(msg!=null){say('tools-message',msg);$('trend').setAttribute('aria-pressed',String(!!chart?.drawing));}}
+chart=new CandleChart($('chart'),report);
+function table(){const node=$('bar-table');node.replaceChildren();for(const b of (series?.bars||[]).slice(-30).reverse()){const row=el('tr');for(const v of [stamp(series,b.t),b.o,b.h,b.l,b.c,b.v])row.append(el('td',null,typeof v==='string'?v:atPrice(v)));node.append(row);}}
+const controlIds=['ema','volume','trend','clear-lines','zoom-in','zoom-out','fit','export'];
+function clearChart(message){
+  series=null;seriesId='';chart.load(null);for(const id of controlIds)$(id).disabled=true;
+  say('price','Not available');say('change','');say('observation','');say('readout','');say('source-status','');say('tools-message','');$('trend').setAttribute('aria-pressed','false');
+  $('chart-notice').hidden=false;say('chart-notice',message);table();
+}
+function show(data,id){
+  series=data;seriesId=id;chart.load(data);$('chart-notice').hidden=true;say('chart-notice','');for(const k of controlIds)$(k).disabled=false;
+  const last=data.bars.at(-1),prev=data.bars.at(-2);
+  say('price',atPrice(last.c)+(data.currency?' '+data.currency:''));
+  say('change',prev?new Intl.NumberFormat(undefined,{style:'percent',maximumFractionDigits:2,signDisplay:'exceptZero'}).format((last.c-prev.c)/prev.c)+' vs prior bar':'No prior bar for a comparison');
+  say('observation',(data.dateOnly?'Last bar date: ':'Last bar begins: ')+stamp(data,last.t)+' · '+(data.dateOnly?'Exchange trading date':'UTC'));
+  say('source-status',data.source+' · '+data.bars.length+' source bars · Loaded '+new Date(data.fetchedAt).toISOString().replace('T',' ').slice(0,19)+' UTC. Historical bars, not a streaming quote. The latest bar may be incomplete.');
+  say('readout',ohlc(last));$('trend').setAttribute('aria-pressed','false');table();
+}
+function selectedUI(){say('source-name',selected.provider==='csv'?'Local observations':selected.provider==='twelve'?'Twelve Data / listed instrument':'Coinbase Exchange / spot');
+  say('symbol',selected.symbol);say('identity',[selected.name,selected.exchange,selected.mic,selected.country,selected.currency,selected.type].filter(Boolean).join(' · '));$('reload').disabled=selected.provider==='csv';frames();renderPins();}
+async function select(item){selected=item;frame=item.provider==='twelve'&&!canFrame(item,frame)?'1day':item.provider==='coinbase'&&!canFrame(item,frame)?'1h':frame;selectedUI();await load(false);}
+async function load(refresh){
+  if(selected.provider==='csv')return;const id=selected.id+'|'+frame,n=++g;controller?.abort();controller=new AbortController();
+  const prior=refresh&&series&&seriesId===id;const i=selected,f=frame;
+  if(!prior)clearChart('Loading source…');else say('source-status','Checking for an updated series…');
+  $('reload').disabled=true;
+  try{const data=hostedOnNode&&i.provider==='twelve'&&!hasKey?await nodeHistory(i,f,location.origin,controller.signal):await history(i,f,hasKey,controller.signal);if(n!==g)return;show(data,id);}
+  catch(e){if(n!==g||e.code==='cancelled')return;const msg=e.message||'The source did not return this series.';if(!prior){clearChart(msg);say('source-status',i.provider==='twelve'?'No substitute instrument or derivative is used.':'No other venue or currency was substituted.');}else{say('source-status','Refresh failed. Showing the prior snapshot loaded '+new Date(series.fetchedAt).toISOString()+'. '+msg);}
+    if(e.code==='key'){$('connection').open=true;}if(e.code==='limited'&&e.retryAt)say('tools-message','Retry after '+new Date(e.retryAt).toISOString().slice(11,19)+' UTC.');
+  }finally{if(n===g)$('reload').disabled=false;}
+}
+$('reload').addEventListener('click',()=>load(true));$('zoom-in').addEventListener('click',()=>chart.zoom(.8));$('zoom-out').addEventListener('click',()=>chart.zoom(1.25));$('fit').addEventListener('click',()=>chart.reset());$('trend').addEventListener('click',()=>{chart.drawMode(!chart.drawing);$('trend').setAttribute('aria-pressed',String(chart.drawing));});$('clear-lines').addEventListener('click',()=>chart.clearLines());
+for(const [id,prop] of [['ema','showEma'],['volume','showVol']]){$(id).addEventListener('click',()=>{chart[prop]=!chart[prop];$(id).setAttribute('aria-pressed',String(chart[prop]));chart.paint();});}
+$('export').addEventListener('click',()=>{if(series)saveCsv(series,selected.symbol+'_'+frame);});
+$('key-form').addEventListener('submit',e=>{e.preventDefault();const input=$('key'),k=input.value.trim();input.value='';if(!window.isSecureContext){say('key-state','Use an HTTPS page or localhost before connecting a key.');return;}
+  if(!k||k.length>256||/\s|[\x00-\x1f\x7f]/.test(k)){say('key-state','Enter a nonempty key without spaces.');return;}
+  hasKey=k;say('key-state','Key in memory for this tab. The provider verifies it on a price request.');if(selected.provider==='twelve')load(false);
+});
+$('forget').addEventListener('click',()=>{hasKey='';$('key').value='';say('key-state','Key removed from this tab.');if(selected.provider==='twelve')load(false);});
+$('csv-file').addEventListener('change',async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;const previous=g;
+  if(file.size>5*1024*1024){say('csv-state','File exceeds 5 MiB. No chart was changed.');return;}
+  try{const s=parseLocal(await file.text(),file.name);if(previous!==g){say('csv-state','Another chart was selected before the import completed.');return;}
+    controller?.abort();g++;selected=instrument('csv','Local CSV',file.name,'File','','','','Local OHLCV')||instrument('csv','Local CSV','Imported data','File','','','','Local OHLCV');
+    selectedUI();clearChart('Loading local file…');show(s,selected.id);say('csv-state','Opened '+s.bars.length+' rows from '+file.name+'. Nothing was uploaded.');
+  }catch(err){say('csv-state',err.message+' No chart was changed.');}
+});
+function resultView(items,total,pageNo,source,hasMore=false,alreadyPaged=false){
+  const box=$('results');box.replaceChildren();const size=30,visible=alreadyPaged?items:items.slice(pageNo*size,(pageNo+1)*size);
+  for(const i of visible)box.append(makeResult(i));if(!visible.length)box.append(el('p','micro','No matches in this source.'));
+  $('pager').hidden=!(total>size);$('prev-page').disabled=pageNo<=0;$('next-page').disabled=(pageNo+1)*size>=total;
+  say('page-count','Page '+(pageNo+1)+' of '+Math.max(1,Math.ceil(total/size)));say('search-status',source+' · '+total+' match'+(total===1?'':'es')+(hasMore?' in the provider’s capped suggestions. Use the full directory for broader results.':'.'));
+}
+async function runSearch(p=0){
+  const query=$('query').value.trim(),n=++searchId;searchCtrl?.abort();searchCtrl=new AbortController();page=p;resultQuery=query;resultHits=[];$('pager').hidden=true;$('results').replaceChildren();
+  if(!query&&mode==='list'){say('search-status','Enter a symbol or company name. Use symbol@MIC to select an exchange.');return;}
+  say('search-status','Searching…');
+  try{
+    if(mode==='list'&&dirReady&&worker){fromDirectory=true;worker.postMessage({id:n,type:'query',query,page:p});return;}
+    fromDirectory=false;
+    if(mode==='pairs'){if(!pairs){if(!pairsLoading)pairsLoading=getPairs().then(x=>pairs=x).finally(()=>{pairsLoading=null;});await pairsLoading;}if(n!==searchId)return;resultHits=filterPairs(pairs,query);resultView(resultHits,resultHits.length,page,'Coinbase products');}
+    else {const x=await suggestions(query,{signal:searchCtrl.signal});if(n!==searchId)return;resultHits=x.items;resultView(resultHits,resultHits.length,page,'Twelve Data suggestions',x.capped);}
+  }catch(e){if(n!==searchId||e.code==='cancelled')return;$('results').replaceChildren();say('search-status',e.message+' This does not mean there are no listings.');}
+}
+function paging(delta){const p=Math.max(0,page+delta);if(fromDirectory){runSearch(p);return;}page=p;resultView(resultHits,resultHits.length,page,mode==='pairs'?'Coinbase products':'Twelve Data suggestions');}
+$('prev-page').addEventListener('click',()=>paging(-1));$('next-page').addEventListener('click',()=>paging(1));
+function setMode(m){mode=m;page=0;$('mode-list').setAttribute('aria-pressed',String(m==='list'));$('mode-pairs').setAttribute('aria-pressed',String(m==='pairs'));runSearch();}
+$('mode-list').addEventListener('click',()=>setMode('list'));$('mode-pairs').addEventListener('click',()=>setMode('pairs'));
+$('search-form').addEventListener('submit',e=>{e.preventDefault();clearTimeout(qTimer);runSearch();});
+let composing=false;$('query').addEventListener('compositionstart',()=>{composing=true;clearTimeout(qTimer);});$('query').addEventListener('compositionend',()=>{composing=false;queueSearch();});
+function queueSearch(){clearTimeout(qTimer);if(composing)return;searchId++;searchCtrl?.abort();$('results').replaceChildren();$('pager').hidden=true;say('search-status','Waiting for your query…');qTimer=setTimeout(()=>runSearch(),550);}
+$('query').addEventListener('input',queueSearch);
+function dirInfo(d){const loaded=d.loaded||[],errors=d.failed||[];dirReady=loaded.length>0;dirSummary=d;
+  const s=loaded.map(x=>x.kind+': '+x.rows.toLocaleString()+' usable records as of '+new Date(x.asOf).toISOString().slice(0,10)+(x.skipped?' ('+x.skipped+' unusable records skipped)':''));
+  for(const e of errors)s.push(e.kind+' unavailable: '+e.message);say('dir-status',s.join(' · ')||'Downloading public reference metadata…');}
+$('load-dir').addEventListener('click',()=>{if(dirBusy)return;try{
+  if(!worker){worker=new Worker(new URL('./catalog-worker.mjs',import.meta.url),{type:'module'});worker.onmessage=({data:d})=>{
+    if(d.type==='state'||d.type==='ready'){dirInfo(d);if(d.type==='ready'){dirBusy=false;$('load-dir').disabled=false;say('load-dir','Refresh reference lists');if(mode==='list'&&$('query').value.trim())runSearch();}return;}
+    if(d.id!==searchId||!fromDirectory)return;if(d.type==='error'){say('search-status',d.message);return;}
+    if(d.type==='result'){page=d.page;const partial=(d.loaded||[]).length<2||(d.failed||[]).length;resultView(d.items,d.total,d.page,partial?'Partial reference directory':'Stock and ETF reference directory',false,true);}
+  };worker.onerror=()=>{dirBusy=false;dirReady=false;worker?.terminate();worker=null;$('load-dir').disabled=false;say('dir-status','Directory worker unavailable. Quick search is still available.');if(mode==='list')runSearch();};}
+  dirBusy=true;$('load-dir').disabled=true;say('dir-status','Downloading public reference metadata on this device…');worker.postMessage({type:'load',id:0,force:!!dirSummary});
+}catch{dirBusy=false;$('load-dir').disabled=false;say('dir-status','This browser cannot run the full-directory worker. Quick search is still available.');}});
+const node=$('check-node');
+if(node)node.addEventListener('click',async()=>{node.disabled=true;const c=new AbortController(),timer=setTimeout(()=>c.abort(),5000);try{
+ const res=await fetch(new URL('/api/v1/mobile/status',location.origin),{credentials:'omit',cache:'no-store',redirect:'error',signal:c.signal,headers:{Accept:'application/json'}});
+ if(!res.ok||!(res.headers.get('content-type')||'').includes('application/json'))throw Error();
+ const data=await res.json();if(data.service!=='candel-daemon'||data.broker_controls_available!==false||data.account_connected!==false)throw Error();
+ say('node-state','Candel daemon '+(typeof data.version==='string'?data.version:'')+' responded. No broker account connected. No account balances or positions are available.');
+ }catch{say('node-state','No compatible Candel daemon at this origin. Open the companion on your own node to check its status.');}finally{clearTimeout(timer);node.disabled=false;}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(qTimer);});selectedUI();load(false);

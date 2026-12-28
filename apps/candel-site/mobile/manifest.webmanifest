@@ -1,10 +1,19 @@
 {
-  "name": "Candel Mobile Companion v6.1.0",
-  "short_name": "Candel Mobile",
-  "description": "E2EE XChaCha20-Poly1305 Synced Mobile Companion & 1-Tap Emergency Kill-Switch for Candel v6.1.0.",
+  "id": "./",
+  "name": "Candel · Mobile markets",
+  "short_name": "Candel",
+  "description": "Read-only market history with exchange-qualified listings and local watchlists.",
   "start_url": "./",
+  "scope": "./",
   "display": "standalone",
-  "background_color": "#000000",
-  "theme_color": "#000000",
-  "orientation": "portrait-primary"
+  "background_color": "#111313",
+  "theme_color": "#111313",
+  "icons": [
+    {
+      "src": "../favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
 }

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-candel-target="static"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light"><meta name="theme-color" content="#111313">
+<meta name="referrer" content="no-referrer"><meta name="description" content="Find exchange-qualified listings and inspect source-attributed historical candles.">
+<title>Markets | Candel</title>
+<link rel="icon" href="../favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="../market.css">
+</head><body data-surface="web">
+<a class="skip" href="#chart-desk">Skip to chart</a>
+<header class="top"><a class="brand" href="../" aria-label="Candel home"><img src="../favicon.svg" width="28" height="28" alt="">Candel</a><span class="division">Market desk</span><nav aria-label="Main"><a href="../docs/">Guide</a><a href="../mobile/">Mobile</a><button type="button" class="quiet" id="theme">Theme</button></nav></header>
+<noscript><div class="notice">JavaScript is required to fetch charts. The <a href="../docs/">guide</a> also covers the native desktop app.</div></noscript>
+<main class="workspace">
+<aside class="rail" aria-label="Instrument finder">
+<div class="rail-title"><div class="eyebrow">01 / Directory</div><h1>Find a market.</h1></div>
+<form id="search-form" role="search"><label for="query">Symbol or company</label><div class="row sharp"><input type="search" id="query" autocomplete="off" spellcheck="false" maxlength="130" placeholder="ASML, Toyota, ASML@XAMS"><button aria-label="Search listings" class="primary">Search</button></div></form>
+<div class="modes" role="group" aria-label="Search source"><button id="mode-list" aria-pressed="true" type="button">Listings</button><button id="mode-pairs" aria-pressed="false" type="button">Crypto spot</button></div>
+<p class="micro" id="search-status" role="status">Search by name, symbol or symbol@MIC. A match does not guarantee price access.</p>
+<div id="results" class="instruments"></div><div class="pager" id="pager" hidden><button type="button" id="prev-page">Previous</button><span id="page-count"></span><button type="button" id="next-page">Next</button></div>
+<details class="section-min"><summary>Full stock and ETF directory</summary><p class="micro">Search the provider’s full reference lists on this device. This optional download is larger than quick search. Prices are separate.</p><button id="load-dir" type="button">Load reference lists</button><p id="dir-status" class="micro" role="status">Not downloaded.</p></details>
+<section class="pins"><div class="eyebrow">02 / Saved</div><h2>Watchlist</h2><p id="pins-hint" class="micro">Pins are saved on this browser. Quotes are not saved.</p><div id="pins"></div></section>
+</aside>
+<section class="desk" id="chart-desk" aria-label="Market chart">
+<header class="instrument-head"><div class="eyebrow" id="source-name">Market history</div><div class="instrument-line"><h2 id="symbol">BTC-USD</h2><button type="button" id="pin" aria-pressed="false">Pin</button></div><p id="identity" class="micro">Coinbase Exchange · USD · Crypto spot</p><div class="quote-line"><strong id="price">Not loaded</strong><span id="change" class="micro"></span></div><p id="observation" class="micro"></p></header>
+<div class="chart-toolbar"><div id="frames" class="modes" role="group" aria-label="Candle interval"></div><button type="button" id="reload">Refresh</button></div>
+<div class="chart-wrap"><canvas id="chart" tabindex="0" role="img" aria-label="Market candlesticks. Use left and right arrows to pan, plus and minus to zoom. Values are also available in the data table."></canvas><div class="overlay" id="chart-notice" role="status">Loading source…</div></div>
+<div id="readout" class="micro metrics" aria-live="off"></div><div class="chart-tools" aria-label="Chart tools">
+<button type="button" id="ema" aria-pressed="true">EMA 20</button><button type="button" id="volume" aria-pressed="true">Volume</button><button type="button" id="trend" aria-pressed="false">Trend line</button><button type="button" id="clear-lines">Clear lines</button><button type="button" id="zoom-in" aria-label="Zoom in">+</button><button type="button" id="zoom-out" aria-label="Zoom out">−</button><button type="button" id="fit">Reset view</button></div>
+<p id="source-status" class="source-status" role="status"></p><div id="tools-message" class="micro" aria-live="polite"></div>
+<details class="section-min"><summary>Data table and export</summary><p class="micro">The table shows up to 30 recent rows. Export includes every displayed source bar. Unknown volume remains blank.</p><button id="export" type="button" disabled>Export CSV</button><div class="table-wrap"><table><caption class="sr">Most recent price bars, newest first</caption><thead><tr><th>Bar time</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Volume</th></tr></thead><tbody id="bar-table"></tbody></table></div></details>
+<details class="section-min" id="connection"><summary>Stock price connection</summary><p class="micro">Listings are public. To request stock prices, use a Twelve Data account with access to that market. Your key stays in this tab’s memory and is sent only to api.twelvedata.com in a request header.</p><form id="key-form" autocomplete="off"><label for="key">Twelve Data API key</label><div class="row"><input id="key" type="password" maxlength="256" autocomplete="off" spellcheck="false" aria-describedby="key-state"><button type="submit">Use key</button><button type="button" id="forget">Forget</button></div></form><p id="key-state" class="micro" role="status">No key connected.</p></details>
+<details class="section-min"><summary>Open a local price file</summary><p class="micro">CSV with date or timestamp, open, high, low, close, and optional volume. Use YYYY-MM-DD or an ISO timestamp with an offset. Up to 5 MiB / 50,000 rows. The file stays in this tab.</p><label for="csv-file">Price CSV</label><input id="csv-file" type="file" accept=".csv,text/csv"><p id="csv-state" class="micro" role="status"></p></details>
+
+</section></main><footer><span>Candel · Copyright © 2026 MahanYTT</span><a href="https://github.com/MahanYTT/candel">Source</a></footer>
+<script type="module" src="../js/desk.mjs"></script>
+</body></html>

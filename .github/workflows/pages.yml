@@ -1,68 +1,47 @@
-# Candel v6.1.0 GA — GitHub Pages Deployment Workflow (candel.app, /app WASM, /mobile PWA & /docs SDK Hub)
-name: Deploy candel.app (v6.1.0), WebAssembly Terminal (/app), Mobile Companion (/mobile) & Docs (/docs)
-
+name: Check and publish Candel’s static market desk
 on:
   push:
     branches: [main]
     paths:
       - "apps/candel-site/**"
-      - "apps/candel-desktop/ui/**"
-      - "crates/**"
-      - "Cargo.toml"
+      - "tests/site/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
-
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
 concurrency:
   group: pages
   cancel-in-progress: false
-
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
         with:
-          targets: wasm32-unknown-unknown
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Compile Candel v6.1.0 Rust WebAssembly Engine (wasm32-unknown-unknown)
-        run: cargo build --profile rpi5 --target wasm32-unknown-unknown -p candel-web-wasm
-
-      - name: Assemble candel.app (v6.1.0) + /app WebAssembly Terminal + /docs Quant SDK + install.sh
+          node-version: "22"
+      - run: node --test tests/site/*.test.mjs
+      - run: python3 tests/site/check_static.py
+      - name: Assemble actual public routes only
         run: |
-          mkdir -p _site/app/fonts
-          cp -r apps/candel-site/* _site/
-          cp target/wasm32-unknown-unknown/rpi5/candel_web_wasm.wasm _site/app/candel_web_wasm.wasm
-          cp apps/candel-desktop/ui/wasm-bridge.js _site/app/wasm-bridge.js
-          cp apps/candel-desktop/ui/app.js _site/app/app.js
-          sed 's|url("/fonts/|url("./fonts/|g' apps/candel-desktop/ui/styles.css > _site/app/styles.css
-          cp apps/candel-desktop/assets/fonts/*.ttf _site/app/fonts/
-          cp apps/candel-desktop/assets/icon.png _site/app/icon.png
-          sed -e 's|href="/styles.css"|href="./styles.css"|g' \
-              -e 's|<script src="/app.js"></script>|<script src="./wasm-bridge.js"></script>\n  <script src="./app.js"></script>|g' \
-              apps/candel-desktop/ui/index.html > _site/app/index.html
-          test -f _site/docs/index.html
-          test -f _site/install.sh
-          test -f _site/og-card.svg
-          sha256sum _site/app/candel_web_wasm.wasm _site/install.sh
-          ls -lh _site/ _site/app/ _site/mobile/ _site/docs/
-
-      - uses: actions/configure-pages@v5
-
+          set -eu
+          mkdir _site
+          cp -R apps/candel-site/. _site/
+          test ! -f _site/app/wasm-bridge.js
+          test -s _site/app/index.html
+          test -s _site/mobile/index.html
+          test -s _site/docs/index.html
+          cp NOTICE LICENSE _site/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
-
-      - id: deployment
-        uses: actions/deploy-pages@v4
+  publish:
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: github-pages
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/deploy-pages@v4
