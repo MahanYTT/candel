@@ -72,6 +72,32 @@ impl PublishedClose {
     }
 }
 
+/// Result of an explicitly requested alternate reference verification. Only the
+/// TWSE publication supplies the closing price. Units/type are corroborated by
+/// OpenFIGI's active, currency-filtered, trading-venue-level mapping.
+#[derive(Debug, Clone)]
+pub struct OpenFigiTwseClose {
+    pub published: PublishedClose,
+    pub venue_figi: String,
+    pub reference_provider: &'static str,
+    pub reference_name: String,
+    pub official_name: String,
+}
+
+/// UI eligibility only; unknown type or units are not assigned to a bookmark.
+/// Eligibility means a verification can be *requested*, not that it will succeed.
+pub fn twse_openfigi_eligible(hit: &SearchHit) -> bool {
+    hit.reference_provider == Some(crate::ReferenceProvider::Twse)
+        && hit.symbol.exchange == "XTAI"
+        && hit.exchange_name == "TWSE"
+        && hit.currency.is_none()
+        && matches!(
+            hit.kind.as_str(),
+            "Listed issuer" | "TWSE reported instrument"
+        )
+        && crate::openfigi::common_code(&hit.symbol.ticker)
+}
+
 /// A UI eligibility hint only, not evidence that the instrument or price
 /// exists. The request independently verifies a fresh reference entry and a
 /// unique government dataset row. Numeric IDs deliberately exclude alternate-
@@ -96,6 +122,7 @@ struct Inner {
     client: reqwest::Client,
     market: PublicAccess,
     reference: PublicAccess,
+    openfigi: crate::openfigi::OpenFigi,
     snapshot: Mutex<Option<(Instant, Arc<Snapshot>)>>,
 }
 impl Inner {
@@ -115,6 +142,7 @@ impl Inner {
             client: c,
             market: PublicAccess::new(EXCHANGE),
             reference: PublicAccess::new(REFERENCE),
+            openfigi: crate::openfigi::OpenFigi::default(),
             snapshot: Mutex::new(None),
         })
     }
@@ -304,19 +332,34 @@ fn parse_snapshot(raw: &[u8], retrieved: i64) -> Result<Snapshot, FeedError> {
         directory,
     })
 }
+fn validate_current_mapping_date(session_date: &str, now: i64) -> Result<(), FeedError> {
+    let today = DateTime::<Utc>::from_timestamp(now, 0)
+        .and_then(|d| FixedOffset::east_opt(8 * 3600).map(|z| d.with_timezone(&z).date_naive()))
+        .ok_or_else(|| malformed("invalid TWSE reference clock"))?;
+    let day = NaiveDate::parse_from_str(session_date, "%Y-%m-%d")
+        .map_err(|_| malformed("invalid official listing session date"))?;
+    if !(0..=14).contains(&today.signed_duration_since(day).num_days()) {
+        return Err(FeedError::NoData(
+            "TWSE publication within 14 days of current OpenFIGI identity",
+        ));
+    }
+    Ok(())
+}
+
 fn extract(
-    hit: &SearchHit,
+    symbol: &Symbol,
+    kind: &str,
     id: &Identity,
     snapshot: &Snapshot,
     verified: i64,
 ) -> Result<PublishedClose, FeedError> {
     match snapshot.rows.get(&id.symbol) {
         Some(Row::Close { date, raw, price }) => Ok(PublishedClose {
-            symbol: hit.symbol.clone(),
+            symbol: symbol.clone(),
             exchange_name: id.exchange.clone(),
             mic_code: id.mic_code.clone(),
             currency: id.currency.clone(),
-            instrument_type: hit.kind.clone(),
+            instrument_type: kind.to_owned(),
             session_date: date.to_string(),
             close: *price,
             close_decimal: raw.clone(),
@@ -370,6 +413,56 @@ impl TwseFeed {
         Ok(result)
     }
 
+    pub async fn fetch_close_via_openfigi(
+        &self,
+        symbol: &Symbol,
+    ) -> Result<OpenFigiTwseClose, FeedError> {
+        if symbol.exchange != "XTAI" || !crate::openfigi::common_code(&symbol.ticker) {
+            return Err(FeedError::InvalidQuery(
+                "only an exact primary TWSE/XTAI four-digit common-stock candidate is supported",
+            ));
+        }
+        let snapshot = self.snapshot().await?;
+        // Never send candidate codes which are absent from this official dated
+        // publication, ambiguous, or untraded, to the mapping service.
+        let row = snapshot
+            .directory
+            .binary_search_by(|v| v.code.as_str().cmp(&symbol.ticker))
+            .ok()
+            .map(|pos| &snapshot.directory[pos])
+            .ok_or(FeedError::NoData(EXCHANGE))?;
+        if !row.has_published_close {
+            return Err(FeedError::NoData(EXCHANGE));
+        }
+        // A current reference does not establish historical identity through
+        // symbol reuse. Reject an outdated publication (or a backward clock)
+        // instead of cross-joining a much older close to a current instrument.
+        validate_current_mapping_date(&row.session_date, crate::quote::unix_now()?)?;
+        let f = self.source()?;
+        let verified = f.openfigi.verify(&f.client, &row.code).await?;
+        let id = Identity {
+            symbol: verified.ticker,
+            exchange: "TWSE".into(),
+            mic_code: "XTAI".into(),
+            currency: "TWD".into(),
+            kind: Some("Common Stock".into()),
+        };
+        let published = extract(
+            symbol,
+            "Common Stock",
+            &id,
+            &snapshot,
+            verified.checked_at_s,
+        )?;
+        Ok(OpenFigiTwseClose {
+            published,
+            venue_figi: verified.figi,
+            reference_provider: crate::openfigi::NAME,
+            reference_name: verified.name,
+            official_name: row.name.clone(),
+        })
+    }
+
     pub async fn fetch_close(&self, hit: &SearchHit) -> Result<PublishedClose, FeedError> {
         if !twse_eligibility(hit) {
             return Err(FeedError::InvalidQuery(
@@ -392,7 +485,7 @@ impl TwseFeed {
         let id = validate_reference(&raw, hit)?;
         let checked = crate::quote::unix_now()?;
         let snapshot = self.snapshot().await?;
-        extract(hit, &id, &snapshot, checked)
+        extract(&hit.symbol, &hit.kind, &id, &snapshot, checked)
     }
 }
 
@@ -423,7 +516,7 @@ mod tests {
         let h = hit();
         let id = validate_reference(&serde_json::to_vec(&identity()).unwrap(), &h)?;
         let snap = parse_snapshot(&serde_json::to_vec(&rows).unwrap(), CHECKED)?;
-        extract(&h, &id, &snap, CHECKED + 10)
+        extract(&h.symbol, &h.kind, &id, &snap, CHECKED + 10)
     }
     #[test]
     fn published_close_uses_exact_roc_source_date_and_reported_price_never_change_as_previous_close(
@@ -520,6 +613,72 @@ mod tests {
         assert_eq!(data.directory[1].name, "actual source name fixture");
     }
 
+    #[test]
+    fn opt_in_alternate_reference_never_hijacks_etfs_foreign_units_other_venues_or_paid_selections()
+    {
+        let mut h = hit();
+        h.currency = None;
+        h.kind = "Listed issuer".into();
+        h.reference_provider = Some(crate::ReferenceProvider::Twse);
+        assert!(twse_openfigi_eligible(&h));
+        for (venue, code, provider, unit, kind) in [
+            (
+                "ROCO",
+                "2330",
+                Some(crate::ReferenceProvider::Twse),
+                None,
+                "Listed issuer",
+            ),
+            (
+                "XTAI",
+                "0050",
+                Some(crate::ReferenceProvider::Twse),
+                None,
+                "Listed issuer",
+            ),
+            (
+                "XTAI",
+                "2330",
+                Some(crate::ReferenceProvider::Twse),
+                Some("CNY"),
+                "Listed issuer",
+            ),
+            (
+                "XTAI",
+                "2330",
+                Some(crate::ReferenceProvider::TwelveData),
+                None,
+                "Listed issuer",
+            ),
+            ("XTAI", "2330", None, None, "Listed issuer"),
+            (
+                "XTAI",
+                "2330",
+                Some(crate::ReferenceProvider::Twse),
+                None,
+                "ETF",
+            ),
+        ] {
+            let mut q = h.clone();
+            q.symbol = Symbol::new(venue, code);
+            q.currency = unit.map(ToOwned::to_owned);
+            q.kind = kind.into();
+            q.reference_provider = provider;
+            assert!(!twse_openfigi_eligible(&q));
+        }
+    }
+
+    #[test]
+    fn source_join_age_measures_calendar_days_in_taipei_and_refuses_future_or_ancient_rows() {
+        let now = DateTime::parse_from_rfc3339("2024-01-15T16:01:00Z")
+            .unwrap()
+            .timestamp();
+        assert!(validate_current_mapping_date("2024-01-16", now).is_ok());
+        assert!(validate_current_mapping_date("2024-01-02", now).is_ok());
+        for v in ["2024-01-17", "2024-01-01", "2023-01-16", "2024-02-31"] {
+            assert!(validate_current_mapping_date(v, now).is_err());
+        }
+    }
     #[test]
     fn underlying_unit_exchange_and_instrument_kind_are_not_accessible_by_guessing_an_identifier() {
         let h = hit();

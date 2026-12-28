@@ -9,6 +9,7 @@ pub mod csv;
 pub mod event;
 mod observed;
 pub mod ohlcv_csv;
+mod openfigi;
 mod public_access;
 mod quote;
 pub mod router;
@@ -24,6 +25,7 @@ pub use csv::{parse_daily_csv, read_daily_csv};
 pub use event::{FeedError, FeedEvent};
 pub use observed::{ListingHistory, ObservedStockBar, ObservedStockHistory};
 pub use ohlcv_csv::{parse_ohlcv_csv, read_ohlcv_csv, ImportedOhlcv, OhlcvTimeBasis};
+pub use openfigi::{OPENFIGI_ATTRIBUTION, OPENFIGI_REFERENCE_URL, OPENFIGI_USE_URL};
 pub use quote::StockQuote;
 pub use router::{
     builtin_watchlist, classify_symbol, parse_user_symbol, supports_timeframe, AssetClass,
@@ -35,7 +37,7 @@ pub use search::{
 };
 pub use stocks::{StockHistoryIdentity, StockKeySource, StocksFeed};
 pub use twse::{
-    twse_eligibility, PublishedClose, TwseFeed, TwsePublishedDirectory, TwsePublishedListing,
-    TWSE_ATTRIBUTION, TWSE_DATASET_URL, TWSE_LICENSE_URL,
+    twse_eligibility, twse_openfigi_eligible, OpenFigiTwseClose, PublishedClose, TwseFeed,
+    TwsePublishedDirectory, TwsePublishedListing, TWSE_ATTRIBUTION, TWSE_DATASET_URL, TWSE_LICENSE_URL,
 };
 pub use validated::parse_ohlcv_fields;

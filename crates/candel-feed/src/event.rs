@@ -30,7 +30,7 @@ pub enum FeedError {
         provider: &'static str,
         seconds: u64,
     },
-    #[error("{0}: two price requests are already running. Try again after they finish.")]
+    #[error("{0}: another market-data request is in progress. Try again after it finishes.")]
     Busy(&'static str),
     #[error("{0}: service unavailable. No data loaded.")]
     Unavailable(&'static str),

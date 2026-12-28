@@ -286,6 +286,15 @@ impl MarketRouter {
         self.twse.published_directory().await
     }
 
+    /// Optional dedicated verification. No call to this service from ordinary
+    /// search, stock history, quotes or authenticated account workflows.
+    pub async fn fetch_twse_close_via_openfigi(
+        &self,
+        symbol: &Symbol,
+    ) -> Result<crate::OpenFigiTwseClose, FeedError> {
+        self.twse.fetch_close_via_openfigi(symbol).await
+    }
+
     /// Optional source selected by the user. An official, latest-published TWSE
     /// close is not an entitlement to Twelve Data history or a live quote.
     pub async fn fetch_twse_close(
