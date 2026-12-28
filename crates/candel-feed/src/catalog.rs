@@ -5,6 +5,7 @@
 //! The fuzzy HTTP search API returns at most 120 ranked rows; filtering that
 //! window by exchange can make perfectly valid overseas listings disappear.
 
+use crate::search::{page_range, BrowseKind, DirectoryPage};
 use crate::{
     search::{
         clean_optional, currency_code, equity_kind, fold, ticker_key, valid_exchange, valid_mic,
@@ -85,6 +86,7 @@ struct Market {
 }
 #[derive(Debug)]
 struct Unidentified {
+    etf: bool,
     symbol: String,
     name: String,
     venue: String,
@@ -190,6 +192,7 @@ impl Catalog {
                     && clean_optional(mic)
                 {
                     result.unidentified.push(Unidentified {
+                        etf: kind == "ETF",
                         symbol: ticker.to_owned(),
                         name: fold(name),
                         venue: venue.to_owned(),
@@ -304,18 +307,16 @@ pub(crate) fn search_catalogs(
     // Keep distinct cross-listings. If a provider ever supplies incompatible
     // currency/name/type for one exact MIC+ticker, don't pick the first one.
     hits.sort_unstable_by(|a, b| {
-        a.market
-            .mic
-            .cmp(&b.market.mic)
-            .then_with(|| a.ticker.cmp(b.ticker))
+        ci_cmp(&a.market.mic, &b.market.mic).then_with(|| ci_cmp(a.ticker, b.ticker))
     });
     let mut unique = Vec::with_capacity(hits.len());
-    for group in hits.chunk_by(|a, b| a.market.mic == b.market.mic && a.ticker == b.ticker) {
+    for group in hits.chunk_by(|a, b| {
+        a.market.mic.eq_ignore_ascii_case(&b.market.mic) && a.ticker.eq_ignore_ascii_case(b.ticker)
+    }) {
         let first = group[0];
-        if group
-            .iter()
-            .any(|other| other.market != first.market || other.name != first.name)
-        {
+        if group.iter().any(|other| {
+            other.market != first.market || other.name != first.name || other.ticker != first.ticker
+        }) {
             unknown += 1;
             continue;
         }
@@ -344,29 +345,12 @@ pub(crate) fn search_catalogs(
     let hits = unique
         .into_iter()
         .map(|m| {
-            let v = m.market;
             let date = dates
                 .iter()
                 .find(|(k, _)| *k == m.catalog.book)
                 .map(|(_, s)| s.as_str())
                 .unwrap_or_default();
-            let country = if v.country.is_empty() {
-                String::new()
-            } else {
-                format!(" · {}", v.country)
-            };
-            SearchHit {
-                symbol: Symbol::new(&v.mic, m.ticker),
-                name: m.name.to_owned(),
-                exchange_name: v.venue.clone(),
-                kind: v.kind.clone(),
-                currency: Some(v.currency.clone()),
-                source: format!(
-                    "{} · {}{country} · retrieved {date}",
-                    m.catalog.book.label(),
-                    v.venue
-                ),
-            }
+            m.to_hit(date)
         })
         .collect();
     SearchResults {
@@ -376,6 +360,180 @@ pub(crate) fn search_catalogs(
         scope,
         truncated,
         warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
+    }
+}
+
+// Paging materializes a compact sorted row order once per pair of directory
+// snapshots. A tab change, back or next page clones at most 100 listings, not
+// all 270k+ records, and never requires a directory re-download.
+#[derive(Clone, Copy, Debug)]
+struct RowId(u32);
+impl RowId {
+    fn new(book: usize, row: usize) -> Self {
+        debug_assert!(book <= 1 && row < 1 << 30);
+        Self(((book as u32) << 31) | (row as u32))
+    }
+    fn loc(self) -> (usize, usize) {
+        ((self.0 >> 31) as usize, (self.0 & 0x7fff_ffff) as usize)
+    }
+}
+#[derive(Debug)]
+pub(crate) struct BrowseIndex {
+    books: Vec<std::sync::Arc<Catalog>>,
+    all: Vec<RowId>,
+    stocks: Vec<RowId>,
+    etfs: Vec<RowId>,
+    incomplete_stock: usize,
+    incomplete_etf: usize,
+}
+fn ci_cmp(a: &str, b: &str) -> Ordering {
+    if a == b {
+        Ordering::Equal
+    } else {
+        a.bytes()
+            .map(|b| b.to_ascii_lowercase())
+            .cmp(b.bytes().map(|b| b.to_ascii_lowercase()))
+    }
+}
+fn entry(books: &[std::sync::Arc<Catalog>], id: RowId) -> Match<'_> {
+    let (b, i) = id.loc();
+    let cat = &books[b];
+    let row = &cat.rows[i];
+    Match {
+        rank: 0,
+        ticker: row.ticker.get(&cat.text),
+        name: row.name.get(&cat.text),
+        market: &cat.markets[row.market as usize],
+        catalog: cat,
+    }
+}
+impl BrowseIndex {
+    pub fn for_books(&self, books: &[std::sync::Arc<Catalog>]) -> bool {
+        books.len() == self.books.len()
+            && books
+                .iter()
+                .zip(&self.books)
+                .all(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+    }
+    pub fn build(books: Vec<std::sync::Arc<Catalog>>) -> Self {
+        let mut order = Vec::with_capacity(books.iter().map(|b| b.hit_count()).sum());
+        let mut incomplete_stock = 0;
+        let mut incomplete_etf = 0;
+        for (i, b) in books.iter().enumerate() {
+            order.extend((0..b.rows.len()).map(|r| RowId::new(i, r)));
+            incomplete_etf += b.unidentified.iter().filter(|u| u.etf).count();
+            incomplete_stock += b.unidentified.iter().filter(|u| !u.etf).count();
+        }
+        let cmp = |left: RowId, right: RowId| {
+            let a = entry(&books, left);
+            let b = entry(&books, right);
+            ci_cmp(a.ticker, b.ticker).then_with(|| ci_cmp(&a.market.mic, &b.market.mic))
+        };
+        order.sort_unstable_by(|a, b| cmp(*a, *b));
+        let mut all = Vec::with_capacity(order.len());
+        let mut stocks = Vec::new();
+        let mut etfs = Vec::new();
+        for group in order.chunk_by(|a, b| cmp(*a, *b) == Ordering::Equal) {
+            let first = entry(&books, group[0]);
+            let is_etf = first.market.kind == "ETF";
+            if group.iter().any(|id| {
+                let v = entry(&books, *id);
+                v.name != first.name || v.market != first.market || v.ticker != first.ticker
+            }) {
+                if group
+                    .iter()
+                    .any(|id| entry(&books, *id).market.kind == "ETF")
+                {
+                    incomplete_etf += 1;
+                }
+                if group
+                    .iter()
+                    .any(|id| entry(&books, *id).market.kind != "ETF")
+                {
+                    incomplete_stock += 1;
+                }
+                continue;
+            }
+            all.push(group[0]);
+            if is_etf {
+                etfs.push(group[0]);
+            } else {
+                stocks.push(group[0]);
+            }
+        }
+        Self {
+            books,
+            all,
+            stocks,
+            etfs,
+            incomplete_stock,
+            incomplete_etf,
+        }
+    }
+    pub fn page(
+        &self,
+        kind: BrowseKind,
+        page: usize,
+        size: usize,
+        mut notes: Vec<String>,
+    ) -> DirectoryPage {
+        let (order, unknown) = match kind {
+            BrowseKind::All => (&self.all, self.incomplete_etf + self.incomplete_stock),
+            BrowseKind::Stocks => (&self.stocks, self.incomplete_stock),
+            BrowseKind::Etfs => (&self.etfs, self.incomplete_etf),
+        };
+        let total = order.len();
+        let (page, range) = page_range(total, page, size);
+        let scope = if self.books.len() == 2 {
+            "Twelve Data stock and ETF directories"
+        } else {
+            self.books[0].book.label()
+        };
+        if unknown > 0 {
+            notes.push(format!(
+                "{unknown} unidentifiable or conflicting record(s) cannot be selected."
+            ));
+        }
+        let dates = self
+            .books
+            .iter()
+            .map(|c| stamp(c.fetched))
+            .collect::<Vec<_>>();
+        let hits = order[range]
+            .iter()
+            .map(|&id| entry(&self.books, id).to_hit(&dates[id.loc().0]))
+            .collect();
+        DirectoryPage {
+            hits,
+            total,
+            page,
+            page_size: size,
+            scope,
+            warning: (!notes.is_empty()).then(|| notes.join(" ")),
+        }
+    }
+}
+
+impl Match<'_> {
+    fn to_hit(self, date: &str) -> SearchHit {
+        let v = self.market;
+        let country = if v.country.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", v.country)
+        };
+        SearchHit {
+            symbol: Symbol::new(&v.mic, self.ticker),
+            name: self.name.to_owned(),
+            exchange_name: v.venue.clone(),
+            kind: v.kind.clone(),
+            currency: Some(v.currency.clone()),
+            source: format!(
+                "{} · {}{country} · retrieved {date}",
+                self.catalog.book.label(),
+                v.venue
+            ),
+        }
     }
 }
 

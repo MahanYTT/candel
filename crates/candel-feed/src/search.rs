@@ -40,6 +40,38 @@ pub struct SearchResults {
     pub warning: Option<String>,
 }
 
+/// Filters verified by the provider. "Stocks" includes supported non-ETF
+/// equities (e.g. preferreds, depositary receipts and REITs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowseKind {
+    All,
+    Stocks,
+    Etfs,
+}
+
+#[derive(Debug, Clone)]
+pub struct DirectoryPage {
+    pub hits: Vec<SearchHit>,
+    /// Number of selectable, distinct entries for this filter and source(s).
+    pub total: usize,
+    /// Zero-based; out-of-range requests clamp to the last existing page.
+    pub page: usize,
+    pub page_size: usize,
+    pub scope: &'static str,
+    pub warning: Option<String>,
+}
+
+pub(crate) fn page_range(
+    total: usize,
+    page: usize,
+    size: usize,
+) -> (usize, std::ops::Range<usize>) {
+    debug_assert!((1..=100).contains(&size));
+    let page = page.min(total.saturating_sub(1) / size);
+    let from = page * size;
+    (page, from..from.saturating_add(size).min(total))
+}
+
 pub(crate) const MAX_MATCHES: usize = 1000;
 
 pub(crate) fn valid_ticker(s: &str) -> bool {
@@ -319,7 +351,23 @@ impl Directory {
                 "SEC directory contains no usable ticker associations",
             ));
         }
+        rows.sort_by(|a, b| {
+            a.hit
+                .symbol
+                .ticker
+                .cmp(&b.hit.symbol.ticker)
+                .then_with(|| a.hit.symbol.exchange.cmp(&b.hit.symbol.exchange))
+        });
         Ok(Self { rows })
+    }
+
+    pub fn browse(&self, kind: BrowseKind, page: usize, size: usize) -> DirectoryPage {
+        let known = kind == BrowseKind::All;
+        let total = if known { self.rows.len() } else { 0 };
+        let (page, range) = page_range(total, page, size);
+        DirectoryPage{hits:self.rows[range].iter().map(|r|r.hit.clone()).collect(),total,page,page_size:size,
+            scope:"your imported SEC directory",
+            warning: (!known).then(||"The SEC file does not report instrument types. Choose All to browse its issuer/ticker associations.".to_owned())}
     }
 
     pub fn search(&self, query: &Query) -> SearchResults {

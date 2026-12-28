@@ -154,6 +154,21 @@ impl MarketRouter {
         self.stocks.clear_local_directory().await
     }
 
+    /// Browse a stable, ticker/MIC-sorted view of actual directory records.
+    /// A page is local to the currently loaded snapshot; default navigation
+    /// shortcuts are never mixed in as a substitute for missing listings.
+    pub async fn browse_directory(
+        &self,
+        kind: crate::BrowseKind,
+        page: usize,
+        page_size: usize,
+    ) -> Result<crate::DirectoryPage, FeedError> {
+        if !(1..=100).contains(&page_size) {
+            return Err(FeedError::InvalidQuery("choose 1 to 100 listings per page"));
+        }
+        self.stocks.browse_directory(kind, page, page_size).await
+    }
+
     /// Compatibility wrapper; prefer discover for a snapshot with scope, truncation,
     /// partial-service and stale-data notices, including on an empty result.
     pub async fn search(&self, raw: &str, limit: usize) -> Result<Vec<SearchHit>, FeedError> {

@@ -6,8 +6,8 @@
 //! has a single refresh task, even if a typeahead request is canceled.
 
 use crate::{
-    catalog::{search_catalogs, Book, Catalog},
-    search::{Query, SearchResults},
+    catalog::{search_catalogs, Book, BrowseIndex, Catalog},
+    search::{BrowseKind, DirectoryPage, Query, SearchResults},
     stocks::request,
     validated::malformed,
     FeedError,
@@ -245,8 +245,10 @@ enum Local {
 pub(crate) struct ReferenceCache {
     stock: Slot,
     etf: Slot,
+    browse: SharedBrowse,
 }
-pub(crate) struct Receivers(Receiver, Receiver);
+type SharedBrowse = Arc<std::sync::Mutex<Option<Arc<BrowseIndex>>>>;
+pub(crate) struct Receivers(Receiver, Receiver, SharedBrowse);
 impl ReferenceCache {
     pub fn start(&mut self, client: &Client, dir: Option<&Path>) -> Receivers {
         let now = Instant::now();
@@ -262,11 +264,12 @@ impl ReferenceCache {
                 now,
                 wall,
             ),
+            self.browse.clone(),
         )
     }
 }
 impl Receivers {
-    pub async fn search(self, query: Query) -> Result<SearchResults, FeedError> {
+    async fn resolve(self) -> Result<(Vec<Arc<Catalog>>, Vec<String>, SharedBrowse), FeedError> {
         let (stocks, etfs) = join(result(self.0), result(self.1)).await;
         let mut available = Vec::new();
         let mut notices = Vec::new();
@@ -289,12 +292,41 @@ impl Receivers {
         if available.is_empty() {
             return Err(first_error.unwrap_or(FeedError::Unavailable("Market directories")));
         }
+        Ok((available, notices, self.2))
+    }
+    pub async fn search(self, query: Query) -> Result<SearchResults, FeedError> {
+        let (available, notices, _) = self.resolve().await?;
         tokio::task::spawn_blocking(move || {
             search_catalogs(
                 &available.iter().map(Arc::as_ref).collect::<Vec<_>>(),
                 &query,
                 notices,
             )
+        })
+        .await
+        .map_err(|_| FeedError::Unavailable("Market directories"))
+    }
+    pub async fn browse(
+        self,
+        kind: BrowseKind,
+        page: usize,
+        size: usize,
+    ) -> Result<DirectoryPage, FeedError> {
+        let (available, notices, shared) = self.resolve().await?;
+        tokio::task::spawn_blocking(move || {
+            let view = {
+                let mut slot = shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(view) = slot.as_ref().filter(|v| v.for_books(&available)) {
+                    view.clone()
+                } else {
+                    let view = Arc::new(BrowseIndex::build(available));
+                    *slot = Some(view.clone());
+                    view
+                }
+            };
+            view.page(kind, page, size, notices)
         })
         .await
         .map_err(|_| FeedError::Unavailable("Market directories"))
@@ -384,16 +416,21 @@ mod tests {
     async fn fail_partial_and_stale_are_not_the_same_as_no_match() {
         let t = SystemTime::now();
         let q = Query::parse("MISSING").unwrap();
-        let r = Receivers(ready(Ok(snapshot(t))), ready(Err(Failure::RateLimited)))
-            .search(q.clone())
-            .await
-            .unwrap();
+        let r = Receivers(
+            ready(Ok(snapshot(t))),
+            ready(Err(Failure::RateLimited)),
+            Default::default(),
+        )
+        .search(q.clone())
+        .await
+        .unwrap();
         assert!(r.hits.is_empty());
         assert_eq!(r.scope, Book::Stocks.label());
         assert!(r.warning.unwrap().contains("limit"));
         let e = Receivers(
             ready(Err(Failure::RateLimited)),
             ready(Err(Failure::Unavailable)),
+            Default::default(),
         )
         .search(q.clone())
         .await
@@ -401,10 +438,14 @@ mod tests {
         assert!(matches!(e, FeedError::RateLimited(_)));
         let mut cached = snapshot(t);
         cached.stale_reason = Some("Last known stock directory is stale".to_string());
-        let r = Receivers(ready(Ok(cached)), ready(Err(Failure::Unavailable)))
-            .search(q)
-            .await
-            .unwrap();
+        let r = Receivers(
+            ready(Ok(cached)),
+            ready(Err(Failure::Unavailable)),
+            Default::default(),
+        )
+        .search(q)
+        .await
+        .unwrap();
         assert!(r.warning.unwrap().contains("stale"));
     }
     #[test]

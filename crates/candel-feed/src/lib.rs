@@ -22,6 +22,6 @@ pub use router::{
     builtin_watchlist, classify_symbol, parse_user_symbol, supports_timeframe, AssetClass,
     InstrumentInfo, LoadedSeries, MarketRouter,
 };
-pub use search::{SearchHit, SearchResults};
+pub use search::{BrowseKind, DirectoryPage, SearchHit, SearchResults};
 pub use stocks::{StockHistoryIdentity, StockKeySource, StocksFeed};
 pub use validated::parse_ohlcv_fields;

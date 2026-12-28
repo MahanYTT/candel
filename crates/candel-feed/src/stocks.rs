@@ -503,6 +503,24 @@ impl StocksFeed {
         crate::quote::parse_quote(raw, hit, crate::quote::unix_now()?)
     }
 
+    pub(crate) async fn browse_directory(
+        &self,
+        kind: crate::BrowseKind,
+        page: usize,
+        size: usize,
+    ) -> Result<crate::DirectoryPage, FeedError> {
+        let mut cache = self.cache.lock().await;
+        if let Some(directory) = cache.imported.clone() {
+            drop(cache);
+            return Ok(directory.browse(kind, page, size));
+        }
+        let refresh = cache
+            .reference
+            .start(&self.client, self.reference_cache_dir.as_deref());
+        drop(cache);
+        refresh.browse(kind, page, size).await
+    }
+
     pub async fn history(
         &self,
         symbol: &Symbol,
