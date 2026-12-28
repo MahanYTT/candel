@@ -648,7 +648,7 @@ pub struct StockHistoryIdentity {
     pub mic_code: String,
     pub currency: String,
     pub interval: String,
-    #[serde(rename(deserialize = "type"))]
+    #[serde(rename = "type", alias = "instrument_type")]
     pub instrument_type: String,
     pub exchange_timezone: Option<String>,
 }
@@ -773,6 +773,26 @@ mod tests {
         let hit = hit();
         parse_history(body, &hit.symbol, Some(&hit), Timeframe::Days(1), 5)
     }
+    #[test]
+    fn provider_identity_roundtrips_current_and_original_local_cache_forms() {
+        let wire = sample()["meta"].clone();
+        let identity: StockHistoryIdentity = serde_json::from_value(wire.clone()).unwrap();
+        let saved = serde_json::to_value(&identity).unwrap();
+        assert_eq!(saved["type"], "Common Stock");
+        assert!(saved.get("instrument_type").is_none());
+        assert_eq!(
+            serde_json::from_value::<StockHistoryIdentity>(saved).unwrap(),
+            identity
+        );
+        let mut original = wire;
+        let old = original.as_object_mut().unwrap().remove("type").unwrap();
+        original["instrument_type"] = old;
+        assert_eq!(
+            serde_json::from_value::<StockHistoryIdentity>(original).unwrap(),
+            identity
+        );
+    }
+
     #[test]
     fn quote_identity_and_snapshot_time_preserved_without_live_claim() {
         let series = parse(sample()).unwrap();
