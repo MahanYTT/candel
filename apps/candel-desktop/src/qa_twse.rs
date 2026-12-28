@@ -1,0 +1,145 @@
+// Explicit, read-only TWSE integration check. Never a shipping startup action.
+use super::*;
+use gpui::{AsyncApp, KeyUpEvent, Keystroke, PlatformInput, WindowHandle};
+use serde_json::{json, Value};
+type WindowId = WindowHandle<Terminal>;
+async fn exercise(handle: WindowId, cx: &mut AsyncApp) -> Result<Value, String> {
+    if std::env::var_os("TWELVE_DATA_API_KEY").is_some() {
+        return Err("Unset all personal stock credentials.".into());
+    }
+    handle
+        .update(cx, |s, w, cx| {
+            s.root_focus.focus(w, cx);
+            s.router.set_stock_key(None)
+        })
+        .map_err(|_| "No verification window.")?
+        .map_err(|_| "Could not isolate stock credentials.")?;
+    qa::key(handle, cx, "ctrl-k");
+    qa::fill(handle, cx, false, "XTAI:2330");
+    qa::key(handle, cx, "enter");
+    qa_market::wait_for(
+        handle,
+        cx,
+        100,
+        |s, _, _| s.directory.task.is_none() && s.last_query == "XTAI:2330",
+        "the public Taiwan listing",
+    )
+    .await?;
+    let (index, expected) = handle
+        .update(cx, |s, _, _| {
+            let targets: Vec<_> = s
+                .match_rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| s.matches.get(*r).map(|h| (i, h)))
+                .filter(|(_, h)| {
+                    h.symbol == Symbol::new("XTAI", "2330")
+                        && h.kind == "Common Stock"
+                        && candel_feed::twse_eligibility(h)
+                })
+                .collect();
+            if targets.len() != 1 {
+                return Err(format!(
+                    "Expected one eligible TWD common stock: found {}. {}",
+                    targets.len(),
+                    s.search_note
+                ));
+            }
+            Ok((targets[0].0, targets[0].1.clone()))
+        })
+        .map_err(|_| "No symbol result.")??;
+    for _ in 0..=index {
+        qa::key(handle, cx, "down");
+    }
+    qa::key(handle, cx, "enter");
+    qa_market::wait_for(
+        handle,
+        cx,
+        20,
+        |s, _, _| s.fetch.task.is_none() && !s.results_open,
+        "the no-key historical-data state",
+    )
+    .await?;
+    let no_history = handle
+        .update(cx, |s, _, _| {
+            s.chart.is_none()
+                && s.router.stock_key_source().ok()
+                    == Some(candel_feed::StockKeySource::NotConfigured)
+                && s.data_error == candel_feed::FeedError::MissingKey.to_string()
+        })
+        .unwrap_or(false);
+    if !no_history {
+        return Err(
+            "No-key history did not remain explicitly unavailable. Close verification withheld."
+                .into(),
+        );
+    }
+    qa::key(handle, cx, "alt-d");
+    qa_market::wait_for(
+        handle,
+        cx,
+        4,
+        |s, _, _| s.desk.panel == desk::Panel::Details && !s.desk.moving(),
+        "the actual market details panel",
+    )
+    .await?;
+    let mut found = false;
+    for _ in 0..180 {
+        qa::key(handle, cx, "tab");
+        if handle
+            .update(cx, |s, w, _| s.market_ui.twse_focus.is_focused(w))
+            .unwrap_or(false)
+        {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return Err("The market details keyboard path did not reach Get published close.".into());
+    }
+    qa::key(handle, cx, "enter");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.dispatch_event(
+            PlatformInput::KeyUp(KeyUpEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+            }),
+            cx,
+        );
+    })
+    .map_err(|_| "Could not activate the published close action.")?;
+    qa_market::wait_for(
+        handle,
+        cx,
+        55,
+        |s, _, _| {
+            let (pending, close, err) = s.market_ui.qa_twse();
+            !pending && (close.is_some() || !err.is_empty())
+        },
+        "the exchange's public published close",
+    )
+    .await?;
+    let evidence=handle.update(cx,|s,_,_|{
+        let (_,entry,err)=s.market_ui.qa_twse();
+        let q=entry.ok_or_else(||format!("TWSE official close unavailable: {err}"))?;
+        if q.symbol!=expected.symbol||q.currency!="TWD"||q.mic_code!="XTAI"||q.close.raw()<=0||q.received_at_s<=0||q.reference_checked_at_s<=0||s.chart.is_some()||s.market_ui.qa_quote().is_some(){
+            return Err("The official close disagrees with the verified listing or the app substituted it for missing chart data.".to_owned());}
+        Ok(json!({"provider":"Taiwan Stock Exchange","dataset":candel_feed::TWSE_DATASET_URL,"access":"keyless public published close, one verified XTAI listing","listing":q.symbol.to_string(),"currency":q.currency,"session_date":q.session_date,"source_close":q.close_decimal,"snapshot_received_at_s":q.received_at_s,"reference_checked_at_s":q.reference_checked_at_s,"historical_chart_loaded":false,"live_quote":false}))
+    }).map_err(|_|"Could not verify exchange close.")??;
+    qa::capture(handle, cx, "public-twse-close");
+    Ok(evidence)
+}
+pub(super) async fn run(handle: WindowId, cx: &mut AsyncApp) -> bool {
+    let path = std::path::Path::new("target/native-v3-qa/public-twse-proof.json");
+    if std::fs::create_dir_all(path.parent().unwrap()).is_err()
+        || std::fs::write(path, br#"{"passed":false,"state":"running"}"#).is_err()
+    {
+        return false;
+    }
+    let result = exercise(handle, cx).await;
+    let passed = result.is_ok();
+    let proof = match result {
+        Ok(scope) => json!({"passed":true,"scope":scope}),
+        Err(stage_error) => json!({"passed":false,"stage_error":stage_error}),
+    };
+    std::fs::write(path, serde_json::to_vec_pretty(&proof).unwrap()).is_ok() && passed
+}

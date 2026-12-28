@@ -17,6 +17,8 @@ mod qa;
 mod qa_layout;
 #[cfg(feature = "native-qa")]
 mod qa_market;
+#[cfg(feature = "native-qa")]
+mod qa_twse;
 mod view;
 mod watchlist;
 
@@ -933,8 +935,11 @@ fn main() {
     #[cfg(feature = "native-qa")]
     let live_market = std::env::args_os().any(|arg| arg == "--live-public-market");
     #[cfg(feature = "native-qa")]
-    if live_market
+    let live_twse = std::env::args_os().any(|arg| arg == "--live-public-twse");
+    #[cfg(feature = "native-qa")]
+    if (live_market || live_twse)
         && (!verify
+            || (live_market && live_twse)
             || std::env::var_os("TWELVE_DATA_API_KEY").is_some()
             || std::env::var_os("CANDEL_DATA_DIR")
                 .filter(|p| !p.is_empty())
@@ -1019,7 +1024,12 @@ fn main() {
                     .expect("Native draw");
                 #[cfg(feature = "native-qa")]
                 {
-                    if live_market {
+                    if live_twse {
+                        app_status.store(
+                            qa_twse::run(handle, cx).await,
+                            std::sync::atomic::Ordering::Release,
+                        );
+                    } else if live_market {
                         let passed = qa_market::run(handle, cx).await;
                         app_status.store(passed, std::sync::atomic::Ordering::Release);
                     } else if std::env::args_os().any(|a| a == "--flow") {
