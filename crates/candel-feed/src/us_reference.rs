@@ -1,0 +1,459 @@
+// Copyright (C) 2026 MahanYTT, AGPL-3.0-or-later.
+//! Optional user-selected official-format US reference metadata. No files are bundled
+//! or remotely fetched, no issuance currency is inferred and no price query is authorized.
+use crate::validated::malformed;
+use crate::{
+    search::{
+        clean_optional, fold, page_range, ticker_key, Directory as SecDirectory, Query, MAX_MATCHES,
+    },
+    BrowseKind, DirectoryPage, DirectorySource, DirectorySourceState, FeedError, ReferenceProvider,
+    SearchHit, SearchResults,
+};
+use candel_core::Symbol;
+use std::collections::BTreeMap;
+
+const LISTED:&str="Symbol|Security Name|Market Category|Test Issue|Financial Status|Round Lot Size|ETF|NextShares";
+const OTHER: &str =
+    "ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol";
+pub(crate) const PREFIX: &str = "Imported NasdaqTrader file";
+pub(crate) enum LocalDirectory {
+    Sec(SecDirectory),
+    Us(UsDirectory),
+}
+impl std::fmt::Debug for LocalDirectory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalDirectory")
+            .field("count", &self.len())
+            .finish()
+    }
+}
+impl LocalDirectory {
+    pub fn parse(raw: &[u8]) -> Result<Self, FeedError> {
+        if raw.len() > 8 * 1024 * 1024 {
+            return Err(malformed("local directory file exceeds 8 MiB"));
+        }
+        let s = std::str::from_utf8(raw)
+            .map_err(|_| malformed("expected UTF-8 SEC JSON or NasdaqTrader TXT"))?
+            .trim_start_matches('\u{feff}');
+        if s.trim_start().starts_with('{') {
+            return SecDirectory::parse(s.as_bytes()).map(Self::Sec);
+        }
+        UsDirectory::parse(s).map(Self::Us)
+    }
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Sec(d) => d.len(),
+            Self::Us(d) => d.rows.len(),
+        }
+    }
+    pub fn browse(&self, q: Option<&Query>, k: BrowseKind, p: usize, z: usize) -> DirectoryPage {
+        match self {
+            Self::Sec(d) => d.browse(q, k, p, z),
+            Self::Us(d) => d.browse(q, k, p, z),
+        }
+    }
+    pub fn search(&self, q: &Query) -> SearchResults {
+        match self {
+            Self::Sec(d) => d.search(q),
+            Self::Us(d) => d.search(q),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Class {
+    Stock,
+    Etf,
+    Unclassified,
+}
+impl Class {
+    fn parse(etf: &str, name: &str) -> Option<Self> {
+        match etf {
+            "Y" => return Some(Self::Etf),
+            "N" => {}
+            _ => return None,
+        }
+        let mut words = String::from(" ");
+        for token in name
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .filter(|s| !s.is_empty())
+        {
+            let s = token.to_ascii_lowercase();
+            if matches!(
+                s.as_str(),
+                "warrant"
+                    | "warrants"
+                    | "right"
+                    | "rights"
+                    | "unit"
+                    | "units"
+                    | "note"
+                    | "notes"
+                    | "bond"
+                    | "bonds"
+                    | "debenture"
+                    | "debentures"
+                    | "preferred"
+                    | "preference"
+            ) {
+                return Some(Self::Unclassified);
+            }
+            words.push_str(&s);
+            words.push(' ');
+        }
+        let plain = [
+            " common stock ",
+            " common stocks ",
+            " ordinary share ",
+            " ordinary shares ",
+            " common share ",
+            " common shares ",
+            " american depositary share ",
+            " american depositary shares ",
+            " american depositary receipt ",
+            " american depositary receipts ",
+        ]
+        .iter()
+        .any(|s| words.contains(s));
+        Some(if plain {
+            Self::Stock
+        } else {
+            Self::Unclassified
+        })
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Stock => "Stock (security name)",
+            Self::Etf => "ETF",
+            Self::Unclassified => "Non-ETF issue",
+        }
+    }
+    fn within(self, k: BrowseKind) -> bool {
+        k == BrowseKind::All
+            || matches!(
+                (self, k),
+                (Self::Stock, BrowseKind::Stocks) | (Self::Etf, BrowseKind::Etfs)
+            )
+    }
+}
+fn venue(listed: bool, code: &str) -> Option<(&'static str, &'static str)> {
+    // NasdaqTrader field definitions and DTN2026-10 F=Texas Stock Exchange.
+    // TXSE's published exchange MIC is TXSE (not the NYSE Texas venue).
+    Some(match (listed, code) {
+        (true, "Q") => ("XNGS", "NASDAQ"),
+        (true, "G") => ("XNMS", "NASDAQ"),
+        (true, "S") => ("XNCM", "NASDAQ"),
+        (false, "N") => ("XNYS", "NYSE"),
+        (false, "A") => ("XASE", "NYSE American"),
+        (false, "P") => ("ARCX", "NYSE Arca"),
+        (false, "Z") => ("BATS", "Cboe BZX"),
+        (false, "V") => ("IEXG", "Investors Exchange"),
+        (false, "F") => ("TXSE", "Texas Stock Exchange"),
+        _ => return None,
+    })
+}
+fn valid_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s == s.trim()
+        && s.bytes().any(|c| c.is_ascii_alphanumeric())
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".^_ $&@!+/'=-".contains(&c))
+}
+#[derive(Debug)]
+struct Row {
+    hit: SearchHit,
+    aliases: Vec<String>,
+    class: Class,
+    key: String,
+    name_key: String,
+}
+impl Row {
+    fn rank(&self, q: &Query) -> Option<u8> {
+        if !q.matches_exchange(&self.hit.exchange_name, &self.hit.symbol.exchange) {
+            return None;
+        }
+        if self.aliases.iter().any(|s| s.eq_ignore_ascii_case(&q.text)) {
+            return Some(0);
+        }
+        q.score(&self.hit.symbol.ticker, &self.key, &self.name_key)
+    }
+}
+pub(crate) struct UsDirectory {
+    rows: Vec<Row>,
+    scope: &'static str,
+    source_id: &'static str,
+    created: String,
+    raw: usize,
+    tests: usize,
+    skipped: usize,
+    conflicts: usize,
+}
+impl UsDirectory {
+    fn parse(text: &str) -> Result<Self, FeedError> {
+        let mut lines = text.trim_end().lines();
+        let listed=match lines.next(){Some(LISTED)=>true,Some(OTHER)=>false,_=>return Err(malformed("expected SEC JSON or nasdaqlisted.txt / otherlisted.txt with original header and footer"))};
+        let footer = lines
+            .next_back()
+            .ok_or_else(|| malformed("missing NasdaqTrader file creation footer"))?;
+        let (reported, end) = footer
+            .split_once('|')
+            .ok_or_else(|| malformed("truncated NasdaqTrader file creation footer"))?;
+        let stamp = reported
+            .strip_prefix("File Creation Time:")
+            .map(str::trim)
+            .filter(|s| {
+                s.len() == 13
+                    && s.as_bytes()[10] == b':'
+                    && s.bytes()
+                        .enumerate()
+                        .all(|(i, c)| i == 10 || c.is_ascii_digit())
+            })
+            .ok_or_else(|| malformed("invalid NasdaqTrader file-creation timestamp"))?;
+        if end.bytes().any(|c| c != b'|') {
+            return Err(malformed("invalid NasdaqTrader file footer"));
+        }
+        let created = chrono::NaiveDateTime::parse_from_str(stamp, "%m%d%Y%H:%M")
+            .map_err(|_| malformed("invalid NasdaqTrader file calendar date"))?;
+        if &stamp[4..8] < "1900" {
+            return Err(malformed("invalid NasdaqTrader file year"));
+        }
+        let created = created.format("%Y-%m-%d %H:%M").to_string();
+        let (scope, source_id) = if listed {
+            ("Imported Nasdaq-listed directory", "nasdaqlisted")
+        } else {
+            ("Imported other-exchange directory", "otherlisted")
+        };
+        let mut seen = BTreeMap::<(String, String), Option<Row>>::new();
+        let (mut raw, mut tests, mut skipped, mut conflicts) = (0, 0, 0, 0);
+        let source=format!("{PREFIX} | {scope} | reported creation {created} (timezone not supplied); not independently verified");
+        for line in lines {
+            if line.trim().is_empty() {
+                continue;
+            }
+            raw += 1;
+            if raw > 100_000 {
+                return Err(malformed(
+                    "local US reference directory exceeds 100,000 rows",
+                ));
+            }
+            let mut f = line.split('|');
+            let [Some(s), Some(n), Some(ex), Some(f3), Some(f4), Some(_), Some(f6), Some(f7), None] = [
+                f.next(),
+                f.next(),
+                f.next(),
+                f.next(),
+                f.next(),
+                f.next(),
+                f.next(),
+                f.next(),
+                f.next(),
+            ] else {
+                skipped += 1;
+                continue;
+            };
+            let (s, n) = (s.trim(), n.trim());
+            let test = if listed { f3 } else { f6 };
+            if test == "Y" {
+                tests += 1;
+                continue;
+            }
+            let Some((mic, x)) = venue(listed, ex) else {
+                skipped += 1;
+                continue;
+            };
+            let Some(class) = Class::parse(if listed { f6 } else { f4 }, n) else {
+                skipped += 1;
+                continue;
+            };
+            if test != "N" || !valid_id(s) || n.is_empty() || !clean_optional(n) {
+                skipped += 1;
+                continue;
+            };
+            let mut aliases = Vec::new();
+            if !listed {
+                for a in [f3, f7] {
+                    let a = a.trim();
+                    if valid_id(a) && a != s {
+                        aliases.push(a.to_owned())
+                    }
+                }
+                aliases.sort();
+                aliases.dedup();
+            }
+            let id = (s.to_ascii_uppercase(), mic.to_owned());
+            match seen.entry(id) {
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(Some(Row {
+                        hit: SearchHit {
+                            reference_provider: Some(ReferenceProvider::NasdaqTrader),
+                            symbol: Symbol::new(mic, s),
+                            name: n.to_owned(),
+                            exchange_name: x.to_owned(),
+                            kind: class.label().to_owned(),
+                            currency: None,
+                            source: source.clone(),
+                        },
+                        aliases,
+                        class,
+                        key: ticker_key(s),
+                        name_key: fold(n),
+                    }));
+                }
+                std::collections::btree_map::Entry::Occupied(mut e) => {
+                    if e.get().as_ref().is_some_and(|o| {
+                        o.hit.symbol.ticker != s
+                            || o.hit.name != n
+                            || o.class != class
+                            || o.aliases != aliases
+                    }) {
+                        e.insert(None);
+                        conflicts += 1;
+                    }
+                }
+            }
+        }
+        let rows: Vec<_> = seen.into_values().flatten().collect();
+        if rows.is_empty() {
+            return Err(malformed("no identifiable non-test listings in this file"));
+        }
+        Ok(Self {
+            rows,
+            scope,
+            source_id,
+            created,
+            raw,
+            tests,
+            skipped,
+            conflicts,
+        })
+    }
+    fn note(&self) -> String {
+        format!("User-selected file; publisher-reported creation {} (timezone not supplied). No prices or currencies in this file. {} test issues excluded, {} unmapped rows, {} conflicting identities withheld.",self.created,self.tests,self.skipped,self.conflicts)
+    }
+    fn matches<'a>(&'a self, q: &Query, k: BrowseKind) -> Vec<(u8, &'a SearchHit)> {
+        let mut rows: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|r| r.class.within(k))
+            .filter_map(|row| row.rank(q).map(|score| (score, &row.hit)))
+            .collect();
+        if q.exchange.is_some() && rows.iter().any(|(s, _)| *s == 0) {
+            rows.retain(|(rank, _)| *rank == 0);
+        }
+        rows.sort_by(|(a, x), (b, y)| {
+            a.cmp(b)
+                .then_with(|| x.symbol.ticker.cmp(&y.symbol.ticker))
+                .then_with(|| x.symbol.exchange.cmp(&y.symbol.exchange))
+        });
+        rows
+    }
+    fn search(&self, q: &Query) -> SearchResults {
+        let matches = self.matches(q, BrowseKind::All);
+        let truncated = matches.len() > MAX_MATCHES;
+        SearchResults {
+            hits: matches
+                .into_iter()
+                .take(MAX_MATCHES)
+                .map(|(_, h)| h.clone())
+                .collect(),
+            indexed: self.rows.len(),
+            source_rows: self.raw,
+            scope: self.scope,
+            truncated,
+            warning: Some(self.note()),
+        }
+    }
+    fn browse(&self, q: Option<&Query>, k: BrowseKind, p: usize, z: usize) -> DirectoryPage {
+        let (total, page, hits) = if let Some(query) = q {
+            let m = self.matches(query, k);
+            let (p, r) = page_range(m.len(), p, z);
+            (m.len(), p, m[r].iter().map(|(_, h)| (*h).clone()).collect())
+        } else {
+            let n = self.rows.iter().filter(|r| r.class.within(k)).count();
+            let (p, r) = page_range(n, p, z);
+            (
+                n,
+                p,
+                self.rows
+                    .iter()
+                    .filter(|row| row.class.within(k))
+                    .skip(r.start)
+                    .take(r.len())
+                    .map(|r| r.hit.clone())
+                    .collect(),
+            )
+        };
+        let n = self.note();
+        DirectoryPage {
+            hits,
+            total,
+            page,
+            page_size: z,
+            scope: self.scope,
+            warning: Some(n.clone()),
+            partial: false,
+            stale: false,
+            sources: vec![DirectorySource {
+                id: self.source_id,
+                label: self.scope,
+                state: DirectorySourceState::Imported,
+                retrieved_unix_ms: None,
+                raw_rows: Some(self.raw),
+                identifiable_rows: Some(self.rows.len()),
+                warning: Some(n),
+            }],
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const O:&str="ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol\nQA$B|QA Holdings Depositary Shares of preferred stock|F|QApB|N|100|N|QA-B\nQA|QA Holdings Common Stock|N|QA|N|100|N|QA\nQETF|QA Index|P|QETF|Y|100|N|QETF\nQQ|Test instrument|N|QQ|N|100|Y|QQ\nFile Creation Time: 1201202610:00||||||\n";
+    #[test]
+    fn official_aliases_types_times_and_case_sensitive_unit_absence() {
+        let d = LocalDirectory::parse(O.as_bytes()).unwrap();
+        assert_eq!(d.len(), 3);
+        for spelling in ["TXSE:QApB", "TXSE:QA-B", "TXSE:QA$B"] {
+            let r = d.search(&Query::parse(spelling).unwrap());
+            assert_eq!(r.hits.len(), 1);
+            let hit = &r.hits[0];
+            assert_eq!(hit.symbol.to_string(), "TXSE:QA$B");
+            assert!(hit.currency.is_none() && hit.source.contains("2026-12-01 10:00"));
+            assert_eq!(hit.kind, "Non-ETF issue");
+            assert_eq!(hit.market_provider_id(), Some("reference"));
+        }
+        assert_eq!(d.browse(None, BrowseKind::Stocks, 0, 1).total, 1);
+        assert_eq!(
+            d.browse(None, BrowseKind::Etfs, 20, 1).hits[0]
+                .symbol
+                .ticker,
+            "QETF"
+        );
+        assert!(d.browse(None, BrowseKind::All, 0, 2).sources[0]
+            .retrieved_unix_ms
+            .is_none());
+    }
+    #[test]
+    fn conflicts_quarantined_partial_files_never_replace_previous_source() {
+        let s=O.replace("QA|QA Holdings Common Stock|N|QA|N|100|N|QA","QA|QA Holdings Common Stock|N|QA|N|100|N|QA\nQA|Conflicting ticker Common Stock|N|QA|N|100|N|QA");
+        let d = LocalDirectory::parse(s.as_bytes()).unwrap();
+        assert_eq!(d.len(), 2);
+        assert!(d.search(&Query::parse("XNYS:QA").unwrap()).hits.is_empty());
+        for v in [
+            O.replace("1201202610:00", "0230202610:00"),
+            O.replace("File Creation Time:", "random footer"),
+            O.replace("|N|100|N|", "|Y|100|X|")
+                .replace("|Y|100|N|", "|Y|100|X|"),
+        ] {
+            assert!(LocalDirectory::parse(v.as_bytes()).is_err());
+        }
+        let seq=format!("{LISTED}\nQA|Example Ordinary Shares|G|N|N|100|N|N\nFile Creation Time: 1201202610:00|||||||\n");
+        let d = LocalDirectory::parse(seq.as_bytes()).unwrap();
+        assert_eq!(
+            d.search(&Query::parse("XNMS:QA").unwrap()).hits[0]
+                .symbol
+                .exchange,
+            "XNMS"
+        );
+    }
+}

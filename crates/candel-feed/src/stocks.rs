@@ -6,8 +6,9 @@
 
 use crate::{
     catalog_cache::ReferenceCache,
+    us_reference::LocalDirectory,
     search::{
-        currency_code, equity_kind, valid_exchange, valid_mic, valid_ticker, Directory, Query,
+        currency_code, equity_kind, valid_exchange, valid_mic, valid_ticker, Query,
         SearchResults,
     },
     validated::malformed,
@@ -34,7 +35,7 @@ const KEY: &str = "TWELVE_DATA_API_KEY";
 #[derive(Default, Debug)]
 struct Cache {
     reference: ReferenceCache,
-    imported: Option<Arc<Directory>>,
+    imported: Option<Arc<LocalDirectory>>,
 }
 
 #[derive(Clone, Debug)]
@@ -344,24 +345,24 @@ impl StocksFeed {
         let directory = tokio::task::spawn_blocking(move || {
             use std::{fs::File, io::Read};
             const CAP: u64 = 8 * 1024 * 1024;
-            let file = File::open(path).map_err(|_| malformed("cannot open SEC file"))?;
+            let file = File::open(path).map_err(|_| malformed("cannot open local directory file"))?;
             let meta = file
                 .metadata()
-                .map_err(|_| malformed("cannot inspect SEC file"))?;
+                .map_err(|_| malformed("cannot inspect local directory file"))?;
             if !meta.is_file() || meta.len() > CAP {
-                return Err(malformed("expected SEC JSON up to 8 MiB"));
+                return Err(malformed("expected SEC JSON or NasdaqTrader TXT up to 8 MiB"));
             }
             let mut raw = Vec::new();
             file.take(CAP + 1)
                 .read_to_end(&mut raw)
-                .map_err(|_| malformed("cannot read SEC file"))?;
+                .map_err(|_| malformed("cannot read local directory file"))?;
             if raw.len() as u64 > CAP {
-                return Err(malformed("SEC file exceeds 8 MiB"));
+                return Err(malformed("local directory file exceeds 8 MiB"));
             }
-            Directory::parse(&raw)
+            LocalDirectory::parse(&raw)
         })
         .await
-        .map_err(|_| malformed("SEC import failed"))??;
+        .map_err(|_| malformed("local directory import failed"))??;
         let size = directory.len();
         self.cache.lock().await.imported = Some(Arc::new(directory));
         Ok(size)
@@ -377,7 +378,7 @@ impl StocksFeed {
             drop(cache);
             return tokio::task::spawn_blocking(move || directory.search(&query))
                 .await
-                .map_err(|_| FeedError::Unavailable("Local SEC directory"));
+                .map_err(|_| FeedError::Unavailable("Local listing directory"));
         }
         let refresh = cache
             .reference
@@ -511,7 +512,7 @@ impl StocksFeed {
                 directory.browse(query.as_ref(), kind, page, size)
             })
             .await
-            .map_err(|_| FeedError::Unavailable("Local SEC directory"));
+            .map_err(|_| FeedError::Unavailable("Local listing directory"));
         }
         let refresh = cache
             .reference

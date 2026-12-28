@@ -145,12 +145,16 @@ impl MarketRouter {
         Self::default()
     }
 
-    /// Use a directory chosen locally for this session; no web request on import.
-    pub async fn load_sec_directory(&self, path: &std::path::Path) -> Result<usize, FeedError> {
+    /// Use a local SEC JSON or NasdaqTrader pipe-separated TXT file. No web request, credential or market-data entitlement.
+    pub async fn load_listing_directory(&self, path: &std::path::Path) -> Result<usize, FeedError> {
         self.stocks.load_sec_directory(path).await
     }
+    /// Compatibility with existing users of the original SEC-only picker.
+    pub async fn load_sec_directory(&self, path: &std::path::Path) -> Result<usize, FeedError> {
+        self.load_listing_directory(path).await
+    }
 
-    /// Return to the live global directories after choosing a local SEC index.
+    /// Return to the live global directories after choosing a local index.
     pub async fn clear_local_directory(&self) -> bool {
         self.stocks.clear_local_directory().await
     }
