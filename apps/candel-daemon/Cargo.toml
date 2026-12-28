@@ -21,6 +21,7 @@ candel-lake = { path = "../../crates/candel-lake" }
 candel-exec = { path = "../../crates/candel-exec" }
 candel-stream = { path = "../../crates/candel-stream" }
 axum.workspace = true
+sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

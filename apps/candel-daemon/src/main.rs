@@ -1,4 +1,5 @@
 mod account_api;
+mod directory_api;
 mod market_api;
 mod mcp;
 mod persistence;
@@ -251,6 +252,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/candles", get(get_candles))
         .route("/api/v1/search", get(search_listings))
         .route("/api/v1/market/history", get(market_api::history))
+        .route("/api/v1/market/listings",get(directory_api::listings))
         .route("/api/v1/market/close", get(market_api::published_close))
         .route("/api/v1/ai/providers", get(list_ai_providers))
         .route("/api/v1/ai/analyze", post(ai_analyze))
@@ -351,7 +353,7 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         license: "AGPL-3.0-or-later",
         author: "MahanYTT",
         feed_subscribers: state.feed_tx.receiver_count(),
-        capabilities: serde_json::json!({"market_history_v1":true,"market_search_v1":true,
+        capabilities: serde_json::json!({"market_history_v1":true,"market_search_v1":true,"market_listings_v1":true,
             "market_close_v1":true,"market_close_sources":["twse"],
             "market_history_provider":"Twelve Data","market_history_asset_classes":["stock","etf"],
             "market_entitlement_checked":false,"broker_execution":false,"account_sessions":true,"browser_cookie_sessions":true,

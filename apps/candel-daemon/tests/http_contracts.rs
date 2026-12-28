@@ -227,6 +227,19 @@ async fn local_account_status_cookie_restart_revoke_and_owned_sync() {
     assert_eq!(health["capabilities"]["market_entitlement_checked"], false);
     assert_eq!(health["capabilities"]["market_history_v1"], true);
     assert_eq!(health["capabilities"]["market_close_v1"], true);
+    assert_eq!(health["capabilities"]["market_listings_v1"], true);
+    for invalid in [
+        "kind=bonds",
+        "page_size=0",
+        "page_size=101",
+        "snapshot_id=invalid",
+    ] {
+        expect(
+            node.get(&format!("/api/v1/market/listings?{invalid}")),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
     for invalid in [
         "provider=twse&mic=XNAS&ticker=2330&currency=TWD&type=Common%20Stock",
         "provider=twse&mic=XTAI&ticker=2330&currency=USD&type=Common%20Stock",
@@ -526,6 +539,32 @@ async fn public_demo_aapl_history_and_offline_restart_are_the_same_provider_bars
         })
         .expect("current USD NASDAQ AAPL listing");
     let mic = selected["symbol"]["exchange"].as_str().unwrap();
+    let all = ok(n.get("/api/v1/market/listings?kind=stocks&q=AAPL&page=0&page_size=1")).await;
+    assert_eq!(all["source"], "node_reference_catalog");
+    assert_eq!(all["page"], 0);
+    assert_eq!(all["listings"].as_array().unwrap().len(), 1);
+    assert_eq!(all["universe_complete"], false);
+    assert!(all["total"].as_u64().unwrap() > 1);
+    let snapshot = all["snapshot_id"]
+        .as_str()
+        .expect("public catalog has timestamped source");
+    assert_eq!(snapshot.len(), 64);
+    let next = ok(n.get(&format!(
+        "/api/v1/market/listings?kind=stocks&q=AAPL&page=1&page_size=1&snapshot_id={snapshot}"
+    )))
+    .await;
+    assert_eq!(next["previous_page"], 0);
+    assert_ne!(all["listings"], next["listings"]);
+    assert_eq!(next["total"], all["total"]);
+    assert_eq!(next["sources"], all["sources"]);
+    expect(
+        n.get(&format!(
+            "/api/v1/market/listings?kind=stocks&q=AAPL&page=1&page_size=1&snapshot_id={}",
+            "0".repeat(64)
+        )),
+        StatusCode::CONFLICT,
+    )
+    .await;
     assert!(mic.len() == 4 && mic.bytes().all(|b| b.is_ascii_alphanumeric()));
     let history =
         format!("/api/v1/market/history?exchange={mic}&ticker=AAPL&tf=1D&limit=5&currency=USD");
