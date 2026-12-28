@@ -243,6 +243,19 @@ impl Terminal {
             .when(!self.market_ui.access_note.is_empty(),|e|e.child(bold(self.market_ui.access_note.clone())))
             .child(muted("On restart, Candel checks TWELVE_DATA_API_KEY again. An offline CSV or a supported public crypto pair does not need a stock key."))
     }
+    pub(super) fn uses_twelve_history(&self) -> bool {
+        self.listing.as_ref().is_some_and(|h| {
+            h.reference_provider == Some(candel_feed::ReferenceProvider::TwelveData)
+                && (self
+                    .chart
+                    .as_ref()
+                    .is_some_and(|c| c.series.symbol == h.symbol)
+                    || self
+                        .price_history
+                        .as_ref()
+                        .is_some_and(|p| p.data.symbol == h.symbol))
+        })
+    }
     pub(super) fn equity_listing(&self) -> Option<&SearchHit> {
         self.listing.as_ref().filter(|h| {
             h.market_provider_id() == Some("twelve")
@@ -344,7 +357,8 @@ impl Terminal {
                     "Session {} · {} ({})",
                     q.session_date, q.exchange_name, q.mic_code
                 )))
-                .child(muted("Twelve Data · prices may be delayed"))
+                .child(super::view::twelve_credit("quote-data-credit", cx))
+                .child(muted("Prices may be delayed."))
                 .child(muted(
                     q.daily_change()
                         .map(|(amount, pct)| {

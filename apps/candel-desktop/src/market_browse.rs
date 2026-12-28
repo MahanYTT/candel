@@ -355,6 +355,13 @@ impl Terminal {
                         "{} · {} listing records",
                         page.scope, page.total
                     )))
+                    .when(
+                        page.sources.iter().any(|src| {
+                            matches!(src.id, "stocks" | "etf")
+                                && src.identifiable_rows.unwrap_or(0) > 0
+                        }),
+                        |e| e.child(super::view::twelve_credit("directory-data-credit", cx)),
+                    )
                     .when(page.partial || page.stale, |e| {
                         e.child(
                             muted(match (page.partial, page.stale) {

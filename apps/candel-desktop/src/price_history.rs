@@ -242,6 +242,7 @@ impl Terminal {
         col().id("price-data-only").flex_1().min_h_0().overflow_y_scroll().p_3().gap_2()
             .child(row().gap_2().flex_wrap().child(bold(p.data.symbol.to_string())).child(muted(format!("Historical OHLC · {} · {}",p.tf.label(),p.data.identity.currency))))
             .child(muted(p.data.source_label()))
+            .when(self.uses_twelve_history(),|r|r.child(super::view::twelve_credit("price-history-credit",cx)))
             .child(muted(format!("Volume was not reported on {} of {} bars. Reported prices remain available. No missing quantities are replaced with zero.",p.missing,p.data.bars.len())))
             .child(row().gap_2().flex_wrap().child(bold(format!("{} {}",chart::exact(last.close.raw(),2),p.data.identity.currency))).child(muted(format!("Last close · {}",chart::stamp_time(last.timestamp_ns,p.tf)))))
             .child(div().id("price-only-plot").relative().h(px(124.)).w_full().flex_shrink_0().rounded(px(7.)).bg(rgb(0x12141a))

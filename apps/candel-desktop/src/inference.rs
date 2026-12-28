@@ -23,6 +23,7 @@ pub struct Turn {
     pub error: bool,
     pub offer: Option<Action>,
     pub from_model: bool,
+    pub twelve_chart_data: bool,
     pub context: u64,
 }
 
@@ -36,6 +37,7 @@ impl Turn {
             error: false,
             offer: None,
             from_model: false,
+            twelve_chart_data: false,
         }
     }
     pub fn stop(&mut self, reason: &str) {

@@ -795,7 +795,9 @@ impl Terminal {
         if self.turns.len() >= 60 {
             self.turns.remove(0);
         }
-        self.turns.push(Turn::new(prompt, self.context));
+        let mut turn = Turn::new(prompt, self.context);
+        turn.twelve_chart_data = self.uses_twelve_history();
+        self.turns.push(turn);
         self.scroll.scroll_to_bottom();
     }
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {

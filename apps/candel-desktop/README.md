@@ -25,6 +25,8 @@ Complete reported OHLCV produces the full workspace. If a stock provider reports
 
 ## Bring a CSV
 
+Market data rights depend on your provider agreement and the venue. The app links to [Twelve Data](https://twelvedata.com/) beside its results, charts, quotes and chart-context responses; that attribution is not a license to redistribute the data. See [the provider attribution guide](https://support.twelvedata.com/en/articles/12647398-attribution-rules).
+
 Use `Date,Open,High,Low,Close,Volume` for session dates, or `timestamp_ms,open,high,low,close,volume` for Unix milliseconds. The shared reader also supports explicit Unix seconds/microseconds/nanoseconds and RFC 3339 instants with timezone offsets. Numeric times without a unit are not guessed. See the [feed documentation](../../crates/candel-feed/README.md) for accepted forms.
 
 Session dates have no inferred opening time. UTC observations keep their exact timestamps, including subseconds, even if irregular. When at least three observations have equal spacing, that spacing describes only the imported rows; it does not establish an official interval. No time, price, volume or currency is filled in. The import is bounded to 8 MiB / 50,000 rows. Failed imports keep the prior chart.

@@ -102,6 +102,22 @@ fn button_palette(
         .hover(move |e| e.bg(rgb(hover)))
         .child(label)
 }
+pub(super) fn twelve_credit(id: impl Into<ElementId>, cx: &mut Context<Terminal>) -> Stateful<Div> {
+    row()
+        .id(id)
+        .role(gpui::Role::Link)
+        .tab_index(0)
+        .aria_label("Source: Twelve Data; opens provider website")
+        .cursor_pointer()
+        .text_color(rgb(ACCENT))
+        .text_size(px(11.))
+        .px(px(2.))
+        .rounded(px(3.))
+        .focus_visible(|r| r.border_2().border_color(rgb(ACCENT)))
+        .hover(|r| r.text_color(rgb(TEXT)))
+        .child("Source: Twelve Data")
+        .on_click(cx.listener(|_, _, _, cx| cx.open_url("https://twelvedata.com/")))
+}
 pub(super) fn input(entity: &Entity<TextInput>, window: &Window, cx: &App) -> Div {
     let focus = entity.read(cx).focus_handle(cx).is_focused(window);
     row()
@@ -312,6 +328,17 @@ impl Terminal {
                     .id("search-status")
                     .role(gpui::Role::Status)
                     .aria_label(self.search_note.clone()),
+            )
+            .when(
+                self.match_rows
+                    .iter()
+                    .skip(start)
+                    .take(end - start)
+                    .filter_map(|i| self.matches.get(*i))
+                    .any(|h| {
+                        h.reference_provider == Some(candel_feed::ReferenceProvider::TwelveData)
+                    }),
+                |e| e.child(twelve_credit("search-data-credit", cx)),
             )
             .when_some(self.search_warning.clone(), |e, note| {
                 e.child(muted(note).text_color(rgb(0xffcb96)))
@@ -662,7 +689,7 @@ impl Terminal {
             .when(self.model.is_none(),|e|e.child(button("set-model","Connect local chat",true).on_click(cx.listener(|this,_,_,cx|this.discover(cx)))))))
         .children(self.turns.iter().enumerate().map(|(i,t)|{
             let last=i+1==self.turns.len();
-            let text=t.answer.clone();let amount=if last{self.desk.floating.as_ref().map(|(_,start)|1.-(1.-(start.elapsed().as_secs_f32()/0.16).clamp(0.,1.)).powi(3)).unwrap_or(1.)}else{1.};
+            let text=if t.twelve_chart_data{format!("{}\n\nChart data: Twelve Data (https://twelvedata.com/)",t.answer)}else{t.answer.clone()};let amount=if last{self.desk.floating.as_ref().map(|(_,start)|1.-(1.-(start.elapsed().as_secs_f32()/0.16).clamp(0.,1.)).powi(3)).unwrap_or(1.)}else{1.};
             col().gap_2().flex_shrink_0().text_size(px(12.5)).opacity(amount).pt(px(4.*(1.-amount)))
                 .child(div().ml_5().p(px(11.)).rounded(px(12.)).bg(rgb(0x1e222b)).border_1().border_color(rgb(0x343947)).line_height(px(18.)).child(t.prompt.clone()))
                 .child(row().gap_2()
@@ -671,6 +698,7 @@ impl Terminal {
                     .when(!t.answer.is_empty(),|e|e.child(button(("copy",i),"Copy",false).h(px(23.))
                         .on_click(cx.listener(move|_,_,_,cx|cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))))))
                 .when(!t.answer.is_empty(),|e|e.child(div().line_height(px(18.)).bg(rgb(0x141414)).p(px(11.)).border_1().border_color(rgb(LINE)).rounded(px(12.)).child(t.answer.clone())))
+                .when(t.twelve_chart_data&&!t.answer.is_empty(),|e|e.child(twelve_credit(("assistant-data-credit",i),cx)))
                 .when_some(t.offer.filter(|_|last && t.context==self.context && !self.busy()),|e,action|
                     e.child(button(("approve",i),format!("Draw: {}",action.label()),true).on_click(cx.listener(move|this,_,_,cx|{
                         if this.turns.last().is_some_and(|t|t.context==this.context && t.offer==Some(action)){
@@ -1613,7 +1641,10 @@ impl Terminal {
                     )
                     .child(muted(c.series.symbol.exchange.clone())),
             )
-            .child(muted(c.series.source_label.clone()));
+            .child(muted(c.series.source_label.clone()))
+            .when(self.uses_twelve_history(), |p| {
+                p.child(twelve_credit("side-data-credit", cx))
+            });
         match p {
             Panel::Details => {
                 panel = panel
@@ -2057,7 +2088,11 @@ impl Terminal {
         } else if let Some(c) = &self.chart {
             let end = c.end;
             let n = c.series.candles.len();
-            content = content.child(muted(c.series.source_label.clone()));
+            content = content
+                .child(muted(c.series.source_label.clone()))
+                .when(self.uses_twelve_history(), |p| {
+                    p.child(twelve_credit("drawer-data-credit", cx))
+                });
             match key {
                 Drawer::Bars => {
                     content = content
@@ -2357,6 +2392,9 @@ impl Terminal {
                             .bg(rgba(0x0a0a0dc8))
                             .child(div().size(px(6.)).rounded_full().bg(rgb(0xf59e0b)))
                             .child(bold(title).text_size(px(13.)).truncate())
+                            .when(self.uses_twelve_history(), |r| {
+                                r.child(twelve_credit("chart-data-credit", cx))
+                            })
                             .when(width > 840., |e| {
                                 e.child(
                                     muted(c.series.source_label.clone())
