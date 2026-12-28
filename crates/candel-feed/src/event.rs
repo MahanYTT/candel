@@ -12,15 +12,24 @@ pub enum FeedError {
     #[error("SEC directory access limited. Open a local SEC directory, import daily CSV or configure Twelve Data.")]
     SecRestricted,
     #[error(
-        "Stock history needs TWELVE_DATA_API_KEY. The SEC directory provides names, not prices."
+        "Stock prices need TWELVE_DATA_API_KEY and access to this listing. Discovery does not include prices."
     )]
     MissingKey,
+    #[error("Credentials changed while the request was in progress. No data loaded.")]
+    CredentialsChanged,
     #[error("{0}: authentication failed. Check your API key.")]
     Authentication(&'static str),
     #[error("{0}: access denied for this resource. Check provider access or plan.")]
     Forbidden(&'static str),
     #[error("{0}: request limit reached. Try again later.")]
     RateLimited(&'static str),
+    #[error("{provider}: requests paused for {seconds}s after the provider's limit or service response.")]
+    Cooldown {
+        provider: &'static str,
+        seconds: u64,
+    },
+    #[error("{0}: two price requests are already running. Try again after they finish.")]
+    Busy(&'static str),
     #[error("{0}: service unavailable. No data loaded.")]
     Unavailable(&'static str),
     #[error("{0}: no data for this instrument or interval.")]

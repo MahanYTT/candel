@@ -3,8 +3,9 @@
 
 pub mod binance;
 pub mod coinbase;
-mod csv;
+pub mod csv;
 pub mod event;
+mod quote;
 pub mod router;
 mod search;
 pub mod stocks;
@@ -12,11 +13,13 @@ mod validated;
 
 pub use binance::BinanceFeed;
 pub use coinbase::CoinbaseFeed;
-pub use csv::read_daily_csv;
+pub use csv::{parse_daily_csv, read_daily_csv};
 pub use event::{FeedError, FeedEvent};
+pub use quote::StockQuote;
 pub use router::{
     builtin_watchlist, classify_symbol, parse_user_symbol, AssetClass, InstrumentInfo,
     LoadedSeries, MarketRouter,
 };
 pub use search::SearchHit;
-pub use stocks::StocksFeed;
+pub use stocks::{StockHistoryIdentity, StockKeySource, StocksFeed};
+pub use validated::parse_ohlcv_fields;

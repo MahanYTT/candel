@@ -50,7 +50,15 @@ fn fields(line: &str) -> impl Iterator<Item = &str> {
         .take(8)
 }
 
-fn parse_daily_csv(name: &str, text: &str) -> Result<LoadedSeries, FeedError> {
+/// Parse an explicitly supplied local daily OHLCV series. `name` is only a
+/// label for this dataset, not an instrument identifier or a provider assertion.
+pub fn parse_daily_csv(name: &str, text: &str) -> Result<LoadedSeries, FeedError> {
+    if text.len() as u64 > MAX_BYTES {
+        return Err(FeedError::InvalidCsv("file exceeds 8 MiB".into()));
+    }
+    if name.trim().is_empty() || name.len() > 255 || name.chars().any(char::is_control) {
+        return Err(FeedError::InvalidCsv("invalid dataset name".into()));
+    }
     let mut lines = text.trim_start_matches('\u{feff}').lines();
     let header = fields(lines.next().unwrap_or_default())
         .map(str::to_ascii_lowercase)
@@ -120,6 +128,26 @@ mod tests {
         assert_eq!(series.candles[0].close.to_f64(), 3.0);
         assert!(series.source_label.contains("2024-01-03"));
         assert!(!series.is_live_source);
+    }
+    #[test]
+    fn inline_csv_has_the_same_bounds_as_the_file_picker_and_parse_preserves_large_decimals() {
+        assert!(parse_daily_csv("ok", &"a".repeat(8 * 1024 * 1024 + 1)).is_err());
+        for name in ["", "  ", "bad\nlabel"] {
+            assert!(parse_daily_csv(
+                name,
+                "Date,Open,High,Low,Close,Volume\n2024-01-03,3,4,2,3,1"
+            )
+            .is_err());
+        }
+        let quote = "90071992.54740993";
+        let result = parse_daily_csv(
+            "data",
+            &format!(
+                "Date,Open,High,Low,Close,Volume\n2024-01-03,{quote},{quote},{quote},{quote},123"
+            ),
+        )
+        .unwrap();
+        assert_eq!(result.candles[0].close.0, 9_007_199_254_740_993);
     }
     #[test]
     fn invalid_rows_are_not_backfilled_or_silently_discarded() {

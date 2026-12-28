@@ -28,6 +28,7 @@ const SEC: &str = "SEC directory";
 const SEC_URL: &str = "https://www.sec.gov/files/company_tickers_exchange.json";
 const TD: &str = "Twelve Data";
 const TD_SEARCH: &str = "https://api.twelvedata.com/symbol_search";
+const TD_QUOTE: &str = "https://api.twelvedata.com/quote";
 const TD_SERIES: &str = "https://api.twelvedata.com/time_series";
 const KEY: &str = "TWELVE_DATA_API_KEY";
 const DIRECTORY_TTL: Duration = Duration::from_secs(4 * 60 * 60);
@@ -44,6 +45,7 @@ struct Cache {
 pub struct StocksFeed {
     client: Client,
     cache: Arc<Mutex<Cache>>,
+    prices: Arc<PriceGate>,
 }
 
 impl Default for StocksFeed {
@@ -65,24 +67,162 @@ pub(crate) fn provider_error(provider: &'static str, code: u16) -> FeedError {
     }
 }
 
-/// Do not surface transport URLs, provider error bodies or request headers.
-pub(crate) async fn request(
+/// Only the origin is exposed. There is intentionally no API that returns,
+/// serializes or logs a stored key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StockKeySource {
+    NotConfigured,
+    Environment,
+    Session,
+}
+
+#[derive(Default)]
+enum KeyMode {
+    #[default]
+    Environment,
+    Disabled,
+    Session(HeaderValue),
+}
+// HeaderValue is already sensitive. Avoid including even its presence/value
+// in a containing router's Debug output or diagnostic dump.
+impl std::fmt::Debug for KeyMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<private>")
+    }
+}
+
+#[derive(Default, Debug)]
+struct Credential {
+    mode: KeyMode,
+    revision: u64,
+}
+
+#[derive(Debug)]
+struct PriceGate {
+    credentials: std::sync::Mutex<Credential>,
+    cooldown: std::sync::Mutex<Option<(Instant, Duration)>>,
+    permits: tokio::sync::Semaphore,
+}
+impl Default for PriceGate {
+    fn default() -> Self {
+        Self {
+            credentials: Default::default(),
+            cooldown: Default::default(),
+            permits: tokio::sync::Semaphore::new(2),
+        }
+    }
+}
+impl PriceGate {
+    fn credentials(&self) -> std::sync::MutexGuard<'_, Credential> {
+        self.credentials
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn configure(&self, mode: KeyMode) {
+        let mut current = self.credentials();
+        current.mode = mode;
+        current.revision = current.revision.wrapping_add(1);
+        // Do not reset a provider's request limits when credentials change.
+    }
+    fn header(&self) -> Result<(HeaderValue, u64), FeedError> {
+        let current = self.credentials();
+        let k = match &current.mode {
+            KeyMode::Environment => key()?,
+            KeyMode::Session(h) => Some(h.clone()),
+            KeyMode::Disabled => None,
+        }
+        .ok_or(FeedError::MissingKey)?;
+        Ok((k, current.revision))
+    }
+    fn current(&self, revision: u64) -> Result<(), FeedError> {
+        if self.credentials().revision == revision {
+            Ok(())
+        } else {
+            Err(FeedError::CredentialsChanged)
+        }
+    }
+    fn state(&self) -> std::sync::MutexGuard<'_, Option<(Instant, Duration)>> {
+        self.cooldown
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn check(&self) -> Result<(), FeedError> {
+        let mut current = self.state();
+        if let Some((start, delay)) = *current {
+            let left = delay.saturating_sub(start.elapsed());
+            if !left.is_zero() {
+                let seconds = left
+                    .as_secs()
+                    .saturating_add(u64::from(left.subsec_nanos() != 0));
+                return Err(FeedError::Cooldown {
+                    provider: TD,
+                    seconds,
+                });
+            }
+            *current = None;
+        }
+        Ok(())
+    }
+    fn pause(&self, delay: Duration) {
+        let mut current = self.state();
+        if current.is_none_or(|(start, old)| old.saturating_sub(start.elapsed()) < delay) {
+            *current = Some((Instant::now(), delay));
+        }
+    }
+}
+
+fn retry_after(
+    value: &reqwest::header::HeaderValue,
+    now: std::time::SystemTime,
+) -> Option<Duration> {
+    let v = value.to_str().ok()?.trim();
+    if !v.is_empty() && v.bytes().all(|c| c.is_ascii_digit()) {
+        return v.parse::<u64>().ok().map(Duration::from_secs);
+    }
+    let retry = chrono::DateTime::parse_from_rfc2822(v).ok()?.timestamp();
+    let remaining = retry.saturating_sub(chrono::DateTime::<chrono::Utc>::from(now).timestamp());
+    Some(Duration::from_secs(u64::try_from(remaining).unwrap_or(0)))
+}
+
+struct HttpFailure {
+    kind: FeedError,
+    retry_after: Option<Duration>,
+}
+impl From<FeedError> for HttpFailure {
+    fn from(kind: FeedError) -> Self {
+        Self {
+            kind,
+            retry_after: None,
+        }
+    }
+}
+/// Keep raw URLs, request headers and provider error bodies out of the UI/logs.
+async fn request_checked(
     builder: RequestBuilder,
     provider: &'static str,
     max: usize,
-) -> Result<Vec<u8>, FeedError> {
+) -> Result<Vec<u8>, HttpFailure> {
     let mut res = builder
         .send()
         .await
         .map_err(|_| FeedError::Unavailable(provider))?;
     if !res.status().is_success() {
-        if provider == SEC && res.status() == reqwest::StatusCode::FORBIDDEN {
-            return Err(FeedError::SecRestricted);
-        }
-        return Err(provider_error(provider, res.status().as_u16()));
+        let kind = if provider == SEC && res.status() == reqwest::StatusCode::FORBIDDEN {
+            FeedError::SecRestricted
+        } else {
+            provider_error(provider, res.status().as_u16())
+        };
+        let retry_after = matches!(res.status().as_u16(), 418 | 429 | 503)
+            .then(|| {
+                res.headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| retry_after(v, std::time::SystemTime::now()))
+            })
+            .flatten();
+        return Err(HttpFailure { kind, retry_after });
     }
     if res.content_length().is_some_and(|size| size > max as u64) {
-        return Err(malformed("response too large"));
+        return Err(malformed("response too large").into());
     }
     let mut raw = Vec::new();
     while let Some(chunk) = res
@@ -91,11 +231,20 @@ pub(crate) async fn request(
         .map_err(|_| FeedError::Unavailable(provider))?
     {
         if chunk.len() > max - raw.len() {
-            return Err(malformed("response too large"));
+            return Err(malformed("response too large").into());
         }
         raw.extend_from_slice(&chunk);
     }
     Ok(raw)
+}
+pub(crate) async fn request(
+    builder: RequestBuilder,
+    provider: &'static str,
+    max: usize,
+) -> Result<Vec<u8>, FeedError> {
+    request_checked(builder, provider, max)
+        .await
+        .map_err(|f| f.kind)
 }
 
 fn key() -> Result<Option<HeaderValue>, FeedError> {
@@ -106,17 +255,41 @@ fn key() -> Result<Option<HeaderValue>, FeedError> {
     }
 }
 fn auth_header(secret: &str) -> Result<HeaderValue, FeedError> {
-    let mut header = HeaderValue::from_str(&format!("apikey {}", secret.trim()))
+    let value = secret.trim();
+    if value.is_empty()
+        || value.len() > 512
+        || !value.bytes().all(|b| b.is_ascii_graphic())
+        || secret.chars().any(|c| c.is_control())
+    {
+        return Err(FeedError::InvalidQuery(
+            "enter a nonempty Twelve Data key without whitespace or control characters",
+        ));
+    }
+    let mut header = HeaderValue::from_str(&format!("apikey {value}"))
         .map_err(|_| FeedError::Authentication(TD))?;
     header.set_sensitive(true);
     Ok(header)
 }
 
 fn response(raw: &[u8]) -> Result<serde_json::Value, FeedError> {
+    decode_payload(raw, false)
+}
+
+fn decode_payload(raw: &[u8], quote: bool) -> Result<serde_json::Value, FeedError> {
     let body: serde_json::Value =
         serde_json::from_slice(raw).map_err(|_| malformed("invalid Twelve Data JSON"))?;
     match body["status"].as_str() {
-        Some("ok") if body.get("code").is_none() => Ok(body),
+        // Unlike time_series, a successful /quote normally omits "status".
+        // Required quote fields and all identity checks still apply downstream.
+        None if quote
+            && body.is_object()
+            && ["status", "code", "error", "message"]
+                .iter()
+                .all(|key| body.get(*key).is_none()) =>
+        {
+            Ok(body)
+        }
+        Some("ok") if body.get("code").is_none() && body.get("error").is_none() => Ok(body),
         Some("error") => Err(provider_error(
             TD,
             body["code"]
@@ -146,6 +319,7 @@ impl StocksFeed {
         Self {
             client,
             cache: Arc::default(),
+            prices: Arc::default(),
         }
     }
 
@@ -223,6 +397,98 @@ impl StocksFeed {
         matches
     }
 
+    pub(crate) fn set_session_key(&self, value: Option<&str>) -> Result<(), FeedError> {
+        let mode = match value {
+            Some(key) => KeyMode::Session(auth_header(key)?),
+            None => KeyMode::Disabled,
+        };
+        self.prices.configure(mode);
+        Ok(())
+    }
+    pub(crate) fn use_environment_key(&self) {
+        self.prices.configure(KeyMode::Environment);
+    }
+    pub(crate) fn key_source(&self) -> Result<StockKeySource, FeedError> {
+        Ok(match self.prices.credentials().mode {
+            KeyMode::Session(_) => StockKeySource::Session,
+            KeyMode::Disabled => StockKeySource::NotConfigured,
+            KeyMode::Environment => {
+                if key()?.is_some() {
+                    StockKeySource::Environment
+                } else {
+                    StockKeySource::NotConfigured
+                }
+            }
+        })
+    }
+
+    // A quote and history can proceed together; a storm of stale UI input cannot
+    // enqueue hundreds of paid requests. A server limit applies to both routes
+    // and all cloned routers. There are no automatic authenticated retries.
+    async fn price_payload(
+        &self,
+        req: RequestBuilder,
+        max: usize,
+        quote: bool,
+        revision: u64,
+    ) -> Result<serde_json::Value, FeedError> {
+        self.prices.current(revision)?;
+        self.prices.check()?;
+        let _permit = self
+            .prices
+            .permits
+            .try_acquire()
+            .map_err(|_| FeedError::Busy(TD))?;
+        let result = match request_checked(req, TD, max).await {
+            Ok(raw) => decode_payload(&raw, quote),
+            Err(failure) => {
+                if let Some(delay) = failure.retry_after {
+                    self.prices.pause(delay.max(Duration::from_secs(1)));
+                } else if matches!(failure.kind, FeedError::RateLimited(_)) {
+                    self.prices.pause(Duration::from_secs(60));
+                }
+                self.prices.current(revision)?;
+                return Err(failure.kind);
+            }
+        };
+        if matches!(result, Err(FeedError::RateLimited(_))) {
+            self.prices.pause(Duration::from_secs(60));
+        }
+        self.prices.current(revision)?;
+        result
+    }
+
+    /// Fetch only when the user explicitly requests a quote. Do not incur an
+    /// extra request/credit for each chart reload, and never query another venue.
+    pub async fn quote(&self, hit: &SearchHit) -> Result<crate::StockQuote, FeedError> {
+        let symbol = &hit.symbol;
+        if !valid_ticker(&symbol.ticker)
+            || !valid_exchange(&symbol.exchange)
+            || !(hit.kind == "SEC directory" || equity_kind(&hit.kind))
+        {
+            return Err(FeedError::InvalidQuery(
+                "choose a valid stock or ETF listing",
+            ));
+        }
+        let (auth, revision) = self.prices.header()?;
+        let mut req = self
+            .client
+            .get(TD_QUOTE)
+            .header(AUTHORIZATION, auth)
+            .query(&[
+                ("symbol", symbol.ticker.as_str()),
+                (venue_parameter(symbol, Some(hit)), symbol.exchange.as_str()),
+                ("interval", "1day"),
+                ("prepost", "false"),
+                ("dp", "8"),
+            ]);
+        if equity_kind(&hit.kind) {
+            req = req.query(&[("type", hit.kind.as_str())]);
+        }
+        let raw = self.price_payload(req, 128 * 1024, true, revision).await?;
+        crate::quote::parse_quote(raw, hit, crate::quote::unix_now()?)
+    }
+
     pub async fn history(
         &self,
         symbol: &Symbol,
@@ -230,22 +496,30 @@ impl StocksFeed {
         tf: Timeframe,
         limit: usize,
     ) -> Result<LoadedSeries, FeedError> {
+        self.verified_history(symbol, hit, tf, limit)
+            .await
+            .map(|(series, _)| series)
+    }
+
+    /// The bar series and full provider identity are validated in the same
+    /// response. No subsequent lookup, ticker-guessing, or USD default.
+    pub async fn verified_history(
+        &self,
+        symbol: &Symbol,
+        hit: Option<&SearchHit>,
+        tf: Timeframe,
+        limit: usize,
+    ) -> Result<(LoadedSeries, StockHistoryIdentity), FeedError> {
         if !valid_ticker(&symbol.ticker) || !valid_exchange(&symbol.exchange) || limit == 0 {
             return Err(FeedError::InvalidQuery(
                 "select a valid listing and positive history length",
             ));
         }
         let interval = interval(tf)?;
-        let auth = key()?.ok_or(FeedError::MissingKey)?;
-        let venue = if valid_mic(&symbol.exchange)
-            && !matches!(symbol.exchange.as_str(), "NYSE" | "AMEX" | "CBOE" | "BATS")
-        {
-            "mic_code"
-        } else {
-            "exchange"
-        };
+        let (auth, revision) = self.prices.header()?;
+        let venue = venue_parameter(symbol, hit);
         let size = limit.min(5000).to_string();
-        let req = self
+        let mut req = self
             .client
             .get(TD_SERIES)
             .header(AUTHORIZATION, auth)
@@ -256,10 +530,64 @@ impl StocksFeed {
                 ("outputsize", size.as_str()),
                 ("timezone", "UTC"),
                 ("adjust", "none"),
+                ("dp", "8"),
             ]);
-        let raw = request(req, TD, 4 * 1024 * 1024).await?;
-        parse_history(response(&raw)?, symbol, hit, tf, limit.min(5000))
+        if let Some(hit) = hit.filter(|h| equity_kind(&h.kind)) {
+            req = req.query(&[("type", hit.kind.as_str())]);
+        }
+        let body = self
+            .price_payload(req, 4 * 1024 * 1024, false, revision)
+            .await?;
+        parse_verified_history(body, symbol, hit, tf, limit.min(5000))
     }
+}
+
+// Search results from the provider carry an actual segment MIC; SEC rows
+// carry an exchange *name*, even when the name happens to have four letters.
+fn venue_parameter(symbol: &Symbol, hit: Option<&SearchHit>) -> &'static str {
+    if let Some(hit) = hit {
+        if hit.kind == "SEC directory" {
+            return "exchange";
+        }
+        if valid_mic(&symbol.exchange) {
+            return "mic_code";
+        }
+    }
+    if valid_mic(&symbol.exchange)
+        && !matches!(symbol.exchange.as_str(), "NYSE" | "AMEX" | "CBOE" | "BATS")
+    {
+        "mic_code"
+    } else {
+        "exchange"
+    }
+}
+
+/// Fail closed on partial/mismatched identities. A provider MIC and currency
+/// come from the returned listing, not a default USD/US exchange or ticker suffix.
+pub(crate) fn same_listing(
+    symbol: &Symbol,
+    hit: Option<&SearchHit>,
+    ticker: &str,
+    exchange: &str,
+    mic: &str,
+    currency: &str,
+    kind: Option<&str>,
+) -> bool {
+    ticker.eq_ignore_ascii_case(&symbol.ticker)
+        && valid_exchange(exchange)
+        && valid_mic(mic)
+        && currency_code(currency)
+        && (mic.eq_ignore_ascii_case(&symbol.exchange)
+            || exchange.eq_ignore_ascii_case(&symbol.exchange))
+        && kind.is_none_or(equity_kind)
+        && hit.is_none_or(|h| {
+            h.symbol == *symbol
+                && h.exchange_name.eq_ignore_ascii_case(exchange)
+                && h.currency.as_ref().is_none_or(|c| c == currency)
+                && (h.kind == "SEC directory"
+                    || (kind.is_none_or(|k| h.kind == k)
+                        && h.symbol.exchange.eq_ignore_ascii_case(mic)))
+        })
 }
 
 fn interval(tf: Timeframe) -> Result<&'static str, FeedError> {
@@ -280,6 +608,19 @@ fn interval(tf: Timeframe) -> Result<&'static str, FeedError> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct StockHistoryIdentity {
+    pub symbol: String,
+    pub exchange: String,
+    pub mic_code: String,
+    pub currency: String,
+    pub interval: String,
+    #[serde(rename(deserialize = "type"))]
+    pub instrument_type: String,
+    pub exchange_timezone: Option<String>,
+}
+
+#[cfg(test)]
 fn parse_history(
     body: serde_json::Value,
     symbol: &Symbol,
@@ -287,20 +628,19 @@ fn parse_history(
     tf: Timeframe,
     limit: usize,
 ) -> Result<LoadedSeries, FeedError> {
+    parse_verified_history(body, symbol, hit, tf, limit).map(|(s, _)| s)
+}
+fn parse_verified_history(
+    body: serde_json::Value,
+    symbol: &Symbol,
+    hit: Option<&SearchHit>,
+    tf: Timeframe,
+    limit: usize,
+) -> Result<(LoadedSeries, StockHistoryIdentity), FeedError> {
     #[derive(Deserialize)]
     struct Series {
-        meta: Meta,
+        meta: StockHistoryIdentity,
         values: Vec<Bar>,
-    }
-    #[derive(Deserialize)]
-    struct Meta {
-        symbol: String,
-        exchange: String,
-        mic_code: String,
-        currency: String,
-        interval: String,
-        #[serde(rename = "type")]
-        kind: String,
     }
     #[derive(Deserialize)]
     struct Bar {
@@ -313,23 +653,28 @@ fn parse_history(
     }
     let Series { meta, values } =
         serde_json::from_value(body).map_err(|_| malformed("missing stock metadata or OHLCV"))?;
-    if !meta.symbol.eq_ignore_ascii_case(&symbol.ticker)
-        || !valid_exchange(&meta.exchange)
-        || !valid_mic(&meta.mic_code)
-        || !currency_code(&meta.currency)
-        || (!meta.mic_code.eq_ignore_ascii_case(&symbol.exchange)
-            && !meta.exchange.eq_ignore_ascii_case(&symbol.exchange))
-        || meta.interval != interval(tf)?
-        || !equity_kind(&meta.kind)
-        || hit.is_some_and(|h| {
-            h.symbol != *symbol
-                || !h.exchange_name.eq_ignore_ascii_case(&meta.exchange)
-                || h.currency.as_ref().is_some_and(|c| c != &meta.currency)
-                || (h.kind != "SEC directory"
-                    && (h.kind != meta.kind || h.symbol.exchange != meta.mic_code))
-        })
+    if !same_listing(
+        symbol,
+        hit,
+        &meta.symbol,
+        &meta.exchange,
+        &meta.mic_code,
+        &meta.currency,
+        Some(&meta.instrument_type),
+    ) || meta.interval != interval(tf)?
     {
         return Err(FeedError::IdentityMismatch(TD));
+    }
+    if values.len() > 5_000
+        || meta.exchange_timezone.as_ref().is_some_and(|zone| {
+            zone.is_empty()
+                || zone.len() > 100
+                || !zone
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/_-+".contains(&b))
+        })
+    {
+        return Err(malformed("invalid history size or exchange timezone"));
     }
     let daily = matches!(
         tf,
@@ -347,9 +692,9 @@ fn parse_history(
     if bars.len() > limit {
         bars.drain(..bars.len() - limit);
     }
-    Ok(LoadedSeries {
+    let series = LoadedSeries {
         symbol: symbol.clone(),
-        asset_class: if meta.kind == "ETF" {
+        asset_class: if meta.instrument_type == "ETF" {
             AssetClass::Etf
         } else {
             AssetClass::Stock
@@ -363,7 +708,8 @@ fn parse_history(
         ),
         candles: bars,
         is_live_source: false,
-    })
+    };
+    Ok((series, meta))
 }
 
 #[cfg(test)]
@@ -473,6 +819,163 @@ mod tests {
         let mut empty = sample();
         empty["values"] = json!([]);
         assert!(matches!(parse(empty), Err(FeedError::NoData(_))));
+    }
+    #[test]
+    fn exact_segment_and_subunit_currency_are_not_mapped_to_parent_or_full_currency() {
+        let mut h = hit();
+        h.symbol = Symbol::new("XLON", "EXM");
+        h.exchange_name = "LSE".into();
+        h.currency = Some("GBp".into());
+        let mut data = sample();
+        data["meta"]["mic_code"] = json!("XLON");
+        data["meta"]["exchange"] = json!("LSE");
+        data["meta"]["currency"] = json!("GBp");
+        assert!(parse_history(data.clone(), &h.symbol, Some(&h), Timeframe::Days(1), 5).is_ok());
+        data["meta"]["currency"] = json!("GBP");
+        assert!(matches!(
+            parse_history(data, &h.symbol, Some(&h), Timeframe::Days(1), 5),
+            Err(FeedError::IdentityMismatch(_))
+        ));
+        assert_eq!(venue_parameter(&h.symbol, Some(&h)), "mic_code");
+        let sec = SearchHit {
+            symbol: Symbol::new("NYSE", "EXM"),
+            kind: "SEC directory".into(),
+            ..h
+        };
+        assert_eq!(venue_parameter(&sec.symbol, Some(&sec)), "exchange");
+    }
+
+    #[tokio::test]
+    async fn session_credentials_are_private_shared_reversible_and_never_used_for_local_data() {
+        let feed = StocksFeed::new();
+        let clone = feed.clone();
+        let marker = "session-test-not-a-provider-key";
+        feed.set_session_key(Some(marker)).unwrap();
+        assert_eq!(clone.key_source().unwrap(), StockKeySource::Session);
+        let (header, version) = clone.prices.header().unwrap();
+        assert!(header.is_sensitive());
+        assert!(!format!("{feed:?} {header:?}").contains(marker));
+        assert!(feed.set_session_key(Some("secret with space")).is_err());
+        assert_eq!(clone.key_source().unwrap(), StockKeySource::Session);
+        feed.set_session_key(None).unwrap();
+        assert_eq!(clone.key_source().unwrap(), StockKeySource::NotConfigured);
+        assert!(matches!(
+            clone.prices.current(version),
+            Err(FeedError::CredentialsChanged)
+        ));
+        assert!(matches!(
+            clone.quote(&hit()).await,
+            Err(FeedError::MissingKey)
+        ));
+        assert!(matches!(
+            clone
+                .history(&hit().symbol, Some(&hit()), Timeframe::Days(1), 2)
+                .await,
+            Err(FeedError::MissingKey)
+        ));
+        // No real process environment or network is consulted by this assertion.
+        clone.use_environment_key();
+        assert!(matches!(
+            feed.prices.credentials().mode,
+            KeyMode::Environment
+        ));
+    }
+
+    async fn local_response(message: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/quote", listener.local_addr().unwrap());
+        let job = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut incoming = [0u8; 32];
+            let _ = socket.read(&mut incoming).await.unwrap();
+            socket.write_all(message.as_bytes()).await.unwrap();
+            socket.shutdown().await.unwrap();
+        });
+        (url, job)
+    }
+    #[tokio::test]
+    async fn provider_limit_stops_other_price_requests_across_router_clones() {
+        // Loopback only; inject no authorization header. One network response,
+        // next call must return even though that server has permanently stopped.
+        let (url,job)=local_response("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        let client = Client::builder().no_proxy().build().unwrap();
+        let feed = StocksFeed::new();
+        feed.set_session_key(Some("fixture")).unwrap();
+        let (_, v) = feed.prices.header().unwrap();
+        assert!(matches!(
+            feed.price_payload(client.get(&url), 100, false, v).await,
+            Err(FeedError::RateLimited(_))
+        ));
+        job.await.unwrap();
+        let clone = feed.clone();
+        assert!(matches!(
+            clone.price_payload(client.get(&url), 100, true, v).await,
+            Err(FeedError::Cooldown {
+                seconds: 119..=120,
+                ..
+            })
+        ));
+        clone.set_session_key(Some("fixture-2")).unwrap();
+        let (_, v) = clone.prices.header().unwrap();
+        assert!(matches!(
+            clone.price_payload(client.get(&url), 100, true, v).await,
+            Err(FeedError::Cooldown { .. })
+        ));
+    }
+    #[test]
+    fn retry_after_handles_http_dates_and_never_shortens_an_existing_wait() {
+        let epoch = std::time::UNIX_EPOCH;
+        assert_eq!(
+            retry_after(
+                &HeaderValue::from_static("Thu, 01 Jan 1970 00:01:00 GMT"),
+                epoch
+            ),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            retry_after(&HeaderValue::from_static("17"), epoch),
+            Some(Duration::from_secs(17))
+        );
+        assert_eq!(retry_after(&HeaderValue::from_static("nope"), epoch), None);
+        let gate = PriceGate::default();
+        gate.pause(Duration::from_secs(60));
+        gate.pause(Duration::from_secs(1));
+        assert!(matches!(
+            gate.check(),
+            Err(FeedError::Cooldown {
+                seconds: 59..=60,
+                ..
+            })
+        ));
+        *gate.state() = Some((
+            Instant::now() - Duration::from_secs(10),
+            Duration::from_secs(5),
+        ));
+        assert!(gate.check().is_ok());
+    }
+    #[tokio::test]
+    async fn overload_and_provider_error_envelopes_do_not_send_or_expose_fake_quotes() {
+        let feed = StocksFeed::new();
+        feed.set_session_key(Some("fixture")).unwrap();
+        let (_, v) = feed.prices.header().unwrap();
+        let _hold = feed.prices.permits.acquire_many(2).await.unwrap();
+        assert!(matches!(
+            feed.price_payload(feed.client.get(TD_QUOTE), 200, true, v)
+                .await,
+            Err(FeedError::Busy(_))
+        ));
+        for body in [
+            br#"{"status":null,"symbol":"EXM"}"#.as_slice(),
+            br#"{"code":429}"#,
+            br#"{"error":"unavailable"}"#,
+            br#"{"message":"private reason"}"#,
+        ] {
+            assert!(decode_payload(body, true).is_err());
+        }
+        let blob = br#"{"symbol":"EXM","exchange":"NASDAQ","currency":"USD"}"#;
+        assert!(decode_payload(blob, true).is_ok());
+        assert!(decode_payload(blob, false).is_err());
     }
     #[test]
     fn no_credentials_leak_and_errors_are_distinct() {

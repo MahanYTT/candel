@@ -168,6 +168,30 @@ impl MarketRouter {
         self.stocks.search(&query, limit.min(120)).await
     }
 
+    /// Override the stock data key in memory only. None forgets/turns off stock
+    /// credentials for this process (also disables an environment key).
+    pub fn set_stock_key(&self, value: Option<&str>) -> Result<(), FeedError> {
+        self.stocks.set_session_key(value)
+    }
+
+    pub fn use_environment_stock_key(&self) {
+        self.stocks.use_environment_key();
+    }
+    pub fn stock_key_source(&self) -> Result<crate::StockKeySource, FeedError> {
+        self.stocks.key_source()
+    }
+
+    /// One explicitly requested, venue-qualified daily quote. Never use a candle
+    /// close, another listing or an unrelated venue to fill a missing result.
+    pub async fn fetch_stock_quote(&self, hit: &SearchHit) -> Result<crate::StockQuote, FeedError> {
+        if !classify_symbol(&hit.symbol).is_equity() {
+            return Err(FeedError::InvalidQuery(
+                "choose an equity or ETF listing for a session quote",
+            ));
+        }
+        self.stocks.quote(hit).await
+    }
+
     pub async fn fetch_listing(
         &self,
         hit: &SearchHit,
