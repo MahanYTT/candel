@@ -13,14 +13,14 @@ const $=id=>document.getElementById(id);
 const say=(id,s)=>{const e=$(id);if(e)e.textContent=s;};
 const el=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e;};
 const btn=(txt,fn)=>{const b=el('button',null,txt);b.type='button';b.addEventListener('click',fn);return b;};
-let selected=defaultCrypto,frame='1h',series=null,hasKey='',seriesId='',g=0,controller=null,searchId=0,searchCtrl=null,pairs=null,pairsLoading=null,qTimer=null,mode='list',page=0,resultHits=[],resultQuery='',fromDirectory=false,worker=null,dirReady=false,dirBusy=false,dirSummary=null;
+let selected=defaultCrypto,frame='1h',series=null,hasKey='',seriesId='',g=0,controller=null,searchId=0,searchCtrl=null,pairs=null,pairsLoading=null,qTimer=null,mode='list',page=0,resultHits=[],resultQuery='',fromDirectory=false,worker=null,dirReady=false,dirBusy=false,dirSummary=null,dirFilter='all',totalPages=0;
 const storageId='candel.pins.v2';let pins=[],storageOk=true;
 try{const raw=localStorage.getItem(storageId);if(raw&&raw.length<=128000){const rows=JSON.parse(raw);if(Array.isArray(rows)){const seen=new Set();for(const raw of rows.slice(0,200)){const p=readInstrument(raw);if(p&&p.provider!=='csv'&&!seen.has(p.id)){pins.push(p);seen.add(p.id);}}}}}catch{storageOk=false;}
 let theme='dark';try{const saved=localStorage.getItem('candel-theme');if(saved==='light'||saved==='dark')theme=saved;}catch{}
 const switchTheme=()=>{document.documentElement.dataset.theme=theme;say('theme',theme==='dark'?'Light theme':'Dark theme');};
 switchTheme();$('theme').addEventListener('click',()=>{theme=theme==='dark'?'light':'dark';switchTheme();try{localStorage.setItem('candel-theme',theme);}catch{}});
 function writePins(){try{localStorage.setItem(storageId,JSON.stringify(pins));storageOk=true;}catch{storageOk=false;}renderPins();}
-function makeResult(i){const b=el('button','listing');b.type='button';b.dataset.symbol=i.symbol;b.dataset.venue=i.mic||i.exchange;b.append(el('strong',null,i.symbol),el('span','market',i.mic||i.exchange),el('span','name',i.name),el('small',null,[i.exchange,i.country,i.currency,i.type].filter(Boolean).join(' · ')));b.addEventListener('click',()=>select(i));return b;}
+function makeResult(i){const b=el('button','listing');b.type='button';b.dataset.symbol=i.symbol;b.dataset.venue=i.mic||i.exchange;b.append(el('strong',null,i.symbol),el('span','market',i.mic||i.exchange),el('span','name',i.name||'Name not supplied'),el('small',null,[i.exchange,i.country,i.currency,i.type].filter(Boolean).join(' · ')));b.addEventListener('click',()=>select(i));return b;}
 function renderPins(){const box=$('pins');box.replaceChildren();if(!pins.length)box.append(el('p','micro','No pinned listings yet.'));
   for(const p of pins){const row=el('div','pin-row'),b=makeResult(p),remove=btn('×',()=>{pins=pins.filter(x=>x.id!==p.id);writePins();});remove.setAttribute('aria-label','Remove '+p.symbol+' '+p.exchange);b.setAttribute('aria-label','Open '+p.name+' '+p.exchange);row.append(b,remove);box.append(row);}
   say('pins-hint',storageOk?'Saved only on this browser. Quotes are not saved.':'Browser storage is not available. Pins last only in this tab.');
@@ -47,23 +47,23 @@ function show(data,id){
   say('price',observed(last,'c')+(data.currency?' '+data.currency:''));
   say('change',prev?new Intl.NumberFormat(undefined,{style:'percent',maximumFractionDigits:2,signDisplay:'exceptZero'}).format((last.c-prev.c)/prev.c)+' vs prior bar':'No prior bar for a comparison');
   say('observation',(data.dateOnly?'Last bar date: ':'Last bar begins: ')+stamp(data,last.t)+(data.dateOnly?' · Exchange trading date':''));
-  say('source-status',data.source+' · '+data.bars.length+' source bars · Loaded '+new Date(data.fetchedAt).toISOString().replace('T',' ').slice(0,19)+' UTC. Historical bars, not a streaming quote. The latest bar may be incomplete.');
+  say('source-status',data.source+(data.observationMode==='cache'?' · Explicitly loaded saved snapshot from '+new Date(data.savedAt).toISOString():'')+' · '+data.bars.length+' source bars · Loaded '+new Date(data.fetchedAt).toISOString().replace('T',' ').slice(0,19)+' UTC. Historical bars, not a streaming quote. The latest bar may be incomplete.');
   say('readout',ohlc(last));$('trend').setAttribute('aria-pressed','false');table();
 }
 function selectedUI(){say('source-name',selected.provider==='csv'?'Local observations':selected.provider==='twelve'?'Twelve Data / listed instrument':'Coinbase Exchange / spot');
-  say('symbol',selected.symbol);say('identity',[selected.name,selected.exchange,selected.mic,selected.country,selected.currency,selected.type].filter(Boolean).join(' · '));$('reload').disabled=selected.provider==='csv';frames();renderPins();}
+  say('symbol',selected.symbol);say('identity',[selected.name,selected.exchange,selected.mic,selected.country,selected.currency,selected.type].filter(Boolean).join(' · '));$('reload').disabled=selected.provider==='csv';$('node-cache').hidden=!hostedOnNode||selected.provider!=='twelve'||!selected.currency;frames();renderPins();}
 async function select(item){selected=item;frame=item.provider==='twelve'&&!canFrame(item,frame)?'1day':item.provider==='coinbase'&&!canFrame(item,frame)?'1h':frame;selectedUI();await load(false);}
-async function load(refresh){
+async function load(refresh,source='provider'){
   if(selected.provider==='csv')return;const id=selected.id+'|'+frame,n=++g;controller?.abort();controller=new AbortController();
   const prior=refresh&&series&&seriesId===id;const i=selected,f=frame;
   if(!prior)clearChart('Loading source…');else say('source-status','Checking for an updated series…');
   $('reload').disabled=true;
-  try{const data=hostedOnNode&&i.provider==='twelve'&&!hasKey?await nodeHistory(i,f,location.origin,controller.signal):await history(i,f,hasKey,controller.signal);if(n!==g)return;show(data,id);}
+  try{const nodeWanted=hostedOnNode&&i.provider==='twelve'&&(source==='cache'||!hasKey);const data=nodeWanted?await nodeHistory(i,f,location.origin,controller.signal,undefined,{source}):await history(i,f,hasKey,controller.signal);if(n!==g)return;show(data,id);}
   catch(e){if(n!==g||e.code==='cancelled')return;const msg=e.message||'The source did not return this series.';if(!prior){clearChart(msg);say('source-status',i.provider==='twelve'?'No substitute instrument or derivative is used.':'No other venue or currency was substituted.');}else{say('source-status','Refresh failed. Showing the prior snapshot loaded '+new Date(series.fetchedAt).toISOString()+'. '+msg);}
     if(e.code==='key'){$('connection').open=true;}if(e.code==='limited'&&e.retryAt)say('tools-message','Retry after '+new Date(e.retryAt).toISOString().slice(11,19)+' UTC.');
   }finally{if(n===g)$('reload').disabled=false;}
 }
-$('reload').addEventListener('click',()=>load(true));$('zoom-in').addEventListener('click',()=>chart.zoom(.8));$('zoom-out').addEventListener('click',()=>chart.zoom(1.25));$('fit').addEventListener('click',()=>chart.reset());$('trend').addEventListener('click',()=>{chart.drawMode(!chart.drawing);$('trend').setAttribute('aria-pressed',String(chart.drawing));});$('clear-lines').addEventListener('click',()=>chart.clearLines());
+$('reload').addEventListener('click',()=>load(true));$('node-cache').addEventListener('click',()=>load(false,'cache'));$('zoom-in').addEventListener('click',()=>chart.zoom(.8));$('zoom-out').addEventListener('click',()=>chart.zoom(1.25));$('fit').addEventListener('click',()=>chart.reset());$('trend').addEventListener('click',()=>{chart.drawMode(!chart.drawing);$('trend').setAttribute('aria-pressed',String(chart.drawing));});$('clear-lines').addEventListener('click',()=>chart.clearLines());
 for(const [id,prop] of [['ema','showEma'],['volume','showVol']]){$(id).addEventListener('click',()=>{chart[prop]=!chart[prop];$(id).setAttribute('aria-pressed',String(chart[prop]));chart.paint();});}
 $('export').addEventListener('click',()=>{if(series)saveCsv(series,selected.symbol+'_'+frame);});
 $('key-form').addEventListener('submit',e=>{e.preventDefault();const input=$('key'),k=input.value.trim();input.value='';if(!window.isSecureContext){say('key-state','Use an HTTPS page or localhost before connecting a key.');return;}
@@ -78,39 +78,42 @@ $('csv-file').addEventListener('change',async e=>{const file=e.target.files?.[0]
     selectedUI();clearChart('Loading local file…');show(s,selected.id);say('csv-state','Opened '+s.bars.length+' rows from '+file.name+'. Nothing was uploaded.');
   }catch(err){say('csv-state',err.message+' No chart was changed.');}
 });
-function resultView(items,total,pageNo,source,hasMore=false,alreadyPaged=false){
+function resultView(items,total,pageNo,source,hasMore=false,alreadyPaged=false,notes=''){
   const box=$('results');box.replaceChildren();const size=30,visible=alreadyPaged?items:items.slice(pageNo*size,(pageNo+1)*size);
   for(const i of visible)box.append(makeResult(i));if(!visible.length)box.append(el('p','micro','No matches in this source.'));
-  $('pager').hidden=!(total>size);$('prev-page').disabled=pageNo<=0;$('next-page').disabled=(pageNo+1)*size>=total;
-  say('page-count','Page '+(pageNo+1)+' of '+Math.max(1,Math.ceil(total/size)));say('search-status',source+' · '+total+' match'+(total===1?'':'es')+(hasMore?' in the provider’s capped suggestions. Use the full directory for broader results.':'.'));
+  totalPages=Math.max(1,Math.ceil(total/size));$('pager').hidden=!(total>size);$('jump').hidden=totalPages<=5;$('goto-page').max=String(totalPages);$('prev-page').disabled=pageNo<=0;$('next-page').disabled=(pageNo+1)*size>=total;
+  say('page-count','Page '+(pageNo+1)+' of '+Math.max(1,Math.ceil(total/size)));say('search-status',source+' · '+total+' match'+(total===1?'':'es')+(hasMore?' in the provider’s capped suggestions. Use the full directory for broader results.':'.')+(notes?' '+notes:''));
 }
 async function runSearch(p=0){
-  const query=$('query').value.trim(),n=++searchId;searchCtrl?.abort();searchCtrl=new AbortController();page=p;resultQuery=query;resultHits=[];$('pager').hidden=true;$('results').replaceChildren();
-  if(!query&&mode==='list'){say('search-status','Enter a symbol or company name. Use symbol@MIC to select an exchange.');return;}
+  const query=$('query').value.trim(),n=++searchId;searchCtrl?.abort();searchCtrl=new AbortController();page=p;resultQuery=query;resultHits=[];$('pager').hidden=true;$('jump').hidden=true;$('results').replaceChildren();
+  $('dir-filter').hidden=mode!=='list'||!dirReady;
+  if(!query&&mode==='list'&&!dirReady){say('search-status','Enter a symbol or company name. Use symbol@MIC to select an exchange.');return;}
   say('search-status','Searching…');
   try{
-    if(mode==='list'&&dirReady&&worker){fromDirectory=true;worker.postMessage({id:n,type:'query',query,page:p});return;}
+    if(mode==='list'&&dirReady&&worker){fromDirectory=true;worker.postMessage({id:n,type:query?'query':'browse',query,page:p,pageSize:30,filter:dirFilter});return;}
     fromDirectory=false;
     if(mode==='pairs'){if(!pairs){if(!pairsLoading)pairsLoading=getPairs().then(x=>pairs=x).finally(()=>{pairsLoading=null;});await pairsLoading;}if(n!==searchId)return;resultHits=filterPairs(pairs,query);resultView(resultHits,resultHits.length,page,'Coinbase products');}
-    else {const x=await suggestions(query,{signal:searchCtrl.signal});if(n!==searchId)return;resultHits=x.items;resultView(resultHits,resultHits.length,page,'Twelve Data suggestions',x.capped);}
+    else {const x=await suggestions(query,{signal:searchCtrl.signal});if(n!==searchId)return;resultHits=x.items;resultView(resultHits,resultHits.length,page,'Twelve Data suggestions',x.capped,false,x.unresolved?x.unresolved+' incomplete or ambiguous result(s) withheld.':'');}
   }catch(e){if(n!==searchId||e.code==='cancelled')return;$('results').replaceChildren();say('search-status',e.message+' This does not mean there are no listings.');}
 }
 function paging(delta){const p=Math.max(0,page+delta);if(fromDirectory){runSearch(p);return;}page=p;resultView(resultHits,resultHits.length,page,mode==='pairs'?'Coinbase products':'Twelve Data suggestions');}
 $('prev-page').addEventListener('click',()=>paging(-1));$('next-page').addEventListener('click',()=>paging(1));
+$('jump').addEventListener('submit',e=>{e.preventDefault();const n=Number($('goto-page').value);if(Number.isInteger(n)&&n>=1&&n<=totalPages)paging(n-1-page);});
+for(const b of $('dir-filter').querySelectorAll('[data-kind]'))b.addEventListener('click',()=>{dirFilter=b.dataset.kind;for(const e of $('dir-filter').querySelectorAll('[data-kind]'))e.setAttribute('aria-pressed',String(e.dataset.kind===dirFilter));runSearch();});
 function setMode(m){mode=m;page=0;$('mode-list').setAttribute('aria-pressed',String(m==='list'));$('mode-pairs').setAttribute('aria-pressed',String(m==='pairs'));runSearch();}
 $('mode-list').addEventListener('click',()=>setMode('list'));$('mode-pairs').addEventListener('click',()=>setMode('pairs'));
 $('search-form').addEventListener('submit',e=>{e.preventDefault();clearTimeout(qTimer);runSearch();});
 let composing=false;$('query').addEventListener('compositionstart',()=>{composing=true;clearTimeout(qTimer);});$('query').addEventListener('compositionend',()=>{composing=false;queueSearch();});
 function queueSearch(){clearTimeout(qTimer);if(composing)return;searchId++;searchCtrl?.abort();$('results').replaceChildren();$('pager').hidden=true;say('search-status','Waiting for your query…');qTimer=setTimeout(()=>runSearch(),550);}
 $('query').addEventListener('input',queueSearch);
-function dirInfo(d){const loaded=d.loaded||[],errors=d.failed||[];dirReady=loaded.length>0;dirSummary=d;
-  const s=loaded.map(x=>x.kind+': '+x.rows.toLocaleString()+' usable records as of '+new Date(x.asOf).toISOString().slice(0,10)+(x.skipped?' ('+x.skipped+' unusable records skipped)':''));
+function dirInfo(d){const loaded=d.loaded||[],errors=d.failed||[];dirReady=loaded.length>0;dirSummary=d;$('dir-filter').hidden=mode!=='list'||!dirReady;
+  const s=loaded.map(x=>x.kind+': '+x.rows.toLocaleString()+' usable records, fetched '+new Date(x.asOf).toISOString().slice(0,10)+(x.stale?' (stale)':'')+(x.skipped?' ('+x.skipped+' unusable records skipped)':''));
   for(const e of errors)s.push(e.kind+' unavailable: '+e.message);say('dir-status',s.join(' · ')||'Downloading public reference metadata…');}
 $('load-dir').addEventListener('click',()=>{if(dirBusy)return;try{
   if(!worker){worker=new Worker(new URL('./catalog-worker.mjs',import.meta.url),{type:'module'});worker.onmessage=({data:d})=>{
-    if(d.type==='state'||d.type==='ready'){dirInfo(d);if(d.type==='ready'){dirBusy=false;$('load-dir').disabled=false;say('load-dir','Refresh reference lists');if(mode==='list'&&$('query').value.trim())runSearch();}return;}
+    if(d.type==='state'||d.type==='ready'){dirInfo(d);if(d.type==='ready'){dirBusy=false;$('load-dir').disabled=false;say('load-dir','Refresh reference lists');if(mode==='list')runSearch();}return;}
     if(d.id!==searchId||!fromDirectory)return;if(d.type==='error'){say('search-status',d.message);return;}
-    if(d.type==='result'){page=d.page;const partial=(d.loaded||[]).length<2||(d.failed||[]).length;resultView(d.items,d.total,d.page,partial?'Partial reference directory':'Stock and ETF reference directory',false,true);}
+    if(d.type==='result'){page=d.page;dirInfo(d);const qualifier=d.partial?'Partial ':d.stale?'Stale ':'';const notes=[d.stale?'Older reference data, not an up-to-date listing guarantee.':'',d.refreshFailed?'Latest refresh failed.':'',d.unresolved?d.unresolved+' ambiguous or incomplete records withheld.':''].filter(Boolean).join(' ');resultView(d.items,d.total,d.page,qualifier+(dirFilter==='etfs'?'ETF':dirFilter==='stocks'?'Stock':'Stock and ETF')+' reference directory',false,true,notes);}
   };worker.onerror=()=>{dirBusy=false;dirReady=false;worker?.terminate();worker=null;$('load-dir').disabled=false;say('dir-status','Directory worker unavailable. Quick search is still available.');if(mode==='list')runSearch();};}
   dirBusy=true;$('load-dir').disabled=true;say('dir-status','Downloading public reference metadata on this device…');worker.postMessage({type:'load',id:0,force:!!dirSummary});
 }catch{dirBusy=false;$('load-dir').disabled=false;say('dir-status','This browser cannot run the full-directory worker. Quick search is still available.');}});
