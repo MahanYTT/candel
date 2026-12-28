@@ -722,6 +722,7 @@ impl BrowseIndex {
         page: usize,
         size: usize,
         mut notes: Vec<String>,
+        supplement: Option<&crate::twse_issuers::Supplement>,
     ) -> DirectoryPage {
         let queried = query.map(|q| self.query_order(q));
         let (order, unknown): (&[RowId], usize) = if let Some(result) = &queried {
@@ -734,15 +735,114 @@ impl BrowseIndex {
                 BrowseKind::Etfs => (&self.etfs, self.incomplete_etf),
             }
         };
-        let total = order.len();
+        let mut scope = self.sources_scope();
+        let mut extra = Vec::new();
+        if let Some(aux) = supplement {
+            scope = "Twelve Data reference and Taiwan Stock Exchange issuer registry";
+            if let Some(w) = &aux.warning {
+                notes.push(w.clone());
+            }
+            for hit in aux.rows.iter() {
+                let target = &hit.symbol;
+                // Do not infer price identity from native vs English names.
+                // Keep one result only if the existing *actual* listing would
+                // already match this query, independently of the official row.
+                let known = self
+                    .all
+                    .binary_search_by(|id| {
+                        let v = entry(&self.books, *id);
+                        ci_cmp(v.ticker, &target.ticker)
+                            .then_with(|| ci_cmp(&v.market.mic, &target.exchange))
+                    })
+                    .ok()
+                    .is_some_and(|i| {
+                        let id = self.all[i];
+                        let (b, r) = id.loc();
+                        let cat = &self.books[b];
+                        let row = &cat.rows[r];
+                        let market = &cat.markets[row.market as usize];
+                        query.is_none_or(|q| {
+                            q.matches_exchange(&market.venue, &market.mic)
+                                && q.score(
+                                    row.ticker.get(&cat.text),
+                                    row.key.get(&cat.text),
+                                    row.folded.get(&cat.text),
+                                )
+                                .is_some()
+                        })
+                    });
+                if !known {
+                    extra.push(hit);
+                }
+            }
+            if !extra.is_empty() && kind != BrowseKind::All {
+                notes.push(format!("{} additional official Taiwan issuer match(es) have no confirmed security class. Choose All to inspect them.",extra.len()));
+                extra.clear();
+            }
+        }
+        let total = order.len() + extra.len();
         let (page, range) = page_range(total, page, size);
-        let scope = self.sources_scope();
         if unknown > 0 {
             notes.push(format!(
                 "{unknown} unidentifiable or conflicting record(s) cannot be selected."
             ));
         }
-        let hits = self.hits_for(&order[range]);
+        let hits = if extra.is_empty() {
+            self.hits_for(&order[range])
+        } else {
+            // Integrate sparse official results into the stable index without
+            // cloning a quarter-million primary entries or paginating two feeds
+            // independently. Explicit same-code listings at different venues
+            // remain visible; no automatic price source selection is implied.
+            let mut insertion = Vec::with_capacity(extra.len());
+            if let Some(q) = query {
+                let exact = order.partition_point(|id| {
+                    let (b, i) = id.loc();
+                    let cat = &self.books[b];
+                    let row = &cat.rows[i];
+                    q.score(
+                        row.ticker.get(&cat.text),
+                        row.key.get(&cat.text),
+                        row.folded.get(&cat.text),
+                    )
+                    .is_some_and(|rank| rank <= 1)
+                });
+                for (i, hit) in extra.into_iter().enumerate() {
+                    insertion.push((exact + i, hit));
+                }
+            } else {
+                extra.sort_by(|a, b| {
+                    ci_cmp(&a.symbol.ticker, &b.symbol.ticker)
+                        .then_with(|| ci_cmp(&a.symbol.exchange, &b.symbol.exchange))
+                });
+                for (i, hit) in extra.into_iter().enumerate() {
+                    let at = order.partition_point(|id| {
+                        let v = entry(&self.books, *id);
+                        ci_cmp(v.ticker, &hit.symbol.ticker)
+                            .then_with(|| ci_cmp(&v.market.mic, &hit.symbol.exchange))
+                            == Ordering::Less
+                    });
+                    insertion.push((at + i, hit));
+                }
+            }
+            let dates = self
+                .books
+                .iter()
+                .map(|cat| stamp(cat.fetched))
+                .collect::<Vec<_>>();
+            let mut k = insertion.partition_point(|(pos, _)| *pos < range.start);
+            let mut out = Vec::with_capacity(range.len());
+            for n in range {
+                if insertion.get(k).is_some_and(|(pos, _)| *pos == n) {
+                    out.push(insertion[k].1.clone());
+                    k += 1;
+                } else {
+                    let id = order[n - k];
+                    out.push(entry(&self.books, id).to_hit(&dates[id.loc().0]));
+                }
+            }
+            out
+        };
         DirectoryPage {
             hits,
             total,

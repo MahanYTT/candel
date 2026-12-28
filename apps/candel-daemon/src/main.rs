@@ -235,6 +235,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             binance: Default::default(),
             coinbase: Default::default(),
             twse: Default::default(),
+            twse_issuers: Default::default(),
             stocks: candel_feed::StocksFeed::with_reference_cache(Some(
                 data_dir.join("market-directory-v1"),
             )),

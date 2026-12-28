@@ -329,6 +329,7 @@ impl Receivers {
                         label: book.label(),
                         state,
                         retrieved_unix_ms,
+                        as_of_date: None,
                         raw_rows: Some(cat.received),
                         identifiable_rows: Some(cat.hit_count()),
                         warning,
@@ -344,6 +345,7 @@ impl Receivers {
                         label: book.label(),
                         state: DirectorySourceState::Unavailable,
                         retrieved_unix_ms: None,
+                        as_of_date: None,
                         raw_rows: None,
                         identifiable_rows: None,
                         warning: Some(warning),
@@ -387,12 +389,17 @@ impl Receivers {
         kind: BrowseKind,
         page: usize,
         size: usize,
+        extra: Option<crate::twse_issuers::Supplement>,
     ) -> Result<DirectoryPage, FeedError> {
         let r = self.resolve().await?;
         tokio::task::spawn_blocking(move || {
             let view = Self::prepared(r.books, &r.shared);
-            let mut output = view.page(query.as_ref(), kind, page, size, r.notes);
-            output.set_sources(r.sources);
+            let mut output = view.page(query.as_ref(), kind, page, size, r.notes, extra.as_ref());
+            let mut sources = r.sources;
+            if let Some(e) = extra {
+                sources.extend(e.sources);
+            }
+            output.set_sources(sources);
             output
         })
         .await
@@ -526,7 +533,13 @@ mod tests {
             ready(Err(Failure::RateLimited)),
             Default::default(),
         )
-        .browse(Some(Query::parse("TEST").unwrap()), BrowseKind::All, 0, 10)
+        .browse(
+            Some(Query::parse("TEST").unwrap()),
+            BrowseKind::All,
+            0,
+            10,
+            None,
+        )
         .await
         .unwrap();
         assert!(p.stale && p.partial);
@@ -548,7 +561,7 @@ mod tests {
                 ready(Err(Failure::Unavailable)),
                 Default::default(),
             )
-            .browse(None, BrowseKind::All, 0, 10)
+            .browse(None, BrowseKind::All, 0, 10, None)
             .await;
             assert!(
                 r.is_err(),

@@ -138,6 +138,7 @@ pub struct MarketRouter {
     pub coinbase: CoinbaseFeed,
     pub stocks: StocksFeed,
     pub twse: crate::TwseFeed,
+    pub twse_issuers: crate::TwseIssuerFeed,
 }
 
 impl MarketRouter {
@@ -171,9 +172,7 @@ impl MarketRouter {
         if !(1..=100).contains(&page_size) {
             return Err(FeedError::InvalidQuery("choose 1 to 100 listings per page"));
         }
-        self.stocks
-            .browse_directory(None, kind, page, page_size)
-            .await
+        self.query_directory("", kind, page, page_size).await
     }
 
     /// Page all matching stock/ETF listing identities without the 1,000-row
@@ -194,9 +193,151 @@ impl MarketRouter {
         } else {
             Some(Query::parse(raw)?)
         };
-        self.stocks
-            .browse_directory(query, kind, page, page_size)
-            .await
+        self.combined_directory(query, kind, page, page_size).await
+    }
+
+    /// The official TWSE listed-company registry, including codes missing
+    /// from commercial data. Not a complete exchange security master.
+    pub async fn twse_issuer_directory(
+        &self,
+        raw: &str,
+        kind: crate::BrowseKind,
+        page: usize,
+        size: usize,
+    ) -> Result<crate::DirectoryPage, FeedError> {
+        if !(1..=100).contains(&size) {
+            return Err(FeedError::InvalidQuery("choose 1 to 100 listings per page"));
+        }
+        let q = if raw.trim().is_empty() && raw.len() <= 256 {
+            None
+        } else {
+            Some(Query::parse(raw)?)
+        };
+        self.twse_issuers.page(q.as_ref(), kind, page, size).await
+    }
+    fn consult_twse(&self, q: Option<&Query>) -> bool {
+        match q {
+            Some(q) if q.exchange.is_some() => {
+                matches!(q.exchange.as_deref(), Some("TWSE" | "XTAI"))
+            }
+            Some(q) => {
+                (q.text.len() >= 4
+                    && q.text.len() <= 6
+                    && q.text.bytes().all(|c| c.is_ascii_digit()))
+                    || q.text.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}'))
+                    || (q.text.chars().count() >= 2 && self.twse_issuers.is_loaded())
+            }
+            None => self.twse_issuers.is_loaded(),
+        }
+    }
+
+    async fn combined_directory(
+        &self,
+        q: Option<Query>,
+        kind: crate::BrowseKind,
+        page: usize,
+        size: usize,
+    ) -> Result<crate::DirectoryPage, FeedError> {
+        use crate::{DirectorySource, DirectorySourceState};
+        let primary = self
+            .stocks
+            .browse_directory(q.clone(), kind, page, size)
+            .await;
+        if !self.consult_twse(q.as_ref())
+            || primary.as_ref().is_ok_and(|v| {
+                v.sources
+                    .iter()
+                    .any(|s| s.state == DirectorySourceState::Imported)
+            })
+        {
+            return primary;
+        }
+        // An existing exact, venue-qualified primary listing needs no second
+        // source. The independently published official record remains available
+        // in the explicitly selected issuer directory.
+        if q.as_ref().is_some_and(|q| q.exchange.is_some())
+            && primary.as_ref().is_ok_and(|p| p.total > 0)
+        {
+            return primary;
+        }
+        // Four-digit codes also exist on HKEX, JPX and other venues. Preserve
+        // their results; the supplemental Taiwan lookup matches only the exact
+        // reported original code (never numeric conversion or padding).
+        let tq = if let Some(v) = q
+            .as_ref()
+            .filter(|v| v.exchange.is_none() && v.text.bytes().all(|b| b.is_ascii_digit()))
+        {
+            Some(Query::parse(&format!("XTAI:{}", v.text))?)
+        } else {
+            q.clone()
+        };
+        let extra = self.twse_issuers.supplement(tq.as_ref()).await;
+        let unavailable = |id, label, err: String| DirectorySource {
+            id,
+            label,
+            state: DirectorySourceState::Unavailable,
+            retrieved_unix_ms: None,
+            as_of_date: None,
+            raw_rows: None,
+            identifiable_rows: None,
+            warning: Some(err),
+        };
+        let note = |old: Option<String>, add: &str| {
+            Some(old.map_or_else(|| add.to_owned(), |v| format!("{v} {add}")))
+        };
+        match (primary, extra) {
+            (Ok(p), Ok(extra)) => {
+                if extra.rows.is_empty() {
+                    let mut p = p;
+                    p.scope = "Twelve Data reference and Taiwan Stock Exchange issuer registry";
+                    p.sources.extend(extra.sources);
+                    p.stale |= p
+                        .sources
+                        .iter()
+                        .any(|s| s.state == DirectorySourceState::Stale);
+                    if let Some(w) = extra.warning {
+                        p.warning = note(p.warning, &w);
+                    }
+                    return Ok(p);
+                }
+                self.stocks
+                    .browse_with_supplement(q, kind, page, size, Some(extra))
+                    .await
+            }
+            (Ok(mut p), Err(err)) => {
+                let message =
+                    format!("The supplemental Taiwan issuer registry was unavailable: {err}");
+                p.sources.push(unavailable(
+                    "twse",
+                    "Taiwan Stock Exchange listed-company registry",
+                    message.clone(),
+                ));
+                p.partial = true;
+                p.warning = note(p.warning, &message);
+                Ok(p)
+            }
+            (Err(err), Ok(_)) => {
+                let mut p = self
+                    .twse_issuers
+                    .page(tq.as_ref(), kind, page, size)
+                    .await?;
+                let message=format!("Only the official Taiwan issuer registry was available. Commercial reference data did not load: {err}");
+                for (id, label) in [
+                    ("stocks", "Twelve Data stock directory"),
+                    ("etf", "Twelve Data ETF directory"),
+                ] {
+                    p.sources.push(unavailable(
+                        id,
+                        label,
+                        "No usable combined commercial reference response.".into(),
+                    ));
+                }
+                p.partial = true;
+                p.warning = note(p.warning, &message);
+                Ok(p)
+            }
+            (Err(err), Err(_)) => Err(err),
+        }
     }
 
     /// Compatibility wrapper; prefer discover for a snapshot with scope, truncation,
@@ -250,6 +391,42 @@ impl MarketRouter {
             return Err(FeedError::InvalidQuery(
                 "enter an exact trading pair on its venue",
             ));
+        }
+        if self.consult_twse(Some(&query)) {
+            let p = self
+                .combined_directory(Some(query.clone()), crate::BrowseKind::All, 0, 100)
+                .await?;
+            let fingerprint = |p: &crate::DirectoryPage| {
+                p.sources
+                    .iter()
+                    .map(|s| (s.id, s.state, s.retrieved_unix_ms, s.as_of_date.clone()))
+                    .collect::<Vec<_>>()
+            };
+            let source_key = fingerprint(&p);
+            let take = p.total.min(crate::search::MAX_MATCHES);
+            let mut truncated = p.total > take;
+            let mut warning = p.warning;
+            let mut hits = p.hits;
+            for page in 1..take.div_ceil(100) {
+                let next = self
+                    .combined_directory(Some(query.clone()), crate::BrowseKind::All, page, 100)
+                    .await?;
+                if fingerprint(&next) != source_key || next.total != p.total {
+                    truncated = true;
+                    warning=Some("The reference snapshot changed while searching. Repeat the query for a consistent result.".into());
+                    break;
+                }
+                hits.extend(next.hits);
+            }
+            hits.truncate(take);
+            return Ok(SearchResults {
+                indexed: p.sources.iter().filter_map(|s| s.identifiable_rows).sum(),
+                source_rows: p.sources.iter().filter_map(|s| s.raw_rows).sum(),
+                hits,
+                scope: p.scope,
+                truncated,
+                warning,
+            });
         }
         self.stocks.discover(query).await
     }

@@ -68,7 +68,7 @@ impl SearchHit {
 
 #[derive(Debug, Clone)]
 pub struct SearchResults {
-    /// Number of identifiable stock/ETF listing records searched, not companies.
+    /// Identifiable source records searched, not companies. Independent reference sources may overlap.
     pub indexed: usize,
     /// Includes other security types (rights/warrants etc.) ignored as non-stocks.
     pub source_rows: usize,
@@ -111,6 +111,10 @@ pub struct DirectorySource {
     /// When these bytes were retrieved, not the last trade or the publisher's modification time.
     /// No retrieval timestamp is asserted for an imported file.
     pub retrieved_unix_ms: Option<u64>,
+    /// Publication/report day supplied by the actual source, when present
+    /// and uniform across the retained records. Not a trading or query date.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_of_date: Option<String>,
     pub raw_rows: Option<usize>,
     /// Identifiable candidates in this source before global deduplication.
     pub identifiable_rows: Option<usize>,
@@ -536,7 +540,7 @@ impl Directory {
 
     fn source(&self) -> DirectorySource {
         DirectorySource {id:"sec",label:"Imported SEC directory",state:DirectorySourceState::Imported,
-            retrieved_unix_ms:None,raw_rows:Some(self.source_rows),identifiable_rows:Some(self.rows.len()),
+            retrieved_unix_ms:None,as_of_date:None,raw_rows:Some(self.source_rows),identifiable_rows:Some(self.rows.len()),
             warning:Some("Local file contents and retrieval date are unverified; instrument types and currencies are not reported.".to_owned())}
     }
 

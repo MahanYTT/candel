@@ -505,6 +505,17 @@ impl StocksFeed {
         page: usize,
         size: usize,
     ) -> Result<crate::DirectoryPage, FeedError> {
+        self.browse_with_supplement(query, kind, page, size, None)
+            .await
+    }
+    pub(crate) async fn browse_with_supplement(
+        &self,
+        query: Option<Query>,
+        kind: crate::BrowseKind,
+        page: usize,
+        size: usize,
+        extra: Option<crate::twse_issuers::Supplement>,
+    ) -> Result<crate::DirectoryPage, FeedError> {
         let mut cache = self.cache.lock().await;
         if let Some(directory) = cache.imported.clone() {
             drop(cache);
@@ -518,7 +529,7 @@ impl StocksFeed {
             .reference
             .start(&self.client, self.reference_cache_dir.as_deref());
         drop(cache);
-        refresh.browse(query, kind, page, size).await
+        refresh.browse(query, kind, page, size, extra).await
     }
 
     pub async fn history(

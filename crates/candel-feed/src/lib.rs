@@ -17,6 +17,7 @@ mod search;
 pub mod stocks;
 mod twse;
 mod us_reference;
+mod twse_issuers;
 mod validated;
 
 pub use binance::BinanceFeed;
@@ -36,6 +37,7 @@ pub use search::{
     SearchResults,
 };
 pub use stocks::{StockHistoryIdentity, StockKeySource, StocksFeed};
+pub use twse_issuers::{TwseIssuerFeed,TWSE_ISSUER_ATTRIBUTION,TWSE_ISSUER_DATA_URL,TWSE_ISSUER_JSON_URL,TWSE_ISSUER_KIND};
 pub use twse::{
     twse_eligibility, twse_openfigi_eligible, OpenFigiTwseClose, PublishedClose, TwseFeed,
     TwsePublishedDirectory, TwsePublishedListing, TWSE_ATTRIBUTION, TWSE_DATASET_URL, TWSE_LICENSE_URL,
