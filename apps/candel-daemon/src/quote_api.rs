@@ -197,6 +197,7 @@ mod tests {
                 state,
                 retrieved_unix_ms: Some(10),
                 as_of_date: None,
+                retry_at_unix_ms: None,
                 raw_rows: Some(1),
                 identifiable_rows: Some(1),
                 warning: None,

@@ -402,7 +402,16 @@ fn provider_error(error: candel_feed::FeedError) -> (StatusCode, String) {
         MissingKey | SecRestricted | Forbidden(_) | Authentication(_) | Unavailable(_) => {
             StatusCode::SERVICE_UNAVAILABLE
         }
-        RateLimited(_) | Cooldown { .. } | Busy(_) => StatusCode::TOO_MANY_REQUESTS,
+        ReferenceRetry {
+            rate_limited: true, ..
+        }
+        | RateLimited(_)
+        | Cooldown { .. }
+        | Busy(_) => StatusCode::TOO_MANY_REQUESTS,
+        ReferenceRetry {
+            rate_limited: false,
+            ..
+        } => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::BAD_GATEWAY,
     };
     // reqwest errors may carry a provider URL containing a query-string key.

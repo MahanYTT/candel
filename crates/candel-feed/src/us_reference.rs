@@ -328,6 +328,7 @@ impl UsDirectory {
             // Publisher's local *file creation day*, not trade/session day or UTC retrieval.
             retrieved_unix_ms: None,
             as_of_date: Some(created[..10].to_owned()),
+            retry_at_unix_ms: None,
             raw_rows: Some(raw),
             identifiable_rows: Some(rows.len()),
             warning: Some(note),

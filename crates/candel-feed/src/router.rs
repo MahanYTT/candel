@@ -286,6 +286,7 @@ impl MarketRouter {
             state: DirectorySourceState::Unavailable,
             retrieved_unix_ms: None,
             as_of_date: None,
+            retry_at_unix_ms: None,
             raw_rows: None,
             identifiable_rows: None,
             warning: Some(err),

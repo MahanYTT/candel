@@ -10,7 +10,7 @@ use crate::{
     search::{
         BrowseKind, DirectoryPage, DirectorySource, DirectorySourceState, Query, SearchResults,
     },
-    stocks::request,
+    stocks::{request_with_hint, HttpFailure},
     validated::malformed,
     FeedError,
 };
@@ -35,7 +35,46 @@ const MAGIC: &[u8; 8] = b"CNDRIDX1";
 struct Snapshot {
     catalog: Arc<Catalog>,
     stale_reason: Option<String>,
+    retry: Option<Failure>,
 }
+/// Keep the HTTP receipt's wall/monotonic clocks separate: a user clock
+/// adjustment cannot shorten the provider's requested quiet period.
+#[derive(Clone, Debug)]
+struct RetryWindow {
+    received: Instant,
+    at: SystemTime,
+    delay: Duration,
+}
+impl RetryWindow {
+    fn new(delay: Duration) -> Self {
+        Self {
+            received: Instant::now(),
+            at: SystemTime::now(),
+            delay: delay.max(Duration::from_secs(1)),
+        }
+    }
+    fn left(&self, now: Instant) -> Duration {
+        self.delay
+            .saturating_sub(now.saturating_duration_since(self.received))
+    }
+    fn active(&self, now: Instant) -> bool {
+        !self.left(now).is_zero()
+    }
+    fn deadline(&self) -> Option<u64> {
+        self.at
+            .checked_add(self.delay)?
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_millis()
+            .try_into()
+            .ok()
+    }
+    fn seconds(&self, now: Instant) -> u64 {
+        let d = self.left(now);
+        d.as_secs().saturating_add(u64::from(d.subsec_nanos() != 0))
+    }
+}
+type SharedPause = Arc<std::sync::Mutex<Option<Failure>>>;
 #[derive(Clone, Debug)]
 enum Failure {
     RateLimited,
@@ -43,6 +82,10 @@ enum Failure {
     Authentication,
     Unavailable,
     Invalid(String),
+    Deferred {
+        reason: Box<Failure>,
+        wait: RetryWindow,
+    },
 }
 impl Failure {
     fn from_error(error: FeedError) -> Self {
@@ -54,6 +97,42 @@ impl Failure {
             _ => Self::Unavailable,
         }
     }
+    fn from_http(e: HttpFailure) -> Self {
+        let reason = Self::from_error(e.kind);
+        match e.retry_after {
+            Some(delay) => Self::Deferred {
+                reason: Box::new(reason),
+                wait: RetryWindow::new(delay),
+            },
+            None => reason,
+        }
+    }
+    fn wait(&self) -> Option<&RetryWindow> {
+        if let Self::Deferred { wait, .. } = self {
+            Some(wait)
+        } else {
+            None
+        }
+    }
+    fn notice(&self, book: Book) -> String {
+        let mut s = self.error(book).to_string();
+        if let Some(ms) = self
+            .wait()
+            .filter(|w| w.active(Instant::now()))
+            .and_then(RetryWindow::deadline)
+        {
+            if let Some(at) = i64::try_from(ms)
+                .ok()
+                .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+            {
+                s.push_str(&format!(
+                    " Earliest provider retry: {}.",
+                    at.format("%Y-%m-%d %H:%M:%S UTC")
+                ));
+            }
+        }
+        s
+    }
     fn error(&self, book: Book) -> FeedError {
         match self {
             Self::RateLimited => FeedError::RateLimited(book.label()),
@@ -61,6 +140,56 @@ impl Failure {
             Self::Authentication => FeedError::Authentication(book.label()),
             Self::Unavailable => FeedError::Unavailable(book.label()),
             Self::Invalid(msg) => malformed(&format!("{}: {msg}", book.label())),
+            Self::Deferred { reason, wait } => FeedError::ReferenceRetry {
+                provider: book.label(),
+                rate_limited: matches!(**reason, Self::RateLimited),
+                cause: if matches!(**reason, Self::RateLimited) {
+                    "rate limited"
+                } else {
+                    "service unavailable"
+                },
+                seconds: wait.seconds(Instant::now()),
+            },
+        }
+    }
+}
+impl From<FeedError> for Failure {
+    fn from(e: FeedError) -> Self {
+        Self::from_error(e)
+    }
+}
+fn held(pause: &SharedPause) -> Option<Failure> {
+    let mut slot = pause
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot
+        .as_ref()
+        .and_then(Failure::wait)
+        .is_some_and(|w| w.active(Instant::now()))
+    {
+        slot.clone()
+    } else {
+        *slot = None;
+        None
+    }
+}
+fn hold(pause: &SharedPause, f: &Failure) {
+    if let Some(wait) = f.wait() {
+        // Respect shared quotas across both reference endpoints. A service's
+        // 503 Retry-After is scoped to its given source; a 418/429 is shared.
+        if !matches!(f,Failure::Deferred{reason,..} if matches!(**reason,Failure::RateLimited)) {
+            return;
+        }
+        let now = Instant::now();
+        let mut slot = pause
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot
+            .as_ref()
+            .and_then(Failure::wait)
+            .is_none_or(|w| w.left(now) < wait.left(now))
+        {
+            *slot = Some(f.clone());
         }
     }
 }
@@ -80,14 +209,26 @@ impl Slot {
             let recent_attempt = now.saturating_duration_since(*started) < RETRY_AFTER;
             let reusable = match &*rx.borrow() {
                 None => rx.has_changed().is_ok(), // pending; a panicked sender must not poison the slot forever
+                Some(Ok(s))
+                    if s.retry
+                        .as_ref()
+                        .and_then(Failure::wait)
+                        .is_some_and(|r| r.active(now)) =>
+                {
+                    true
+                }
                 Some(Ok(s)) => wall.duration_since(s.catalog.fetched).is_ok_and(|age| {
                     if s.stale_reason.is_some() {
-                        recent_attempt && age <= MAX_STALE
+                        s.retry
+                            .as_ref()
+                            .and_then(Failure::wait)
+                            .map_or(recent_attempt, |r| r.active(now))
+                            && age <= MAX_STALE
                     } else {
                         age < TTL
                     }
                 }),
-                Some(Err(_)) => recent_attempt,
+                Some(Err(f)) => f.wait().map_or(recent_attempt, |r| r.active(now)),
             };
             if reusable {
                 return rx.clone();
@@ -153,7 +294,16 @@ fn write_raw(dir: &Path, book: Book, raw: &[u8], at: SystemTime) -> std::io::Res
     Ok(())
 }
 
-async fn load(client: Client, dir: Option<PathBuf>, book: Book) -> Outcome {
+async fn load(client: Client, dir: Option<PathBuf>, book: Book, pause: SharedPause) -> Outcome {
+    let req = client.get(book.url()).timeout(Duration::from_secs(60));
+    load_request(req, dir, book, pause).await
+}
+async fn load_request(
+    req: reqwest::RequestBuilder,
+    dir: Option<PathBuf>,
+    book: Book,
+    pause: SharedPause,
+) -> Outcome {
     let candidate = dir.as_deref().map(|d| d.join(book.cache_name()));
     let local = if let Some(path) = candidate {
         tokio::task::spawn_blocking(move || {
@@ -177,17 +327,18 @@ async fn load(client: Client, dir: Option<PathBuf>, book: Book) -> Outcome {
         return Ok(Snapshot {
             catalog,
             stale_reason: None,
+            retry: None,
         });
     }
     let fetch = async {
         // Both metadata files are public and requested directly from the
         // provider; there is no shared key, demo token or paid-quote request.
-        let raw = request(
-            client.get(book.url()).timeout(Duration::from_secs(60)),
-            book.label(),
-            book.max_bytes(),
-        )
-        .await?;
+        if let Some(f) = held(&pause) {
+            return Err(f);
+        }
+        let (raw, retry_hint) = request_with_hint(req, book.label(), book.max_bytes())
+            .await
+            .map_err(Failure::from_http)?;
         // Providers may return a JSON 4xx/5xx envelope under HTTP 200.
         if raw.iter().copied().find(|c| !c.is_ascii_whitespace()) == Some(b'{') {
             let doc: serde_json::Value = serde_json::from_slice(&raw)
@@ -196,15 +347,19 @@ async fn load(client: Client, dir: Option<PathBuf>, book: Book) -> Outcome {
                 .get("code")
                 .and_then(|n| n.as_u64())
                 .and_then(|n| u16::try_from(n).ok());
-            return Err(match code {
+            let kind = match code {
                 Some(401) => FeedError::Authentication(book.label()),
                 Some(403 | 451) => FeedError::Forbidden(book.label()),
                 Some(418 | 429) => FeedError::RateLimited(book.label()),
                 Some(500..=599) => FeedError::Unavailable(book.label()),
                 _ => malformed("expected a stock or ETF directory"),
-            });
+            };
+            let retry_after = matches!(code, Some(418 | 429 | 503))
+                .then_some(retry_hint)
+                .flatten();
+            return Err(Failure::from_http(HttpFailure { kind, retry_after }));
         }
-        tokio::task::spawn_blocking(move || {
+        let parsed = tokio::task::spawn_blocking(move || {
             let at = SystemTime::now();
             let catalog = Catalog::parse(book, &raw, at)?;
             if let Some(cache) = dir {
@@ -212,34 +367,38 @@ async fn load(client: Client, dir: Option<PathBuf>, book: Book) -> Outcome {
                 // not discard a valid in-memory directory or its as-of time.
                 let _ = write_raw(&cache, book, &raw, at);
             }
-            Ok(Snapshot {
+            Ok::<_, FeedError>(Snapshot {
                 catalog: Arc::new(catalog),
                 stale_reason: None,
+                retry: None,
             })
         })
         .await
-        .map_err(|_| FeedError::Unavailable(book.label()))?
+        .map_err(|_| FeedError::Unavailable(book.label()))??;
+        Ok::<Snapshot, Failure>(parsed)
     }
     .await;
+    if let Err(f) = &fetch {
+        hold(&pause, f);
+    }
     match (fetch, local) {
         (Ok(s), _) => Ok(s),
-        (Err(e), Some(Local::Stale(raw, at))) => {
-            let failure = Failure::from_error(e);
+        (Err(failure), Some(Local::Stale(raw, at))) => {
             let stale = tokio::task::spawn_blocking(move || Catalog::parse(book, &raw, at)).await;
             if let Ok(Ok(catalog)) = stale {
                 let date = chrono::DateTime::<chrono::Utc>::from(at).format("%Y-%m-%d %H:%M UTC");
                 Ok(Snapshot {
                     catalog: Arc::new(catalog),
                     stale_reason: Some(format!(
-                        "{} Refresh failed; using listing metadata retrieved {date}.",
-                        failure.error(book)
+                        "Refresh failed; using listing metadata retrieved {date}."
                     )),
+                    retry: Some(failure),
                 })
             } else {
                 Err(failure)
             }
         }
-        (Err(e), _) => Err(Failure::from_error(e)),
+        (Err(f), _) => Err(f),
     }
 }
 enum Local {
@@ -252,6 +411,7 @@ pub(crate) struct ReferenceCache {
     stock: Slot,
     etf: Slot,
     browse: SharedBrowse,
+    pause: SharedPause,
 }
 type SharedBrowse = Arc<std::sync::Mutex<Option<Arc<BrowseIndex>>>>;
 pub(crate) struct Receivers(Receiver, Receiver, SharedBrowse);
@@ -261,12 +421,22 @@ impl ReferenceCache {
         let wall = SystemTime::now();
         Receivers(
             self.stock.acquire(
-                load(client.clone(), dir.map(Path::to_path_buf), Book::Stocks),
+                load(
+                    client.clone(),
+                    dir.map(Path::to_path_buf),
+                    Book::Stocks,
+                    self.pause.clone(),
+                ),
                 now,
                 wall,
             ),
             self.etf.acquire(
-                load(client.clone(), dir.map(Path::to_path_buf), Book::Etfs),
+                load(
+                    client.clone(),
+                    dir.map(Path::to_path_buf),
+                    Book::Etfs,
+                    self.pause.clone(),
+                ),
                 now,
                 wall,
             ),
@@ -299,18 +469,27 @@ impl Receivers {
                 {
                     Ok(s)
                 } else {
-                    Err(Failure::Unavailable)
+                    Err(s.retry.unwrap_or(Failure::Unavailable))
                 }
             });
             match r {
                 Ok(snapshot) => {
                     let cat = snapshot.catalog;
                     let age = now.duration_since(cat.fetched).unwrap_or_default();
-                    let warning = snapshot.stale_reason.or_else(|| {
-                        (age >= TTL).then(|| {
-                            format!("{} metadata is stale; a refresh is due.", book.label())
+                    let warning = snapshot
+                        .stale_reason
+                        .map(|s| {
+                            if let Some(reason) = snapshot.retry.as_ref() {
+                                format!("{} {}", reason.notice(book), s)
+                            } else {
+                                s
+                            }
                         })
-                    });
+                        .or_else(|| {
+                            (age >= TTL).then(|| {
+                                format!("{} metadata is stale; a refresh is due.", book.label())
+                            })
+                        });
                     let state = if warning.is_some() {
                         DirectorySourceState::Stale
                     } else {
@@ -330,6 +509,12 @@ impl Receivers {
                         state,
                         retrieved_unix_ms,
                         as_of_date: None,
+                        retry_at_unix_ms: snapshot
+                            .retry
+                            .as_ref()
+                            .and_then(Failure::wait)
+                            .filter(|r| r.active(Instant::now()))
+                            .and_then(RetryWindow::deadline),
                         raw_rows: Some(cat.received),
                         identifiable_rows: Some(cat.hit_count()),
                         warning,
@@ -338,7 +523,7 @@ impl Receivers {
                 }
                 Err(f) => {
                     let err = f.error(book);
-                    let warning = err.to_string();
+                    let warning = f.notice(book);
                     notes.push(warning.clone());
                     sources.push(DirectorySource {
                         id: book.id(),
@@ -346,6 +531,10 @@ impl Receivers {
                         state: DirectorySourceState::Unavailable,
                         retrieved_unix_ms: None,
                         as_of_date: None,
+                        retry_at_unix_ms: f
+                            .wait()
+                            .filter(|r| r.active(Instant::now()))
+                            .and_then(RetryWindow::deadline),
                         raw_rows: None,
                         identifiable_rows: None,
                         warning: Some(warning),
@@ -416,6 +605,7 @@ mod tests {
         Snapshot {
             catalog: Arc::new(Catalog::parse(Book::Stocks, RAW, at).unwrap()),
             stale_reason: None,
+            retry: None,
         }
     }
     fn ready(r: Outcome) -> Receiver {
@@ -570,6 +760,196 @@ mod tests {
         }
     }
 
+    async fn fixture_request(
+        status: &str,
+        body: &[u8],
+        hint: Option<&str>,
+    ) -> (reqwest::RequestBuilder, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let message = format!(
+            "HTTP/1.1 {status}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            hint.map_or(String::new(), |v| format!("Retry-After: {v}\r\n")),
+            body.len()
+        );
+        let body = body.to_vec();
+        let job = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut headers = [0u8; 1024];
+            let n = socket.read(&mut headers).await.unwrap();
+            assert!(!String::from_utf8_lossy(&headers[..n])
+                .to_ascii_lowercase()
+                .contains("authorization:"));
+            socket.write_all(message.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+            socket.shutdown().await.unwrap();
+        });
+        (
+            Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(format!("http://{addr}/reference")),
+            job,
+        )
+    }
+
+    #[tokio::test]
+    async fn reference_429_holds_all_books_beyond_five_minutes_then_releases() {
+        let hold: SharedPause = Default::default();
+        let (req, reply) = fixture_request(
+            "429 Too Many Requests",
+            b"provider body is private",
+            Some("172800"),
+        )
+        .await;
+        let failure = load_request(req, None, Book::Stocks, hold.clone())
+            .await
+            .unwrap_err();
+        reply.await.unwrap();
+        assert!(matches!(
+            failure.error(Book::Stocks),
+            FeedError::ReferenceRetry {
+                rate_limited: true,
+                seconds: 172799..=172800,
+                ..
+            }
+        ));
+        assert!(!failure.notice(Book::Stocks).contains("private"));
+        let wait = failure.wait().unwrap().clone();
+        let actual = load_request(
+            Client::new().get("http://127.0.0.1:0/must-not-request"),
+            None,
+            Book::Etfs,
+            hold,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            actual.error(Book::Etfs),
+            FeedError::ReferenceRetry {
+                rate_limited: true,
+                ..
+            }
+        ));
+        assert_eq!(actual.wait().unwrap().deadline(), wait.deadline());
+        let mut slot = Slot::default();
+        let wall = SystemTime::now();
+        result(slot.acquire(async move { Err(failure) }, wait.received, wall))
+            .await
+            .unwrap_err();
+        let calls = Arc::new(AtomicUsize::new(0));
+        for offset in [301, 7000, 86400, 172799, 172800] {
+            let count = calls.clone();
+            let result = result(slot.acquire(
+                async move {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    Ok(snapshot(wall))
+                },
+                wait.received + Duration::from_secs(offset),
+                wall + Duration::from_secs(offset),
+            ))
+            .await;
+            assert_eq!(result.is_ok(), offset == 172800);
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn real_503_wait_keeps_stale_source_timestamp_and_does_not_limit_other_book() {
+        let cache = tempfile::tempdir().unwrap();
+        let old = SystemTime::now() - TTL - Duration::from_secs(60);
+        let old_ms = (old.duration_since(UNIX_EPOCH).unwrap().as_secs()) * 1000;
+        write_raw(cache.path(), Book::Stocks, RAW, old).unwrap();
+        let hold: SharedPause = Default::default();
+        // Exercise an actual HTTP-date, independently from numeric Retry-After.
+        let when = chrono::DateTime::<chrono::Utc>::from(SystemTime::now()) + chrono::Duration::days(2);
+        let date = when.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let (req, reply) =
+            fixture_request("503 Service Unavailable", b"private", Some(&date)).await;
+        let stale = load_request(req, Some(cache.path().into()), Book::Stocks, hold.clone())
+            .await
+            .unwrap();
+        reply.await.unwrap();
+        assert!(held(&hold).is_none());
+        let snapshot = stale.clone();
+        let p = Receivers(
+            ready(Ok(stale)),
+            ready(Err(Failure::Unavailable)),
+            Default::default(),
+        )
+        .browse(None, BrowseKind::All, 0, 20, None)
+        .await
+        .unwrap();
+        assert!(p.partial && p.stale);
+        assert_eq!(p.total, 1);
+        assert_eq!(p.sources[0].retrieved_unix_ms, Some(old_ms));
+        assert!(p.sources[0]
+            .warning
+            .as_deref()
+            .unwrap()
+            .contains("Earliest provider retry"));
+        assert!(
+            p.sources[0]
+                .retry_at_unix_ms
+                .unwrap()
+                .abs_diff(when.timestamp_millis() as u64)
+                < 2000
+        );
+        let mut expired = snapshot;
+        expired.catalog = Arc::new(
+            Catalog::parse(
+                Book::Stocks,
+                RAW,
+                SystemTime::now() - MAX_STALE - Duration::from_secs(1),
+            )
+            .unwrap(),
+        );
+        let err = Receivers(
+            ready(Ok(expired)),
+            ready(Err(Failure::Unavailable)),
+            Default::default(),
+        )
+        .browse(None, BrowseKind::All, 0, 20, None)
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            FeedError::ReferenceRetry {
+                rate_limited: false,
+                seconds: 172797..=172800,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn provider_200_error_envelopes_honor_hints_but_successful_csv_does_not_trigger_one() {
+        for (code, shared) in [(418, true), (429, true), (503, false)] {
+            let pause: SharedPause = Default::default();
+            let body = format!(
+                "{{\"code\":{code},\"message\":\"private account text\",\"status\":\"error\"}}"
+            );
+            let (req, job) = fixture_request("200 OK", body.as_bytes(), Some("90000")).await;
+            let f = load_request(req, None, Book::Stocks, pause.clone())
+                .await
+                .unwrap_err();
+            job.await.unwrap();
+            assert!(
+                matches!(f.error(Book::Stocks),FeedError::ReferenceRetry{rate_limited,seconds:89999..=90000,..} if rate_limited==shared)
+            );
+            assert_eq!(held(&pause).is_some(), shared);
+            assert!(!f.notice(Book::Stocks).contains("account"));
+        }
+        let pause: SharedPause = Default::default();
+        let (req, job) = fixture_request("200 OK", RAW, Some("90000")).await;
+        let result = load_request(req, None, Book::Stocks, pause.clone())
+            .await
+            .unwrap();
+        job.await.unwrap();
+        assert!(result.retry.is_none() && held(&pause).is_none());
+    }
     #[test]
     fn persisted_cache_obeys_recorded_source_time_not_filesystem_mtime() {
         let d = tempfile::tempdir().unwrap();

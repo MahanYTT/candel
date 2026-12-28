@@ -115,6 +115,10 @@ pub struct DirectorySource {
     /// and uniform across the retained records. Not a trading or query date.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub as_of_date: Option<String>,
+    /// Earliest retry requested by the upstream, if a live HTTP response
+    /// provided a representable Retry-After deadline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at_unix_ms: Option<u64>,
     pub raw_rows: Option<usize>,
     /// Identifiable candidates in this source before global deduplication.
     pub identifiable_rows: Option<usize>,
@@ -546,7 +550,7 @@ impl Directory {
 
     fn source(&self) -> DirectorySource {
         DirectorySource {id:"sec",label:"Imported SEC directory",state:DirectorySourceState::Imported,
-            retrieved_unix_ms:None,as_of_date:None,raw_rows:Some(self.source_rows),identifiable_rows:Some(self.rows.len()),
+            retrieved_unix_ms:None,as_of_date:None,retry_at_unix_ms:None,raw_rows:Some(self.source_rows),identifiable_rows:Some(self.rows.len()),
             warning:Some("Local file contents and retrieval date are unverified; instrument types and currencies are not reported.".to_owned())}
     }
 

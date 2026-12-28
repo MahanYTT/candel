@@ -30,6 +30,13 @@ pub enum FeedError {
         provider: &'static str,
         seconds: u64,
     },
+    #[error("{provider}: {cause}; directory refresh paused for {seconds}s.")]
+    ReferenceRetry {
+        provider: &'static str,
+        rate_limited: bool,
+        cause: &'static str,
+        seconds: u64,
+    },
     #[error("{0}: another market-data request is in progress. Try again after it finishes.")]
     Busy(&'static str),
     #[error("{0}: service unavailable. No data loaded.")]

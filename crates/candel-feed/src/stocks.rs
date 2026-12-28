@@ -204,10 +204,25 @@ pub(crate) async fn request_checked(
     provider: &'static str,
     max: usize,
 ) -> Result<Vec<u8>, HttpFailure> {
+    request_with_hint(builder, provider, max)
+        .await
+        .map(|(body, _)| body)
+}
+/// Successful HTTP responses can still contain a provider-level 429/503
+/// envelope. Retain the hint for callers that validate those envelopes.
+pub(crate) async fn request_with_hint(
+    builder: RequestBuilder,
+    provider: &'static str,
+    max: usize,
+) -> Result<(Vec<u8>, Option<Duration>), HttpFailure> {
     let mut res = builder
         .send()
         .await
         .map_err(|_| FeedError::Unavailable(provider))?;
+    let hint = res
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| retry_after(v, std::time::SystemTime::now()));
     if !res.status().is_success() {
         let kind = if provider == SEC && res.status() == reqwest::StatusCode::FORBIDDEN {
             FeedError::SecRestricted
@@ -215,11 +230,7 @@ pub(crate) async fn request_checked(
             provider_error(provider, res.status().as_u16())
         };
         let retry_after = matches!(res.status().as_u16(), 418 | 429 | 503)
-            .then(|| {
-                res.headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|v| retry_after(v, std::time::SystemTime::now()))
-            })
+            .then_some(hint)
             .flatten();
         return Err(HttpFailure { kind, retry_after });
     }
@@ -237,7 +248,7 @@ pub(crate) async fn request_checked(
         }
         raw.extend_from_slice(&chunk);
     }
-    Ok(raw)
+    Ok((raw, hint))
 }
 pub(crate) async fn request(
     builder: RequestBuilder,

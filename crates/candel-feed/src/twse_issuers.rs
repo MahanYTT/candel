@@ -339,6 +339,7 @@ impl Registry {
                     .ok()
                     .and_then(|s| s.checked_mul(1000)),
                 as_of_date: source_date,
+                retry_at_unix_ms: None,
                 raw_rows: Some(self.raw),
                 identifiable_rows: Some(self.rows.len()),
                 warning: Some(src_notes.join(" ")),
