@@ -140,3 +140,143 @@ async fn name_queries_cannot_reinstate_a_quarantined_security_and_literal_beats_
     assert_eq!(d.hits.len(), 1);
     assert_eq!(d.hits[0].name, "Dot ticker");
 }
+
+#[tokio::test]
+async fn filtered_directory_can_page_past_the_typeahead_cap_with_quantified_actual_sources() {
+    use candel_feed::DirectorySourceState;
+    let (dir, r) = router();
+    let mut stocks = String::from("symbol;name;currency;exchange;mic_code;country;type\n");
+    for i in 0..1103 {
+        stocks.push_str(&format!(
+            "EX{i:04};Example stock {i};USD;NYSE;XNYS;US;Common Stock\n"
+        ));
+    }
+    cached(dir.path(), "stocks-v1.cache", &stocks);
+    cached(
+        dir.path(),
+        "etfs-v1.cache",
+        "symbol;name;currency;exchange;mic_code;country\nFUND;Example index fund;GBp;LSE;XLON;UK\n",
+    );
+    let typeahead = r.discover("Example").await.unwrap();
+    assert!(typeahead.truncated);
+    assert_eq!(typeahead.hits.len(), 1000);
+    let mut visited = std::collections::BTreeSet::new();
+    for page in 0..12 {
+        let p = r
+            .query_directory("Example", BrowseKind::All, page, 100)
+            .await
+            .unwrap();
+        assert_eq!((p.page, p.page_size, p.total), (page, 100, 1104));
+        assert_eq!(p.sources.len(), 2);
+        assert!(!p.partial);
+        assert!(!p.stale);
+        assert_eq!(
+            (
+                p.sources[0].id,
+                p.sources[0].state,
+                p.sources[0].raw_rows,
+                p.sources[0].identifiable_rows
+            ),
+            (
+                "stocks",
+                DirectorySourceState::Fresh,
+                Some(1103),
+                Some(1103)
+            )
+        );
+        assert_eq!((p.sources[1].id, p.sources[1].raw_rows), ("etf", Some(1)));
+        assert!(p
+            .sources
+            .iter()
+            .all(|s| s.retrieved_unix_ms.is_some_and(|ms| ms > 0)));
+        assert!(p
+            .hits
+            .into_iter()
+            .all(|h| visited.insert(h.symbol.to_string())));
+    }
+    assert_eq!(visited.len(), 1104);
+    assert!(visited.contains("XNYS:EX1102"));
+    let e = r
+        .query_directory("Example", BrowseKind::Etfs, 20, 20)
+        .await
+        .unwrap();
+    assert_eq!(
+        (e.total, e.page, e.hits[0].symbol.ticker.as_str()),
+        (1, 0, "FUND")
+    );
+    let report = r
+        .query_directory("XNYS:EX1102", BrowseKind::Stocks, 0, 1)
+        .await
+        .unwrap();
+    assert_eq!(report.hits[0].symbol.ticker, "EX1102");
+    assert_eq!(
+        r.query_directory("  ", BrowseKind::All, 0, 100)
+            .await
+            .unwrap()
+            .total,
+        1104
+    );
+    assert!(r
+        .query_directory("foo", BrowseKind::All, 0, 0)
+        .await
+        .is_err());
+    let json = serde_json::to_value(report.sources).unwrap();
+    assert_eq!(json[0]["state"], "fresh");
+    assert!(json[0]["retrieved_unix_ms"].is_u64());
+}
+#[tokio::test]
+async fn sec_import_preserves_other_associations_and_does_not_invent_source_time_or_security_type()
+{
+    use candel_feed::DirectorySourceState;
+    let (dir, r) = router();
+    let path = dir.path().join("mixed.json");
+    std::fs::write(&path,br#"{"fields":["cik","name","ticker","exchange"],"data":[[1,"Usable","OK","NYSE"],[2,"First","BAD","Nasdaq"],[3,"Other","BAD","Nasdaq"],[2,"First","BAD","Nasdaq"],[1,"Usable","OK","NYSE"],[4,"No association",null,null],["wrong","Invalid CIK","A","NYSE"],[5,"Blank venue","XX",""]]}"#).unwrap();
+    assert_eq!(r.load_sec_directory(&path).await.unwrap(), 1);
+    let doc = r
+        .query_directory("Usable", BrowseKind::All, 0, 10)
+        .await
+        .unwrap();
+    assert_eq!((doc.total, doc.hits[0].symbol.ticker.as_str()), (1, "OK"));
+    assert!(!doc.partial);
+    assert!(!doc.stale);
+    assert_eq!(doc.sources.len(), 1);
+    let source = &doc.sources[0];
+    assert_eq!(
+        (
+            source.id,
+            source.state,
+            source.raw_rows,
+            source.identifiable_rows,
+            source.retrieved_unix_ms
+        ),
+        (
+            "sec",
+            DirectorySourceState::Imported,
+            Some(8),
+            Some(1),
+            None
+        )
+    );
+    assert!(doc.warning.unwrap().contains("1 conflicting"));
+    assert!(source.warning.as_deref().unwrap().contains("unverified"));
+    assert!(r
+        .query_directory("First", BrowseKind::All, 0, 10)
+        .await
+        .unwrap()
+        .hits
+        .is_empty());
+    assert!(r.discover("NASDAQ:BAD").await.unwrap().hits.is_empty());
+    let typed = r
+        .query_directory("Usable", BrowseKind::Stocks, 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(typed.total, 0);
+    assert!(typed
+        .warning
+        .unwrap()
+        .contains("does not report instrument types"));
+    let only_conflicts = dir.path().join("conflict-only.json");
+    std::fs::write(&only_conflicts,br#"{"fields":["cik","name","ticker","exchange"],"data":[[1,"A","BAD","NYSE"],[2,"B","BAD","NYSE"]]}"#).unwrap();
+    assert!(r.load_sec_directory(&only_conflicts).await.is_err());
+    assert_eq!(r.discover("OK").await.unwrap().hits.len(), 1);
+}

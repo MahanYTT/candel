@@ -49,7 +49,32 @@ pub enum BrowseKind {
     Etfs,
 }
 
-#[derive(Debug, Clone)]
+/// State of an individual directory, never of price entitlement or tradability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DirectorySourceState {
+    Fresh,
+    Stale,
+    Unavailable,
+    Imported,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DirectorySource {
+    /// Stable source ID: "stocks", "etf", or "sec".
+    pub id: &'static str,
+    pub label: &'static str,
+    pub state: DirectorySourceState,
+    /// When these bytes were retrieved, not the last trade or the publisher's modification time.
+    /// No retrieval timestamp is asserted for an imported file.
+    pub retrieved_unix_ms: Option<u64>,
+    pub raw_rows: Option<usize>,
+    /// Identifiable candidates in this source before global deduplication.
+    pub identifiable_rows: Option<usize>,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct DirectoryPage {
     pub hits: Vec<SearchHit>,
     /// Number of selectable, distinct entries for this filter and source(s).
@@ -59,6 +84,22 @@ pub struct DirectoryPage {
     pub page_size: usize,
     pub scope: &'static str,
     pub warning: Option<String>,
+    /// Partial refers only to the selected scope, not to worldwide coverage.
+    pub partial: bool,
+    pub stale: bool,
+    pub sources: Vec<DirectorySource>,
+}
+
+impl DirectoryPage {
+    pub(crate) fn set_sources(&mut self, sources: Vec<DirectorySource>) {
+        self.partial = sources
+            .iter()
+            .any(|s| s.state == DirectorySourceState::Unavailable);
+        self.stale = sources
+            .iter()
+            .any(|s| s.state == DirectorySourceState::Stale);
+        self.sources = sources;
+    }
 }
 
 pub(crate) fn page_range(
@@ -134,7 +175,7 @@ pub(crate) fn ticker_key(s: &str) -> String {
         .collect()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Query {
     pub exchange: Option<String>,
     pub text: String,
@@ -323,6 +364,7 @@ pub(crate) fn equity_kind(kind: &str) -> bool {
 
 #[derive(Debug)]
 struct SecRow {
+    cik: u64,
     hit: SearchHit,
     folded: String,
     ticker_key: String,
@@ -331,63 +373,86 @@ struct SecRow {
 #[derive(Debug)]
 pub(crate) struct Directory {
     rows: Vec<SecRow>,
+    source_rows: usize,
+    unidentifiable: usize,
+    conflicting_ids: usize,
 }
 impl Directory {
     pub fn len(&self) -> usize {
         self.rows.len()
     }
+
     pub fn parse(raw: &[u8]) -> Result<Self, FeedError> {
         #[derive(Deserialize)]
         struct Bulk {
             fields: Vec<String>,
-            data: Vec<(u64, String, Option<String>, Option<String>)>,
+            data: Vec<serde_json::Value>,
         }
         let doc: Bulk =
             serde_json::from_slice(raw).map_err(|_| malformed("invalid SEC directory"))?;
         if doc.fields != ["cik", "name", "ticker", "exchange"] {
             return Err(malformed("unknown SEC directory schema"));
         }
-        let mut rows = Vec::new();
-        let mut seen = HashMap::new();
-        for (cik, name, ticker, exchange) in doc.data {
-            let (Some(ticker), Some(exchange)) = (ticker, exchange) else {
+        let source_rows = doc.data.len();
+        let mut unidentifiable = 0;
+        let mut conflicting_ids = 0;
+        // A conflict poisons only THAT issuer/ticker association. It remains
+        // quarantined even when a later row repeats either original record.
+        let mut grouped: HashMap<(String, String), Option<SecRow>> = HashMap::new();
+        for row in doc.data {
+            let association = row.as_array().filter(|v| v.len() == 4).and_then(|v| {
+                Some((
+                    v[0].as_u64()?,
+                    v[1].as_str()?,
+                    v[2].as_str()?,
+                    v[3].as_str()?,
+                ))
+            });
+            let Some((cik, name, ticker, exchange)) = association else {
+                unidentifiable += 1;
                 continue;
             };
             let venue = exchange.trim().to_ascii_uppercase();
             if cik == 0
-                || !clean_optional(&name)
-                || !valid_ticker(&ticker)
+                || cik > 9_999_999_999
+                || !clean_optional(name)
+                || !valid_ticker(ticker)
                 || !valid_exchange(&venue)
             {
+                unidentifiable += 1;
                 continue;
             }
             let id = (venue.clone(), ticker.to_ascii_uppercase());
-            if let Some((old_cik, old_name)) = seen.get(&id) {
-                if *old_cik == cik && *old_name == name {
-                    continue;
+            match grouped.entry(id) {
+                std::collections::hash_map::Entry::Occupied(mut found) => {
+                    if let Some(old) = found.get() {
+                        if old.cik != cik || old.hit.name != name || old.hit.symbol.ticker != ticker
+                        {
+                            found.insert(None);
+                            conflicting_ids += 1;
+                        }
+                    }
                 }
-                return Err(malformed(
-                    "conflicting issuers for the same SEC venue and ticker",
-                ));
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(Some(SecRow {
+                        cik,
+                        folded: fold(name),
+                        ticker_key: ticker_key(ticker),
+                        hit: SearchHit {
+                            symbol: Symbol::new(venue.clone(), ticker),
+                            exchange_name: venue,
+                            name: name.to_owned(),
+                            kind: "SEC directory".into(),
+                            currency: None,
+                            source: format!(
+                                "Local SEC file · CIK {cik:010} · contents and date unverified"
+                            ),
+                        },
+                    }));
+                }
             }
-            seen.insert(id, (cik, name.clone()));
-            let folded = fold(&name);
-            let key = ticker_key(&ticker);
-            rows.push(SecRow {
-                hit: SearchHit {
-                    symbol: Symbol::new(venue.clone(), ticker),
-                    exchange_name: venue,
-                    name,
-                    kind: "SEC directory".into(),
-                    currency: None,
-                    source: format!(
-                        "Local SEC file · CIK {cik:010} · contents and date unverified"
-                    ),
-                },
-                folded,
-                ticker_key: key,
-            });
         }
+        let mut rows: Vec<_> = grouped.into_values().flatten().collect();
         if rows.is_empty() {
             return Err(malformed(
                 "SEC directory contains no usable ticker associations",
@@ -400,19 +465,38 @@ impl Directory {
                 .cmp(&b.hit.symbol.ticker)
                 .then_with(|| a.hit.symbol.exchange.cmp(&b.hit.symbol.exchange))
         });
-        Ok(Self { rows })
+        Ok(Self {
+            rows,
+            source_rows,
+            unidentifiable,
+            conflicting_ids,
+        })
     }
 
-    pub fn browse(&self, kind: BrowseKind, page: usize, size: usize) -> DirectoryPage {
-        let known = kind == BrowseKind::All;
-        let total = if known { self.rows.len() } else { 0 };
-        let (page, range) = page_range(total, page, size);
-        DirectoryPage{hits:self.rows[range].iter().map(|r|r.hit.clone()).collect(),total,page,page_size:size,
-            scope:"your imported SEC directory",
-            warning: (!known).then(||"The SEC file does not report instrument types. Choose All to browse its issuer/ticker associations.".to_owned())}
+    fn notices(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if self.unidentifiable > 0 {
+            v.push(format!(
+                "{} imported row(s) had no usable issuer, ticker and venue association.",
+                self.unidentifiable
+            ));
+        }
+        if self.conflicting_ids > 0 {
+            v.push(format!(
+                "{} conflicting imported venue/ticker association(s) were withheld.",
+                self.conflicting_ids
+            ));
+        }
+        v
     }
 
-    pub fn search(&self, query: &Query) -> SearchResults {
+    fn source(&self) -> DirectorySource {
+        DirectorySource {id:"sec",label:"Imported SEC directory",state:DirectorySourceState::Imported,
+            retrieved_unix_ms:None,raw_rows:Some(self.source_rows),identifiable_rows:Some(self.rows.len()),
+            warning:Some("Local file contents and retrieval date are unverified; instrument types and currencies are not reported.".to_owned())}
+    }
+
+    fn matches<'a>(&'a self, query: &Query) -> Vec<(u8, &'a SearchHit)> {
         let mut hits: Vec<_> = self
             .rows
             .iter()
@@ -420,18 +504,69 @@ impl Directory {
             .filter_map(|r| {
                 query
                     .score(&r.hit.symbol.ticker, &r.ticker_key, &r.folded)
-                    .map(|n| (n, &r.hit))
+                    .map(|score| (score, &r.hit))
             })
             .collect();
+        if query.exchange.is_some() && hits.iter().any(|(rank, _)| *rank == 0) {
+            hits.retain(|(rank, _)| *rank == 0);
+        }
         hits.sort_by(|(a, x), (b, y)| {
             a.cmp(b)
                 .then_with(|| x.symbol.ticker.cmp(&y.symbol.ticker))
                 .then_with(|| x.symbol.exchange.cmp(&y.symbol.exchange))
         });
+        hits
+    }
+
+    pub fn browse(
+        &self,
+        query: Option<&Query>,
+        kind: BrowseKind,
+        page: usize,
+        size: usize,
+    ) -> DirectoryPage {
+        let mut notes = self.notices();
+        let (total, page, hits) = if kind != BrowseKind::All {
+            notes.push("The SEC file does not report instrument types. Choose All to browse its issuer/ticker associations.".to_owned());
+            (0, 0, Vec::new())
+        } else if let Some(q) = query {
+            let matches = self.matches(q);
+            let total = matches.len();
+            let (page, r) = page_range(total, page, size);
+            (
+                total,
+                page,
+                matches[r].iter().map(|(_, h)| (*h).clone()).collect(),
+            )
+        } else {
+            let total = self.rows.len();
+            let (page, r) = page_range(total, page, size);
+            (
+                total,
+                page,
+                self.rows[r].iter().map(|r| r.hit.clone()).collect(),
+            )
+        };
+        DirectoryPage {
+            hits,
+            total,
+            page,
+            page_size: size,
+            scope: "your imported SEC directory",
+            warning: (!notes.is_empty()).then(|| notes.join(" ")),
+            partial: false,
+            stale: false,
+            sources: vec![self.source()],
+        }
+    }
+
+    pub fn search(&self, query: &Query) -> SearchResults {
+        let hits = self.matches(query);
         let truncated = hits.len() > MAX_MATCHES;
+        let notes = self.notices();
         SearchResults {
             indexed: self.rows.len(),
-            source_rows: self.rows.len(),
+            source_rows: self.source_rows,
             hits: hits
                 .into_iter()
                 .take(MAX_MATCHES)
@@ -439,7 +574,7 @@ impl Directory {
                 .collect(),
             scope: "your imported SEC directory",
             truncated,
-            warning: None,
+            warning: (!notes.is_empty()).then(|| notes.join(" ")),
         }
     }
 }

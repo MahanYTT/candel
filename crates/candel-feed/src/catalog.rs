@@ -27,6 +27,12 @@ pub(crate) enum Book {
     Etfs,
 }
 impl Book {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Stocks => "stocks",
+            Self::Etfs => "etf",
+        }
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::Stocks => "Twelve Data stock directory",
@@ -283,6 +289,9 @@ impl Catalog {
                 });
             }
         }
+        self.unidentified_matches(query)
+    }
+    fn unidentified_matches(&self, query: &Query) -> usize {
         self.unidentified
             .iter()
             .filter(|row| {
@@ -315,6 +324,7 @@ fn search_catalogs(
     query: &Query,
     notices: Vec<String>,
     conflicts: &Conflicts,
+    limit: Option<usize>,
 ) -> SearchResults {
     let scope = if books.len() == 2 {
         "Twelve Data stock and ETF directories"
@@ -415,10 +425,10 @@ fn search_catalogs(
             .then_with(|| a.ticker.cmp(b.ticker))
             .then_with(|| a.market.mic.cmp(&b.market.mic))
     };
-    let truncated = unique.len() > MAX_MATCHES;
-    if truncated {
-        unique.select_nth_unstable_by(MAX_MATCHES, by_rank);
-        unique.truncate(MAX_MATCHES);
+    let truncated = limit.is_some_and(|max| unique.len() > max);
+    if let Some(max) = limit.filter(|_| truncated) {
+        unique.select_nth_unstable_by(max, by_rank);
+        unique.truncate(max);
     }
     unique.sort_unstable_by(by_rank);
     if unknown != 0 {
@@ -472,6 +482,33 @@ pub(crate) struct BrowseIndex {
     incomplete_stock: usize,
     incomplete_etf: usize,
     conflicts: Conflicts,
+    conflict_rows: Vec<RowId>,
+    last_query: std::sync::Mutex<Option<(Query, std::sync::Arc<QueryOrder>)>>,
+}
+
+#[derive(Debug, Default)]
+struct QueryOrder {
+    all: Vec<RowId>,
+    stocks: Vec<RowId>,
+    etfs: Vec<RowId>,
+    notices: Vec<String>,
+}
+impl QueryOrder {
+    fn push(&mut self, id: RowId, is_etf: bool) {
+        self.all.push(id);
+        if is_etf {
+            self.etfs.push(id);
+        } else {
+            self.stocks.push(id);
+        }
+    }
+    fn for_kind(&self, kind: BrowseKind) -> &[RowId] {
+        match kind {
+            BrowseKind::All => &self.all,
+            BrowseKind::Stocks => &self.stocks,
+            BrowseKind::Etfs => &self.etfs,
+        }
+    }
 }
 fn ci_cmp(a: &str, b: &str) -> Ordering {
     if a == b {
@@ -521,6 +558,7 @@ impl BrowseIndex {
         let mut stocks = Vec::new();
         let mut etfs = Vec::new();
         let mut conflicts = Conflicts::new();
+        let mut conflict_rows = Vec::new();
         for group in order.chunk_by(|a, b| cmp(*a, *b) == Ordering::Equal) {
             let first = entry(&books, group[0]);
             let is_etf = first.market.kind == "ETF";
@@ -529,6 +567,7 @@ impl BrowseIndex {
                 v.name != first.name || v.market != first.market || v.ticker != first.ticker
             }) {
                 for id in group {
+                    conflict_rows.push(*id);
                     let row = entry(&books, *id);
                     conflicts
                         .entry(row.market.mic.clone())
@@ -557,51 +596,153 @@ impl BrowseIndex {
             incomplete_stock,
             incomplete_etf,
             conflicts,
+            conflict_rows,
+            last_query: Default::default(),
         }
     }
-    pub fn search(&self, query: &Query, notices: Vec<String>) -> SearchResults {
-        let books = self
-            .books
-            .iter()
-            .map(std::sync::Arc::as_ref)
-            .collect::<Vec<_>>();
-        let mut results = search_catalogs(&books, query, notices, &self.conflicts);
-        results.indexed = self.all.len();
-        results
-    }
-    pub fn page(
-        &self,
-        kind: BrowseKind,
-        page: usize,
-        size: usize,
-        mut notes: Vec<String>,
-    ) -> DirectoryPage {
-        let (order, unknown) = match kind {
-            BrowseKind::All => (&self.all, self.incomplete_etf + self.incomplete_stock),
-            BrowseKind::Stocks => (&self.stocks, self.incomplete_stock),
-            BrowseKind::Etfs => (&self.etfs, self.incomplete_etf),
-        };
-        let total = order.len();
-        let (page, range) = page_range(total, page, size);
-        let scope = if self.books.len() == 2 {
+    fn sources_scope(&self) -> &'static str {
+        if self.books.len() == 2 {
             "Twelve Data stock and ETF directories"
         } else {
             self.books[0].book.label()
-        };
-        if unknown > 0 {
-            notes.push(format!(
-                "{unknown} unidentifiable or conflicting record(s) cannot be selected."
-            ));
         }
+    }
+    fn hits_for(&self, order: &[RowId]) -> Vec<SearchHit> {
         let dates = self
             .books
             .iter()
             .map(|c| stamp(c.fetched))
             .collect::<Vec<_>>();
-        let hits = order[range]
+        order
             .iter()
             .map(|&id| entry(&self.books, id).to_hit(&dates[id.loc().0]))
-            .collect();
+            .collect()
+    }
+    fn query_order(&self, query: &Query) -> std::sync::Arc<QueryOrder> {
+        // One bounded, sorted row-ID snapshot, never an ever-growing cache of
+        // user queries or duplicate copies of issuer/venue metadata.
+        let mut slot = self
+            .last_query
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, v)) = slot.as_ref().filter(|(q, _)| q == query) {
+            return v.clone();
+        }
+        let mut output = QueryOrder::default();
+        if query.exchange.is_some() {
+            // The interval lookup is logarithmic for a qualified symbol.
+            let books = self
+                .books
+                .iter()
+                .map(std::sync::Arc::as_ref)
+                .collect::<Vec<_>>();
+            let found = search_catalogs(&books, query, Vec::new(), &self.conflicts, None);
+            if let Some(w) = found.warning {
+                output.notices.push(w);
+            }
+            for hit in found.hits {
+                let location = self.all.binary_search_by(|id| {
+                    let v = entry(&self.books, *id);
+                    ci_cmp(v.ticker, &hit.symbol.ticker)
+                        .then_with(|| ci_cmp(&v.market.mic, &hit.symbol.exchange))
+                });
+                if let Ok(i) = location {
+                    output.push(self.all[i], hit.kind == "ETF");
+                }
+            }
+        } else {
+            // Already sorted & de-duplicated by exact listing ID. Each rank
+            // holds small row IDs, never a cloned directory or full match record.
+            let mut ranks: [Vec<RowId>; 7] = std::array::from_fn(|_| Vec::new());
+            let score = |id: RowId| {
+                let (b, i) = id.loc();
+                let book = &self.books[b];
+                let row = &book.rows[i];
+                query.score(
+                    row.ticker.get(&book.text),
+                    row.key.get(&book.text),
+                    row.folded.get(&book.text),
+                )
+            };
+            for &id in &self.all {
+                if let Some(rank) = score(id) {
+                    ranks[rank as usize].push(id);
+                }
+            }
+            let hidden = self
+                .books
+                .iter()
+                .map(|b| b.unidentified_matches(query))
+                .sum::<usize>()
+                + self
+                    .conflict_rows
+                    .iter()
+                    .filter(|&&id| score(id).is_some())
+                    .count();
+            if hidden > 0 {
+                output.notices.push(format!("{hidden} matching record(s) had incomplete or conflicting identity and cannot be selected."));
+            }
+            for tier in ranks {
+                for id in tier {
+                    output.push(id, entry(&self.books, id).market.kind == "ETF");
+                }
+            }
+        }
+        let output = std::sync::Arc::new(output);
+        *slot = Some((query.clone(), output.clone()));
+        output
+    }
+    pub fn search(&self, query: &Query, mut notices: Vec<String>) -> SearchResults {
+        if query.exchange.is_some() {
+            let books = self
+                .books
+                .iter()
+                .map(std::sync::Arc::as_ref)
+                .collect::<Vec<_>>();
+            let mut result =
+                search_catalogs(&books, query, notices, &self.conflicts, Some(MAX_MATCHES));
+            result.indexed = self.all.len();
+            return result;
+        }
+        let order = self.query_order(query);
+        notices.extend(order.notices.iter().cloned());
+        SearchResults {
+            indexed: self.all.len(),
+            source_rows: self.books.iter().map(|b| b.received).sum(),
+            hits: self.hits_for(&order.all[..order.all.len().min(MAX_MATCHES)]),
+            scope: self.sources_scope(),
+            truncated: order.all.len() > MAX_MATCHES,
+            warning: (!notices.is_empty()).then(|| notices.join(" ")),
+        }
+    }
+    pub fn page(
+        &self,
+        query: Option<&Query>,
+        kind: BrowseKind,
+        page: usize,
+        size: usize,
+        mut notes: Vec<String>,
+    ) -> DirectoryPage {
+        let queried = query.map(|q| self.query_order(q));
+        let (order, unknown): (&[RowId], usize) = if let Some(result) = &queried {
+            notes.extend(result.notices.iter().cloned());
+            (result.for_kind(kind), 0)
+        } else {
+            match kind {
+                BrowseKind::All => (&self.all, self.incomplete_etf + self.incomplete_stock),
+                BrowseKind::Stocks => (&self.stocks, self.incomplete_stock),
+                BrowseKind::Etfs => (&self.etfs, self.incomplete_etf),
+            }
+        };
+        let total = order.len();
+        let (page, range) = page_range(total, page, size);
+        let scope = self.sources_scope();
+        if unknown > 0 {
+            notes.push(format!(
+                "{unknown} unidentifiable or conflicting record(s) cannot be selected."
+            ));
+        }
+        let hits = self.hits_for(&order[range]);
         DirectoryPage {
             hits,
             total,
@@ -609,6 +750,9 @@ impl BrowseIndex {
             page_size: size,
             scope,
             warning: (!notes.is_empty()).then(|| notes.join(" ")),
+            sources: Vec::new(),
+            partial: false,
+            stale: false,
         }
     }
 }
@@ -650,7 +794,13 @@ mod tests {
         .unwrap()
     }
     fn find(c: &[&Catalog], q: &str) -> SearchResults {
-        search_catalogs(c, &Query::parse(q).unwrap(), Vec::new(), &Conflicts::new())
+        search_catalogs(
+            c,
+            &Query::parse(q).unwrap(),
+            Vec::new(),
+            &Conflicts::new(),
+            Some(MAX_MATCHES),
+        )
     }
     #[test]
     fn exact_cross_listings_preserve_venue_share_class_currency_and_input_aliases() {

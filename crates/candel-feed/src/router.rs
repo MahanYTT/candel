@@ -167,7 +167,32 @@ impl MarketRouter {
         if !(1..=100).contains(&page_size) {
             return Err(FeedError::InvalidQuery("choose 1 to 100 listings per page"));
         }
-        self.stocks.browse_directory(kind, page, page_size).await
+        self.stocks
+            .browse_directory(None, kind, page, page_size)
+            .await
+    }
+
+    /// Page all matching stock/ETF listing identities without the 1,000-row
+    /// typeahead window. No quote, credentials, or request per page. Blank
+    /// input opens the unfiltered directory. Crypto is not part of this scope.
+    pub async fn query_directory(
+        &self,
+        raw: &str,
+        kind: crate::BrowseKind,
+        page: usize,
+        page_size: usize,
+    ) -> Result<crate::DirectoryPage, FeedError> {
+        if !(1..=100).contains(&page_size) {
+            return Err(FeedError::InvalidQuery("choose 1 to 100 listings per page"));
+        }
+        let query = if raw.trim().is_empty() && raw.len() <= 256 {
+            None
+        } else {
+            Some(Query::parse(raw)?)
+        };
+        self.stocks
+            .browse_directory(query, kind, page, page_size)
+            .await
     }
 
     /// Compatibility wrapper; prefer discover for a snapshot with scope, truncation,

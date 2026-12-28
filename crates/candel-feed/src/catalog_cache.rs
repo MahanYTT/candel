@@ -7,7 +7,9 @@
 
 use crate::{
     catalog::{Book, BrowseIndex, Catalog},
-    search::{BrowseKind, DirectoryPage, Query, SearchResults},
+    search::{
+        BrowseKind, DirectoryPage, DirectorySource, DirectorySourceState, Query, SearchResults,
+    },
     stocks::request,
     validated::malformed,
     FeedError,
@@ -78,10 +80,14 @@ impl Slot {
             let recent_attempt = now.saturating_duration_since(*started) < RETRY_AFTER;
             let reusable = match &*rx.borrow() {
                 None => rx.has_changed().is_ok(), // pending; a panicked sender must not poison the slot forever
-                Some(Ok(s)) if s.stale_reason.is_none() => wall
-                    .duration_since(s.catalog.fetched)
-                    .is_ok_and(|age| age < TTL),
-                _ => recent_attempt,
+                Some(Ok(s)) => wall.duration_since(s.catalog.fetched).is_ok_and(|age| {
+                    if s.stale_reason.is_some() {
+                        recent_attempt && age <= MAX_STALE
+                    } else {
+                        age < TTL
+                    }
+                }),
+                Some(Err(_)) => recent_attempt,
             };
             if reusable {
                 return rx.clone();
@@ -268,31 +274,93 @@ impl ReferenceCache {
         )
     }
 }
+struct Resolved {
+    books: Vec<Arc<Catalog>>,
+    notes: Vec<String>,
+    sources: Vec<DirectorySource>,
+    shared: SharedBrowse,
+}
 impl Receivers {
-    async fn resolve(self) -> Result<(Vec<Arc<Catalog>>, Vec<String>, SharedBrowse), FeedError> {
+    async fn resolve(self) -> Result<Resolved, FeedError> {
         let (stocks, etfs) = join(result(self.0), result(self.1)).await;
-        let mut available = Vec::new();
-        let mut notices = Vec::new();
+        let mut books = Vec::new();
+        let mut notes = Vec::new();
+        let mut sources = Vec::new();
         let mut first_error = None;
+        let now = SystemTime::now();
         for (r, book) in [(stocks, Book::Stocks), (etfs, Book::Etfs)] {
+            // Validate at delivery as well as at read time. A clock rollback
+            // or an in-flight refresh crossing the stale limit cannot grant an
+            // extra five minutes/hours of apparently usable metadata.
+            let r = r.and_then(|s| {
+                if now
+                    .duration_since(s.catalog.fetched)
+                    .is_ok_and(|age| age <= MAX_STALE)
+                {
+                    Ok(s)
+                } else {
+                    Err(Failure::Unavailable)
+                }
+            });
             match r {
                 Ok(snapshot) => {
-                    if let Some(reason) = snapshot.stale_reason {
-                        notices.push(reason);
+                    let cat = snapshot.catalog;
+                    let age = now.duration_since(cat.fetched).unwrap_or_default();
+                    let warning = snapshot.stale_reason.or_else(|| {
+                        (age >= TTL).then(|| {
+                            format!("{} metadata is stale; a refresh is due.", book.label())
+                        })
+                    });
+                    let state = if warning.is_some() {
+                        DirectorySourceState::Stale
+                    } else {
+                        DirectorySourceState::Fresh
+                    };
+                    if let Some(reason) = &warning {
+                        notes.push(reason.clone());
                     }
-                    available.push(snapshot.catalog);
+                    let retrieved_unix_ms = cat
+                        .fetched
+                        .duration_since(UNIX_EPOCH)
+                        .ok()
+                        .and_then(|d| u64::try_from(d.as_millis()).ok());
+                    sources.push(DirectorySource {
+                        id: book.id(),
+                        label: book.label(),
+                        state,
+                        retrieved_unix_ms,
+                        raw_rows: Some(cat.received),
+                        identifiable_rows: Some(cat.hit_count()),
+                        warning,
+                    });
+                    books.push(cat);
                 }
                 Err(f) => {
-                    let error = f.error(book);
-                    notices.push(error.to_string());
-                    first_error.get_or_insert(error);
+                    let err = f.error(book);
+                    let warning = err.to_string();
+                    notes.push(warning.clone());
+                    sources.push(DirectorySource {
+                        id: book.id(),
+                        label: book.label(),
+                        state: DirectorySourceState::Unavailable,
+                        retrieved_unix_ms: None,
+                        raw_rows: None,
+                        identifiable_rows: None,
+                        warning: Some(warning),
+                    });
+                    first_error.get_or_insert(err);
                 }
             }
         }
-        if available.is_empty() {
+        if books.is_empty() {
             return Err(first_error.unwrap_or(FeedError::Unavailable("Market directories")));
         }
-        Ok((available, notices, self.2))
+        Ok(Resolved {
+            books,
+            notes,
+            sources,
+            shared: self.2,
+        })
     }
     fn prepared(available: Vec<Arc<Catalog>>, shared: &SharedBrowse) -> Arc<BrowseIndex> {
         let mut slot = shared
@@ -306,23 +374,26 @@ impl Receivers {
         view
     }
     pub async fn search(self, query: Query) -> Result<SearchResults, FeedError> {
-        let (available, notices, shared) = self.resolve().await?;
+        let r = self.resolve().await?;
         tokio::task::spawn_blocking(move || {
-            Self::prepared(available, &shared).search(&query, notices)
+            Self::prepared(r.books, &r.shared).search(&query, r.notes)
         })
         .await
         .map_err(|_| FeedError::Unavailable("Market directories"))
     }
     pub async fn browse(
         self,
+        query: Option<Query>,
         kind: BrowseKind,
         page: usize,
         size: usize,
     ) -> Result<DirectoryPage, FeedError> {
-        let (available, notices, shared) = self.resolve().await?;
+        let r = self.resolve().await?;
         tokio::task::spawn_blocking(move || {
-            let view = Self::prepared(available, &shared);
-            view.page(kind, page, size, notices)
+            let view = Self::prepared(r.books, &r.shared);
+            let mut output = view.page(query.as_ref(), kind, page, size, r.notes);
+            output.set_sources(r.sources);
+            output
         })
         .await
         .map_err(|_| FeedError::Unavailable("Market directories"))
@@ -444,6 +515,48 @@ mod tests {
         .unwrap();
         assert!(r.warning.unwrap().contains("stale"));
     }
+    #[tokio::test]
+    async fn paged_data_reports_each_source_independently_and_rejects_expired_or_future_metadata() {
+        let now = SystemTime::now();
+        let stale = now - TTL - Duration::from_secs(30);
+        let mut data = snapshot(stale);
+        data.stale_reason = Some("Refresh failed; saved metadata only.".into());
+        let p = Receivers(
+            ready(Ok(data)),
+            ready(Err(Failure::RateLimited)),
+            Default::default(),
+        )
+        .browse(Some(Query::parse("TEST").unwrap()), BrowseKind::All, 0, 10)
+        .await
+        .unwrap();
+        assert!(p.stale && p.partial);
+        assert_eq!(p.total, 1);
+        assert_eq!(p.sources[0].state, DirectorySourceState::Stale);
+        assert_eq!(
+            p.sources[0].retrieved_unix_ms,
+            Some(stale.duration_since(UNIX_EPOCH).unwrap().as_millis() as u64)
+        );
+        assert_eq!(p.sources[1].state, DirectorySourceState::Unavailable);
+        assert!(p.sources[1].retrieved_unix_ms.is_none() && p.sources[1].raw_rows.is_none());
+        assert!(p.sources[1].warning.as_deref().unwrap().contains("limit"));
+        for bad in [
+            now - MAX_STALE - Duration::from_secs(1),
+            now + Duration::from_secs(60),
+        ] {
+            let r = Receivers(
+                ready(Ok(snapshot(bad))),
+                ready(Err(Failure::Unavailable)),
+                Default::default(),
+            )
+            .browse(None, BrowseKind::All, 0, 10)
+            .await;
+            assert!(
+                r.is_err(),
+                "future or expired source must not produce selectable listings"
+            );
+        }
+    }
+
     #[test]
     fn persisted_cache_obeys_recorded_source_time_not_filesystem_mtime() {
         let d = tempfile::tempdir().unwrap();

@@ -506,6 +506,7 @@ impl StocksFeed {
 
     pub(crate) async fn browse_directory(
         &self,
+        query: Option<Query>,
         kind: crate::BrowseKind,
         page: usize,
         size: usize,
@@ -513,13 +514,17 @@ impl StocksFeed {
         let mut cache = self.cache.lock().await;
         if let Some(directory) = cache.imported.clone() {
             drop(cache);
-            return Ok(directory.browse(kind, page, size));
+            return tokio::task::spawn_blocking(move || {
+                directory.browse(query.as_ref(), kind, page, size)
+            })
+            .await
+            .map_err(|_| FeedError::Unavailable("Local SEC directory"));
         }
         let refresh = cache
             .reference
             .start(&self.client, self.reference_cache_dir.as_deref());
         drop(cache);
-        refresh.browse(kind, page, size).await
+        refresh.browse(query, kind, page, size).await
     }
 
     pub async fn history(
