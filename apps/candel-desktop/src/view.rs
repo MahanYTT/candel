@@ -568,7 +568,7 @@ impl Terminal {
     fn setup_body(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         col().id("models").flex_1().overflow_y_scroll().gap_3().p_4()
             .child(bold("Ollama on this computer"))
-            .child(muted("Connect to 127.0.0.1:11434. Messages, recent chat and the visible chart summary go to the model you select. Choose a trusted local model."))
+            .child(muted("Candel connects only to Ollama on this computer (127.0.0.1:11434). It checks that your selected model has local weights before sending your message, recent chat and chart summary. Remote-backed models are not used. Trust the service running on your computer."))
             .child(button("find-models","Find installed models",true).on_click(cx.listener(|this,_,_,cx|this.discover(cx))))
             .child(muted(self.model_note.clone()))
             .child(button("disconnect","Chart commands only",self.model.is_none()).on_click(cx.listener(|this,_,_,cx|{

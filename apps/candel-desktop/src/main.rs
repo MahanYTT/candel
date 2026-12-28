@@ -747,8 +747,27 @@ impl Terminal {
         let snapshot = self
             .chart
             .as_ref()
-            .map(Chart::summary)
-            .unwrap_or_else(|| "No chart loaded.".into());
+            .map(|c| {
+                let source = if self.local_path.is_some() {
+                    "Imported daily CSV"
+                } else {
+                    c.series.source_label.as_str()
+                };
+                let currency = self
+                    .listing
+                    .as_ref()
+                    .and_then(|h| h.currency.as_deref())
+                    .unwrap_or("not supplied");
+                format!(
+                    "{}\nSource: {}\nCurrency: {}\nHistorical bars, not a live quote.",
+                    c.summary(),
+                    source.chars().take(400).collect::<String>(),
+                    currency
+                )
+            })
+            .unwrap_or_else(|| {
+                "No chart is loaded. There are no prices or listings to analyze.".into()
+            });
         let history = self
             .turns
             .iter()
