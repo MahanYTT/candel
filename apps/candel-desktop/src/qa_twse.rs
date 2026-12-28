@@ -154,8 +154,13 @@ async fn exercise(handle: WindowId, cx: &mut AsyncApp, verify: bool) -> Result<V
         "the actual market details panel",
     )
     .await?;
-    let mut found = false;
+    let mut found = handle
+        .update(cx, |s, w, _| s.market_ui.twse_focus.is_focused(w))
+        .unwrap_or(false);
     for _ in 0..180 {
+        if found {
+            break;
+        }
         qa::key(handle, cx, "tab");
         if handle
             .update(cx, |s, w, _| s.market_ui.twse_focus.is_focused(w))
@@ -166,7 +171,23 @@ async fn exercise(handle: WindowId, cx: &mut AsyncApp, verify: bool) -> Result<V
         }
     }
     if !found {
-        return Err("The market details keyboard path did not reach Get published close.".into());
+        qa::capture(handle, cx, "public-twse-focus-failure");
+        let labels = handle
+            .update(cx, |s, w, _| {
+                format!(
+                    "details={}, issuer={}, quote_form={}, root_focused={}, width={:.0}",
+                    s.desk.panel == desk::Panel::Details,
+                    s.equity_listing()
+                        .is_some_and(candel_feed::twse_openfigi_eligible),
+                    s.equity_listing().is_some(),
+                    s.root_focus.is_focused(w),
+                    f32::from(w.viewport_size().width)
+                )
+            })
+            .unwrap_or_default();
+        return Err(format!(
+            "The market details keyboard path did not reach the published close action. {labels}"
+        ));
     }
     activate(handle, cx)?;
     qa_market::wait_for(

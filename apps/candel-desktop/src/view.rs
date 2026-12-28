@@ -727,12 +727,27 @@ impl Terminal {
         self.search.read(cx).focus_handle(cx).focus(w, cx);
         cx.notify();
     }
-    pub(super) fn presentation(&mut self, panel: Panel, w: &Window, cx: &mut Context<Self>) {
+    pub(super) fn presentation(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
         self.desk.show_right = true;
         self.desk.panel = panel;
         if w.viewport_size().width < px(1190.) {
             self.chat_open = false;
         }
+        // Switching away from a focused row unmounts that focus handle. Start
+        // the next panel at an actually available action, never an old row.
+        let primary =
+            if panel == Panel::Details && !self.chart.as_ref().is_some_and(Chart::replay_limited) {
+                self.equity_listing().map(|h| {
+                    if h.market_provider_id() == Some("twelve") {
+                        &self.market_ui.quote_focus
+                    } else {
+                        &self.market_ui.twse_focus
+                    }
+                })
+            } else {
+                None
+            };
+        primary.unwrap_or(&self.root_focus).focus(w, cx);
         cx.notify();
     }
     fn toggle_chat(&mut self, w: &mut Window, cx: &mut Context<Self>) {

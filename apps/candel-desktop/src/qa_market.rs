@@ -174,8 +174,13 @@ async fn exercise(handle: Desk, cx: &mut AsyncApp) -> Result<Provenance, String>
         "native details panel",
     )
     .await?;
-    let mut focused = false;
+    let mut focused = handle
+        .update(cx, |s, w, _| s.market_ui.quote_focus.is_focused(w))
+        .unwrap_or(false);
     for _ in 0..180 {
+        if focused {
+            break;
+        }
         qa::key(handle, cx, "tab");
         if handle
             .update(cx, |s, w, _| s.market_ui.quote_focus.is_focused(w))

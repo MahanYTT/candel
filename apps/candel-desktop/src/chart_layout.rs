@@ -261,7 +261,7 @@ impl Terminal {
         }
         controls
     }
-    pub(super) fn choose_layout(&mut self, saving: bool, w: &Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_layout(&mut self, saving: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.layout_ui.busy {
             return;
         }
