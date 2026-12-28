@@ -618,7 +618,8 @@ fn venue_parameter(symbol: &Symbol, hit: Option<&SearchHit>) -> &'static str {
 /// for discovery. It does not authorize assuming a vendor venue, unit or class.
 /// Apply this before loading credentials, issuing any request, or using credits.
 fn require_selected_price_listing(symbol: &Symbol, hit: &SearchHit) -> Result<(), FeedError> {
-    if hit.symbol != *symbol
+    if hit.reference_provider != Some(crate::ReferenceProvider::TwelveData)
+        || hit.symbol != *symbol
         || !valid_ticker(&symbol.ticker)
         || !valid_mic(&symbol.exchange)
         || !valid_exchange(&hit.exchange_name)

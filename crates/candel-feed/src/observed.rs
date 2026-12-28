@@ -251,6 +251,7 @@ mod tests {
     use serde_json::{json, Value};
     fn hit() -> SearchHit {
         SearchHit {
+            reference_provider: Some(crate::ReferenceProvider::TwelveData),
             symbol: Symbol::new("XNGS", "EXM"),
             exchange_name: "NASDAQ".into(),
             kind: "Common Stock".into(),

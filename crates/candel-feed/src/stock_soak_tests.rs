@@ -283,6 +283,29 @@ async fn router_selects_ohlcv_or_price_only_with_one_request_per_selection() {
         router.fetch_stock_quote(&unqualified).await,
         Err(FeedError::InvalidQuery(_))
     ));
+    for nonvendor in [
+        None,
+        Some(crate::ReferenceProvider::Twse),
+        Some(crate::ReferenceProvider::Sec),
+        Some(crate::ReferenceProvider::NasdaqTrader),
+        Some(crate::ReferenceProvider::Unknown),
+        Some(crate::ReferenceProvider::Coinbase),
+        Some(crate::ReferenceProvider::Binance),
+    ] {
+        let mut discovered_elsewhere = h.clone();
+        discovered_elsewhere.reference_provider = nonvendor;
+        discovered_elsewhere.source = "Twelve Data (untrusted display text)".into();
+        assert!(matches!(
+            router
+                .fetch_listing_history(&discovered_elsewhere, tf, 1)
+                .await,
+            Err(FeedError::InvalidQuery(_))
+        ));
+        assert!(matches!(
+            router.fetch_stock_quote(&discovered_elsewhere).await,
+            Err(FeedError::InvalidQuery(_))
+        ));
+    }
     let mut regulatory = h;
     regulatory.kind = "SEC directory".to_owned();
     assert!(matches!(
