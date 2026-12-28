@@ -471,6 +471,26 @@ pub async fn send_mailcow_verification_email(
     execute_mailcow_smtp(cfg, Some((to_email, &mime))).await
 }
 
+/// Recovery is not a registration code, a login success, or a request to
+/// disclose credentials. Never include the one-time value in a URL or subject.
+pub async fn send_mailcow_recovery_email(
+    cfg: &MailcowConfig,
+    to: &str,
+    code: &str,
+) -> Result<(), MailcowError> {
+    if !cfg.is_ready() {
+        return Err(MailcowError::NotConfigured);
+    }
+    let recipient = crate::accounts::normalize_email(to)
+        .map_err(|_| MailcowError::Connection("invalid recovery recipient".into()))?;
+    if code.len() != 8 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(MailcowError::Connection("invalid recovery code".into()));
+    }
+    let body=format!("From: <{}>\r\nTo: <{}>\r\nSubject: Candel password recovery\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nA password reset was requested on your Candel node. Enter this code on the same node within 10 minutes.\r\n\r\nRecovery code: {}\r\n\r\nIf you did not request this, do not share the code. Your current password and sessions remain unchanged unless the reset is confirmed.\r\n",sanitize_smtp_addr(&cfg.from_email),recipient,code);
+    execute_mailcow_smtp(cfg, Some((&recipient, &body)))
+        .await
+        .map(|_| ())
+}
 fn admin_url(raw: &str) -> Option<reqwest::Url> {
     let mut url = reqwest::Url::parse(raw.trim()).ok()?;
     if url.scheme() != "https"

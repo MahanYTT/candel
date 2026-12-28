@@ -1,6 +1,6 @@
 # Run a local Candel node
 
-This is a **single-user, loopback-only service**, not a hosted brokerage, public account service, or phone-to-desktop pairing service. Opening the public static site does not sign you in to this node. Access to public listing metadata does not grant price-feed rights.
+This is a **single-host, loopback-only service**, not a hosted brokerage, public account service, or phone-to-desktop pairing service. Opening the public static site does not sign you in to this node. Access to public listing metadata does not grant price-feed rights.
 
 ## Start and verify
 
@@ -13,6 +13,8 @@ This is a **single-user, loopback-only service**, not a hosted brokerage, public
 ## Find the exact listing, then choose a source
 
 Start with `GET /api/v1/search?q=AAPL&limit=30` (1 through 120 results). Treat the returned provider symbol, exchange/MIC, security type and **case-sensitive currency** as the listing identity. A ticker often refers to more than one issuer, venue or currency. Search results describe the available directory snapshot, not global completeness or Yahoo Finance parity. No issuer name is invented for a nameless listing.
+
+For a full page rather than a bounded quick lookup: `GET /api/v1/market/listings?kind=stocks&page=0&page_size=30&q=AAPL`. `kind` is `all`, `stocks` or `etfs`; `page_size` is 1 through 100. The first request can fetch reference directories; later pages share this node's cache. `total` is the exact count **within the selected snapshot, query and filter**, not the number of stocks worldwide. Read the `partial`, `stale`, `sources` and `warning` fields. Keep the opaque `snapshot_id` on subsequent pages of the same view. If it changes (HTTP 409), query page zero again without it. A source may be unavailable, stale or imported; an unverified timestamp/currency stays null. These rows are listings, never proof that prices or trading are available.
 
 ### Stock/ETF history
 
@@ -60,6 +62,8 @@ Market reading requires no Candel account. A local account is for the node's own
 Browser clients use `X-Candel-Session: cookie`, same-origin fetch, and JSON registration/login/verification. The cookie is host-only, HttpOnly, SameSite=Strict, scoped to `/api/v1`, with a maximum age of 30 days. JavaScript does not receive a bearer. Browser mutations require a matching Origin. Native callers can receive an independent bearer on login and send it as an Authorization header; logout revokes that individual session, not somebody else's. The node does not log or return verification codes. SMTP acceptance confirms server acceptance, **not** inbox delivery.
 
 Current routes: `POST /api/v1/auth/register` (email, display_name, password), `/verify` (email, code), `/resend` (email), `/login` (email, password), `GET /api/v1/auth/session`, `POST /api/v1/auth/logout`. Use a private, trusted OS account even with a loopback listener. The OS owns access to node files and operator SMTP settings. File-backed legacy desktop credentials are not an encrypted OS keychain.
+
+**Forgotten password:** `POST /api/v1/auth/recovery/request` with `email`. A configured, functioning node returns the same 202 acceptance for known and unknown addresses; **acceptance does not confirm membership or delivery**. A verified account can receive a separate eight-digit code by email. For the verified address, enter `email`, `code` and `new_password` at `POST /api/v1/auth/recovery/confirm`. Codes expire after ten minutes, have a bounded number of attempts, and cannot be used for registration or login. Completion returns 204 and atomically revokes **all** that user's prior sessions without touching another account. Sign in again. There is no email-less recovery override.
 
 ## Offline and saved state
 

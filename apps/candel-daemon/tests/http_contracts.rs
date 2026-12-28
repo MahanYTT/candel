@@ -188,6 +188,12 @@ async fn smtp_fixture(dir: &Path) -> tokio::task::JoinHandle<String> {
                     body = false;
                     "250 accepted\r\n"
                 } else {
+                    if let Some(recovery) = msg
+                        .strip_prefix("Recovery code: ")
+                        .filter(|v| v.len() == 8 && v.bytes().all(|b| b.is_ascii_digit()))
+                    {
+                        code = Some(recovery.to_owned());
+                    }
                     if let Some(subject) = msg.strip_prefix("Subject: ") {
                         code = subject
                             .split_whitespace()
@@ -206,14 +212,14 @@ async fn smtp_fixture(dir: &Path) -> tokio::task::JoinHandle<String> {
                 body = true;
                 "354 send data\r\n"
             } else if msg == "QUIT" {
-                reader.get_mut().write_all(b"221 bye\r\n").await.unwrap();
+                let _ = reader.get_mut().write_all(b"221 bye\r\n").await;
                 break;
             } else {
                 panic!("unexpected SMTP command")
             };
             reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
         }
-        code.expect("six digits in fixture verification message")
+        code.expect("one-time code in fixture mail")
     })
 }
 #[tokio::test]
@@ -452,6 +458,113 @@ async fn local_account_status_cookie_restart_revoke_and_owned_sync() {
         fs::read(path).unwrap(),
         b"fixture: unreadable saved registry"
     );
+}
+
+#[tokio::test]
+async fn password_recovery_does_not_confirm_membership_and_revokes_bound_sessions() {
+    let scratch = Scratch::new();
+    let node = Node::start(&scratch.0, false).await;
+    let known = json!({"email":EMAIL});
+    let unknown = json!({"email":"no-such-fixture@example.test"});
+    expect(
+        node.post("/api/v1/auth/recovery/request", &known),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    expect(
+        node.post("/api/v1/auth/recovery/request", &unknown),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    let mail = smtp_fixture(&scratch.0).await;
+    let register = json!({"email":EMAIL,"password":PASSWORD,"display_name":"Fixture"});
+    ok(node.browser(node.post("/api/v1/auth/register", &register))).await;
+    let otp = tokio::time::timeout(Duration::from_secs(8), mail)
+        .await
+        .unwrap()
+        .unwrap();
+    let verified = expect(
+        node.browser(node.post("/api/v1/auth/verify", &json!({"email":EMAIL,"code":otp}))),
+        StatusCode::OK,
+    )
+    .await;
+    let old_cookie = verified.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let login = json!({"email":EMAIL,"password":PASSWORD});
+    let native = ok(node.post("/api/v1/auth/login", &login)).await;
+    let old_token = native["session_token"].as_str().unwrap();
+    let recovered_mail = smtp_fixture(&scratch.0).await;
+    let not_found: Value = expect(
+        node.browser(node.post("/api/v1/auth/recovery/request", &unknown)),
+        StatusCode::ACCEPTED,
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let found: Value = expect(
+        node.browser(node.post("/api/v1/auth/recovery/request", &known)),
+        StatusCode::ACCEPTED,
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(found, not_found);
+    assert_eq!(found["accepted"], true);
+    assert!(found.get("mailcow_sent").is_none());
+    let recovery = tokio::time::timeout(Duration::from_secs(12), recovered_mail)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovery.len(), 8);
+    assert!(!found.to_string().contains(&recovery));
+    let new = "replacement for disposable fixture";
+    let regular_code = json!({"email":EMAIL,"code":otp,"new_password":new});
+    expect(
+        node.browser(node.post("/api/v1/auth/recovery/confirm", &regular_code)),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let reset = json!({"email":EMAIL,"code":recovery,"new_password":new});
+    let done = expect(
+        node.browser(node.post("/api/v1/auth/recovery/confirm", &reset))
+            .header(header::COOKIE, &old_cookie),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert!(done.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .contains("Max-Age=0"));
+    expect(
+        node.get("/api/v1/auth/session").bearer_auth(old_token),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    expect(
+        node.get("/api/v1/auth/session")
+            .header(header::COOKIE, &old_cookie),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    expect(
+        node.browser(node.post("/api/v1/auth/recovery/confirm", &reset)),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    expect(
+        node.post("/api/v1/auth/login", &login),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let logged = ok(node.post("/api/v1/auth/login", &json!({"email":EMAIL,"password":new}))).await;
+    assert!(logged["session_token"].is_string());
 }
 
 #[tokio::test]

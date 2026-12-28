@@ -169,7 +169,34 @@ pub(crate) struct LoginRequest {
 pub(crate) struct ResendRequest {
     email: String,
 }
+fn mail_permit(state: &AppState) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+    state.mail_slots.clone().try_acquire_owned().map_err(|_| {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            "mail service is busy; wait before retrying".into(),
+        )
+    })
+}
+#[derive(Default)]
+pub(crate) struct RecoveryGate {
+    requests: std::collections::VecDeque<std::time::Instant>,
+}
+impl RecoveryGate {
+    fn admit(&mut self, now: std::time::Instant) -> bool {
+        while self.requests.front().is_some_and(|t| {
+            now.saturating_duration_since(*t) >= std::time::Duration::from_secs(600)
+        }) {
+            self.requests.pop_front();
+        }
+        if self.requests.len() >= 12 {
+            return false;
+        }
+        self.requests.push_back(now);
+        true
+    }
+}
 async fn deliver(
+    _permit: tokio::sync::OwnedSemaphorePermit,
     cfg: candel_auth::MailcowConfig,
     p: PublicUserProfile,
     otp: String,
@@ -203,20 +230,22 @@ pub(crate) async fn register(
     State(state): State<AppState>,
     Json(r): Json<RegisterRequest>,
 ) -> Result<Json<AuthResponse>, ApiError> {
+    let permit = mail_permit(&state)?;
     let cfg = config(&state).await?;
     let (p, otp) = account_work(&state, move |a| {
         a.register_pending(&r.email, &r.display_name, &r.password)
     })
     .await?;
-    deliver(cfg, p, otp).await
+    deliver(permit, cfg, p, otp).await
 }
 pub(crate) async fn resend(
     State(state): State<AppState>,
     Json(r): Json<ResendRequest>,
 ) -> Result<Json<AuthResponse>, ApiError> {
+    let permit = mail_permit(&state)?;
     let cfg = config(&state).await?;
     let (p, otp) = account_work(&state, move |a| a.regenerate_otp(&r.email)).await?;
-    deliver(cfg, p, otp).await
+    deliver(permit, cfg, p, otp).await
 }
 pub(crate) async fn verify(
     State(state): State<AppState>,
@@ -264,4 +293,100 @@ pub(crate) async fn logout(
             .insert(header::SET_COOKIE, cookie_header(&h, "", 0));
     }
     Ok(res)
+}
+#[derive(Deserialize)]
+pub(crate) struct RecoveryConfirmRequest {
+    email: String,
+    code: String,
+    new_password: String,
+}
+
+/// Same response to registered, unknown, unverified and recently-requested
+/// addresses. SMTP work happens after acceptance and never reveals membership,
+/// verification tokens, or whether the server actually delivered anything.
+pub(crate) async fn recovery_request(
+    State(state): State<AppState>,
+    Json(r): Json<ResendRequest>,
+) -> Result<Response, ApiError> {
+    if r.email.len() > 254 || r.email.chars().any(char::is_control) {
+        return Err((StatusCode::BAD_REQUEST, "invalid email input".into()));
+    }
+    let admitted = state
+        .recovery_requests
+        .lock()
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "recovery service unavailable".to_owned(),
+            )
+        })?
+        .admit(std::time::Instant::now());
+    if !admitted {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "recovery service is limiting requests; try later".into(),
+        ));
+    }
+    let permit = mail_permit(&state)?;
+    let cfg = config(&state).await?;
+    tokio::spawn(async move {
+        let _permit = permit;
+        match account_work(&state, move |a| a.request_password_recovery(&r.email)).await {
+            Ok(Some((email, code))) => {
+                if candel_auth::send_mailcow_recovery_email(&cfg, &email, &code)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("recovery message not accepted by configured SMTP service; no account or credential logged");
+                }
+            }
+            Ok(None) => {}
+            Err(_) => tracing::warn!(
+                "local recovery request could not be completed; no account or credential logged"
+            ),
+        }
+    });
+    Ok((StatusCode::ACCEPTED,Json(serde_json::json!({"accepted":true,
+       "message":"Request received. If a verified account is eligible, check its mailbox for a recovery code. Delivery is not confirmed."}))).into_response())
+}
+pub(crate) async fn recovery_confirm(
+    State(state): State<AppState>,
+    h: HeaderMap,
+    Json(r): Json<RecoveryConfirmRequest>,
+) -> Result<Response, ApiError> {
+    // Do not discard an unrelated, already-verified browser session.
+    let clear = if wants_cookie(&h) && cookie_token(&h).is_some() {
+        match who(&state, &h).await {
+            Ok((p, _)) => p.email.eq_ignore_ascii_case(r.email.trim()),
+            Err((StatusCode::UNAUTHORIZED, _)) => true,
+            Err(e) => return Err(e),
+        }
+    } else {
+        wants_cookie(&h)
+    };
+    account_work(&state, move |a| {
+        a.confirm_password_recovery(&r.email, &r.code, &r.new_password)
+    })
+    .await?;
+    let mut res = StatusCode::NO_CONTENT.into_response();
+    if clear {
+        res.headers_mut()
+            .insert(header::SET_COOKIE, cookie_header(&h, "", 0));
+    }
+    Ok(res)
+}
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    #[test]
+    fn normal_recovery_queue_is_bounded_and_expires_at_the_window_boundary() {
+        let mut gate = RecoveryGate::default();
+        let now = std::time::Instant::now();
+        for _ in 0..12 {
+            assert!(gate.admit(now));
+        }
+        assert!(!gate.admit(now + std::time::Duration::from_secs(599)));
+        assert!(gate.admit(now + std::time::Duration::from_secs(600)));
+        assert_eq!(gate.requests.len(), 1);
+    }
 }

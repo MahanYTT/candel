@@ -45,6 +45,8 @@ pub enum AuthError {
     TooManyOtpAttempts,
     #[error("verification email recently requested; wait one minute before resending")]
     ResendCooldown,
+    #[error("invalid or expired password recovery code")]
+    InvalidRecovery,
     #[error("incorrect 6-digit verification code")]
     InvalidOtpCode,
     #[error("session expired or unauthorized")]
@@ -55,7 +57,7 @@ pub enum AuthError {
     Storage(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct UserAccount {
     pub id: Uuid,
     pub email: String,
@@ -72,6 +74,28 @@ pub struct UserAccount {
     pending_otp_hash: Option<String>,
     pending_otp_expires_ms: Option<i64>,
     pending_otp_attempts: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    password_recovery: Option<RecoveryChallenge>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoveryChallenge {
+    salt: String,
+    hash: String,
+    issued_at_ms: i64,
+    expires_at_ms: i64,
+    attempts: u8,
+    window_started_ms: i64,
+    issued_in_window: u8,
+}
+impl std::fmt::Debug for UserAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserAccount")
+            .field("id", &self.id)
+            .field("email_verified", &self.email_verified)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -385,6 +409,7 @@ impl AccountManager {
             pending_otp_hash: Some(otp_hash),
             pending_otp_expires_ms: Some(now + OTP_TTL_MS),
             pending_otp_attempts: 0,
+            password_recovery: None,
         };
 
         let pub_prof = user.to_public();
@@ -493,6 +518,112 @@ impl AccountManager {
         let token = self.issue_session(&mut db, email);
         self.save_db(&db)?;
         Ok((prof, token))
+    }
+
+    /// Prepare a separate, one-time email challenge for a verified local
+    /// account. Ineligible, unknown and throttled requests are indistinguishable
+    /// to the public endpoint. A caller may use the returned code only to send
+    /// the purpose-specific message to this account's registered mailbox.
+    pub fn request_password_recovery(
+        &self,
+        raw: &str,
+    ) -> Result<Option<(String, String)>, AuthError> {
+        let Ok(email) = normalize_email(raw) else {
+            return Ok(None);
+        };
+        let _lock = self.writer()?;
+        let mut db = self.load_db()?;
+        let Some(user) = db.users.get_mut(&email).filter(|u| u.email_verified) else {
+            return Ok(None);
+        };
+        let now = now_ms();
+        let mut window = now;
+        let mut sent = 1;
+        if let Some(old) = user.password_recovery.as_ref() {
+            if now < old.issued_at_ms || now.saturating_sub(old.issued_at_ms) < 60_000 {
+                return Ok(None);
+            }
+            if now.saturating_sub(old.window_started_ms) < 60 * 60 * 1000 {
+                if old.issued_in_window >= 3 {
+                    return Ok(None);
+                }
+                window = old.window_started_ms;
+                sent = old.issued_in_window + 1;
+            }
+        }
+        let code = format!("{:08}", Uuid::new_v4().as_u128() % 100_000_000);
+        let salt = format!("candel-password-recovery-v1:{}", Uuid::new_v4().simple());
+        user.password_recovery = Some(RecoveryChallenge {
+            hash: hash_password(&code, &salt),
+            salt,
+            issued_at_ms: now,
+            expires_at_ms: now + OTP_TTL_MS,
+            attempts: 0,
+            window_started_ms: window,
+            issued_in_window: sent,
+        });
+        self.save_db(&db)?;
+        Ok(Some((email, code)))
+    }
+
+    /// Does not create a login session. All old sessions for this account are
+    /// revoked in the very same atomic write as the password and OTP change.
+    pub fn confirm_password_recovery(
+        &self,
+        email_raw: &str,
+        code_raw: &str,
+        new_password: &str,
+    ) -> Result<(), AuthError> {
+        let email = normalize_email(email_raw).map_err(|_| AuthError::InvalidRecovery)?;
+        let code = code_raw.trim();
+        if code.len() != 8 || !code.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(AuthError::InvalidRecovery);
+        }
+        if new_password.len() > 1024 || new_password.chars().count() < 8 {
+            return Err(AuthError::WeakPassword);
+        }
+        let _lock = self.writer()?;
+        let mut db = self.load_db()?;
+        let user = db
+            .users
+            .get_mut(&email)
+            .filter(|u| u.email_verified)
+            .ok_or(AuthError::InvalidRecovery)?;
+        let challenge = user
+            .password_recovery
+            .as_mut()
+            .ok_or(AuthError::InvalidRecovery)?;
+        let now = now_ms();
+        if now < challenge.issued_at_ms
+            || now >= challenge.expires_at_ms
+            || challenge.attempts >= MAX_OTP_ATTEMPTS
+        {
+            return Err(AuthError::InvalidRecovery);
+        }
+        if !password_matches(code, &challenge.salt, &challenge.hash) {
+            challenge.attempts += 1;
+            self.save_db(&db)?;
+            return Err(AuthError::InvalidRecovery);
+        }
+        user.password_recovery = None;
+        user.pending_otp_hash = None;
+        user.pending_otp_expires_ms = None;
+        user.pending_otp_attempts = 0;
+        user.password_salt_hex = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        user.password_hash_hex = hash_password(new_password, &user.password_salt_hex);
+        db.sessions.retain(|_, s| match s {
+            StoredSession::Expiring { email: owner, .. } | StoredSession::Legacy(owner) => {
+                owner != &email
+            }
+        });
+        if db
+            .active_session_hash
+            .as_ref()
+            .is_some_and(|h| !db.sessions.contains_key(h))
+        {
+            db.active_session_hash = None;
+        }
+        self.save_db(&db)
     }
 
     pub fn update_active_profile(
@@ -714,6 +845,92 @@ fn now_ms() -> i64 {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn recovery_is_separate_one_time_and_revokes_only_that_accounts_sessions() {
+        let dir = std::env::temp_dir().join(format!("candel-recovery-test-{}", Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("accounts.json");
+        let mgr = AccountManager::server(&path);
+        let email = "fixture@example.test";
+        let old = "old fixture password";
+        let new = "new fixture password";
+        assert!(mgr
+            .request_password_recovery("missing@example.test")
+            .unwrap()
+            .is_none());
+        let (_, otp) = mgr.register_pending(email, "Fixture", old).unwrap();
+        assert!(mgr.request_password_recovery(email).unwrap().is_none());
+        let (_, browser) = mgr.verify_email_otp(email, &otp).unwrap();
+        let (_, native) = mgr.login(email, old).unwrap();
+        let other = "other@example.test";
+        let (_, other_otp) = mgr.register_pending(other, "Other", old).unwrap();
+        let (_, other_token) = mgr.verify_email_otp(other, &other_otp).unwrap();
+        let (mailbox, code) = mgr.request_password_recovery(email).unwrap().unwrap();
+        assert_eq!(mailbox, email);
+        assert_eq!(code.len(), 8);
+        assert!(mgr.request_password_recovery(email).unwrap().is_none());
+        assert!(matches!(
+            mgr.confirm_password_recovery(email, &otp, new),
+            Err(AuthError::InvalidRecovery)
+        ));
+        let wrong = if code == "00000000" {
+            "11111111"
+        } else {
+            "00000000"
+        };
+        assert!(mgr.confirm_password_recovery(email, wrong, new).is_err());
+        let resumed = AccountManager::server(&path);
+        resumed
+            .confirm_password_recovery(email, &code, new)
+            .unwrap();
+        assert!(resumed
+            .confirm_password_recovery(email, &code, new)
+            .is_err());
+        assert!(
+            resumed.session_profile(&browser).is_err() && resumed.session_profile(&native).is_err()
+        );
+        assert!(resumed.login(email, old).is_err() && resumed.login(email, new).is_ok());
+        assert!(resumed.session_profile(&other_token).is_ok());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn exhausted_and_expired_recovery_challenges_never_change_passwords() {
+        let dir =
+            std::env::temp_dir().join(format!("candel-recovery-expiry-test-{}", Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let mgr = AccountManager::server(dir.join("accounts.json"));
+        let email = "fixture@example.test";
+        let old = "one fixture password";
+        let new = "another fixture password";
+        let (_, otp) = mgr.register_pending(email, "Fixture", old).unwrap();
+        let (_, token) = mgr.verify_email_otp(email, &otp).unwrap();
+        let (_, code) = mgr.request_password_recovery(email).unwrap().unwrap();
+        let wrong = if code == "00000000" {
+            "11111111"
+        } else {
+            "00000000"
+        };
+        for _ in 0..MAX_OTP_ATTEMPTS {
+            assert!(mgr.confirm_password_recovery(email, wrong, new).is_err());
+        }
+        assert!(mgr.confirm_password_recovery(email, &code, new).is_err());
+        let mut db = mgr.load_db().unwrap();
+        let r = db
+            .users
+            .get_mut(email)
+            .unwrap()
+            .password_recovery
+            .as_mut()
+            .unwrap();
+        r.issued_at_ms = now_ms() - OTP_TTL_MS - 1;
+        r.expires_at_ms = now_ms() - 1;
+        r.attempts = 0;
+        mgr.save_db(&db).unwrap();
+        assert!(mgr.confirm_password_recovery(email, &code, new).is_err());
+        assert!(mgr.login(email, old).is_ok() && mgr.session_profile(&token).is_ok());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn account_registration_otp_verification_and_login_flow() {
