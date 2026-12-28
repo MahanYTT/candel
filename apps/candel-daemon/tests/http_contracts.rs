@@ -814,6 +814,24 @@ async fn public_twse_returns_sourced_dated_closes_not_quotes_or_history() {
             json!({"symbol":ticker,"exchange":"TWSE","mic_code":"XTAI","currency":"TWD","instrument_type":kind})
         );
         assert_eq!(body["is_intraday"], false);
+        assert_eq!(
+            body["session_observations"]["volume_unit"],
+            if kind == "ETF" {
+                "fund_units"
+            } else {
+                "shares"
+            }
+        );
+        for field in ["open", "high", "low", "volume", "transactions"] {
+            let observation = &body["session_observations"][field];
+            assert!(
+                observation.is_null()
+                    || observation
+                        .as_str()
+                        .is_some_and(|s| s.parse::<f64>().is_ok_and(|v| v >= 0.0 && v.is_finite()))
+            );
+        }
+
         assert_eq!(body["timezone"], "Asia/Taipei");
         assert!(body["close"]
             .as_str()

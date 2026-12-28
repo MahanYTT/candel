@@ -610,10 +610,13 @@ pub(crate) async fn published_close(
             "requested TWSE listing and official record did not match".into(),
         ));
     }
+    let volume_unit = result.volume_unit();
     let mut body = serde_json::json!({"schema_version":1,"provider":"TWSE","source":"official_session_close",
         "listing":{"symbol":result.symbol.ticker,"exchange":result.exchange_name,"mic_code":result.mic_code,
         "currency":result.currency,"instrument_type":result.instrument_type},
         "session_date":result.session_date,"timezone":"Asia/Taipei","close":result.close_decimal,
+        "session_observations":{"open":result.session.open_decimal,"high":result.session.high_decimal,"low":result.session.low_decimal,
+        "volume":result.session.volume.map(|v|v.to_string()),"volume_unit":volume_unit,"transactions":result.session.transactions.map(|v|v.to_string())},
         "received_at_ms":timestamp_ms(result.received_at_s)?,"reference_checked_at_ms":timestamp_ms(result.reference_checked_at_s)?,
         "is_intraday":false,"attribution":candel_feed::TWSE_ATTRIBUTION,
         "dataset_url":candel_feed::TWSE_DATASET_URL,"license_url":candel_feed::TWSE_LICENSE_URL});
