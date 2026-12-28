@@ -874,7 +874,9 @@ name = "candel-auth"
 version = "6.1.0"
 dependencies = [
  "base64 0.22.1",
+ "candel-store",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",
@@ -953,16 +955,12 @@ version = "6.1.0"
 dependencies = [
  "axum",
  "candel-ai",
- "candel-alpha",
  "candel-auth",
  "candel-backtest",
  "candel-core",
  "candel-exec",
  "candel-feed",
- "candel-fix",
  "candel-lake",
- "candel-macro",
- "candel-options",
  "candel-script",
  "candel-store",
  "candel-stream",

@@ -18,11 +18,7 @@ candel-script = { path = "../../crates/candel-script" }
 candel-store = { path = "../../crates/candel-store" }
 candel-sync = { path = "../../crates/candel-sync" }
 candel-lake = { path = "../../crates/candel-lake" }
-candel-options = { path = "../../crates/candel-options" }
 candel-exec = { path = "../../crates/candel-exec" }
-candel-alpha = { path = "../../crates/candel-alpha" }
-candel-macro = { path = "../../crates/candel-macro" }
-candel-fix = { path = "../../crates/candel-fix" }
 candel-stream = { path = "../../crates/candel-stream" }
 axum.workspace = true
 serde.workspace = true

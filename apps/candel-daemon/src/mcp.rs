@@ -75,43 +75,44 @@ pub fn tool_definitions() -> Value {
             },
             {
                 "name": "candel_council_convene",
-                "description": "Convenes the 4-agent Candel Market Council (Technical Structure, Orderflow, Macro/Volatility, Devil's Advocate) on a symbol.",
+                "description": "Returns four deterministic rule-based views of provider candles. This tool does not call AI models or execute trades.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "exchange": { "type": "string", "default": "BINANCE" },
-                        "ticker": { "type": "string", "default": "BTCUSDT" },
+                        "exchange": { "type": "string" },
+                        "ticker": { "type": "string" },
                         "tf": { "type": "string", "default": "15m" },
                         "prompt": { "type": "string" }
                     },
-                    "required": ["prompt"]
+                    "required": ["exchange","ticker","prompt"]
                 }
             },
             {
                 "name": "candel_strategy_lab",
-                "description": "Runs Candel Strategy Lab with 70/30 walk-forward validation to discover the highest-scoring non-overfit strategy on a symbol.",
+                "description": "Runs Candel Strategy Lab with 70/30 walk-forward validation to compare candidate strategies on historical bars. This is a simulation, not evidence of future returns or absence of overfitting.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "exchange": { "type": "string", "default": "BINANCE" },
-                        "ticker": { "type": "string", "default": "BTCUSDT" },
+                        "exchange": { "type": "string" },
+                        "ticker": { "type": "string" },
                         "tf": { "type": "string", "default": "15m" },
                         "limit": { "type": "integer", "default": 300 }
-                    }
+                    },
+                    "required":["exchange","ticker"]
                 }
             },
             {
                 "name": "candel_run_backtest",
-                "description": "Compiles and executes a Candel Script strategy with deterministic zero-lookahead fills and Monte Carlo tear sheets.",
+                "description": "Compiles and executes a Candel Script strategy with historical simulated fills and a Monte Carlo report; no trades are submitted.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "exchange": { "type": "string", "default": "BINANCE" },
-                        "ticker": { "type": "string", "default": "BTCUSDT" },
+                        "exchange": { "type": "string" },
+                        "ticker": { "type": "string" },
                         "tf": { "type": "string", "default": "15m" },
                         "source": { "type": "string" }
                     },
-                    "required": ["source"]
+                    "required": ["exchange","ticker","source"]
                 }
             }
         ]

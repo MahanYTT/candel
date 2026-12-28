@@ -1,4 +1,7 @@
+mod account_api;
+mod market_api;
 mod mcp;
+mod persistence;
 
 // Candel (https://candel.app) — Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
@@ -15,28 +18,21 @@ use axum::{
     Json, Router,
 };
 use candel_ai::{
-    build_market_context, deterministic_structure_plan, AiProvider, ChartCopilot, CopilotPlan,
-    CopilotRequest, CouncilVerdict, EnvKeyStore, KeyStore, MarketCouncil, ProviderConfig,
-    StrategyLab, StrategyLabConfig, StrategyLabReport,
+    build_market_context, deterministic_structure_plan, AiProvider, ChartCopilot, CopilotRequest,
+    EnvKeyStore, KeyStore, MarketCouncil, ProviderConfig, StrategyLab, StrategyLabConfig,
+    StrategyLabReport,
 };
-use candel_alpha::{run_alpha_research_suite, AlphaSuiteReport, AlphaSuiteRequest};
-use candel_auth::{send_mailcow_verification_email, AccountManager, AuthError, PublicUserProfile};
+use candel_auth::AccountManager;
 use candel_backtest::{BacktestConfig, BacktestEngine, BacktestReport};
 use candel_core::{Candle, ChartState, CommandBus, Symbol, Timeframe};
-use candel_exec::{simulate_execution_plan, ExecAlgoRequest, ExecSimulationReport};
+use candel_exec::{simulate_execution_plan, ExecAlgoRequest};
 use candel_feed::{BinanceFeed, FeedEvent, MarketRouter};
-use candel_fix::{run_fix_prop_gateway_suite, FixGatewayReport, FixGatewayRequest};
-use candel_lake::{
-    compute_vpin_series, run_tiled_3d_sweep, synthesize_mbo_session_from_candles, CubeSweepReport,
-    CubeSweepRequest,
-};
-use candel_macro::{run_macro_intelligence_suite, MacroSuiteReport, MacroSuiteRequest};
-use candel_options::{calibrate_vol_surface, evaluate_multileg_strategy, MultiLegRequest};
+use candel_lake::{run_tiled_3d_sweep, CubeSweepReport, CubeSweepRequest};
 use candel_script::{SandboxLimits, ScriptEngine, ScriptOutput};
 use candel_store::LocalCandleStore;
 use candel_stream::{
-    expand_candles_to_intrabar_ticks, pack_webgl2_viewport_instances, parse_exchange_ws_frame,
-    IntrabarReplayTickDto, NormalizedTickDto, WebGl2ViewportPackDto,
+    pack_webgl2_viewport_instances, parse_exchange_ws_frame, NormalizedTickDto,
+    WebGl2ViewportPackDto,
 };
 use candel_sync::{EncryptedSyncEnvelope, QuantHubPackage, QuantHubRegistry};
 use serde::{Deserialize, Serialize};
@@ -52,9 +48,12 @@ const DOCS_HTML: &str = include_str!("../../candel-site/docs/index.html");
 const MOBILE_MANIFEST: &str = include_str!("../../candel-site/mobile/manifest.webmanifest");
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DaemonRelayStore {
     /// Keyed by blinded `channel_id` (`ch_<20 hex>`). Daemon never knows passphrase or plaintext.
     channels: HashMap<String, Vec<EncryptedSyncEnvelope>>,
+    #[serde(default)]
+    channel_owners: HashMap<String, String>,
     emergency_kill_locked: bool,
     kill_lock_reason: String,
 }
@@ -71,8 +70,9 @@ struct AppState {
     copilot: ChartCopilot,
     council: MarketCouncil,
     accounts: AccountManager,
-    relay: Arc<Mutex<DaemonRelayStore>>,
-    quant_hub: Arc<Mutex<QuantHubRegistry>>,
+    auth_slots: Arc<tokio::sync::Semaphore>,
+    relay: Option<Arc<Mutex<DaemonRelayStore>>>,
+    quant_hub: Option<Arc<Mutex<QuantHubRegistry>>>,
     data_dir: PathBuf,
 }
 
@@ -84,6 +84,7 @@ struct HealthResponse {
     license: &'static str,
     author: &'static str,
     feed_subscribers: usize,
+    capabilities: serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -97,21 +98,19 @@ struct ProviderInfo {
 
 #[derive(Deserialize)]
 struct CandlesQuery {
-    #[serde(default = "default_exchange")]
     exchange: String,
-    #[serde(default = "default_ticker")]
     ticker: String,
     #[serde(default = "default_tf")]
     tf: String,
     #[serde(default = "default_limit")]
     limit: usize,
+    /// Historical cache is opt-in and explicitly labelled.
+    source: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct AiAnalyzeRequest {
-    #[serde(default = "default_exchange")]
     exchange: String,
-    #[serde(default = "default_ticker")]
     ticker: String,
     #[serde(default = "default_tf")]
     tf: String,
@@ -125,15 +124,13 @@ struct AiAnalyzeRequest {
     api_key: Option<String>,
     base_url: Option<String>,
     chart_image_png_base64: Option<String>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     broadcast_commands: bool,
 }
 
 #[derive(Deserialize)]
 struct ScriptRunRequest {
-    #[serde(default = "default_exchange")]
     exchange: String,
-    #[serde(default = "default_ticker")]
     ticker: String,
     #[serde(default = "default_tf")]
     tf: String,
@@ -146,9 +143,7 @@ struct ScriptRunRequest {
 
 #[derive(Deserialize)]
 struct BacktestRunRequest {
-    #[serde(default = "default_exchange")]
     exchange: String,
-    #[serde(default = "default_ticker")]
     ticker: String,
     #[serde(default = "default_tf")]
     tf: String,
@@ -163,9 +158,7 @@ struct BacktestRunRequest {
 
 #[derive(Deserialize)]
 struct StrategyLabRequest {
-    #[serde(default = "default_exchange")]
     exchange: String,
-    #[serde(default = "default_ticker")]
     ticker: String,
     #[serde(default = "default_tf")]
     tf: String,
@@ -175,12 +168,6 @@ struct StrategyLabRequest {
     config: StrategyLabConfig,
 }
 
-fn default_exchange() -> String {
-    "BINANCE".into()
-}
-fn default_ticker() -> String {
-    "BTCUSDT".into()
-}
 fn default_tf() -> String {
     "15m".into()
 }
@@ -192,7 +179,7 @@ fn default_true() -> bool {
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -203,11 +190,27 @@ async fn main() {
     let data_dir: PathBuf = std::env::var("CANDEL_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("./candel_data"));
-    let store = Arc::new(LocalCandleStore::new(&data_dir).expect("failed to init local store"));
+    let addr = listen_addr(
+        std::env::var("CANDEL_BIND").ok().as_deref(),
+        std::env::var("CANDEL_PORT").ok().as_deref(),
+    )?;
+    let store = Arc::new(LocalCandleStore::new(&data_dir)?);
 
-    let (cmd_tx, _cmd_rx) = broadcast::channel::<String>(256);
-    let (feed_tx, _feed_rx) = broadcast::channel::<FeedEvent>(1024);
+    let (cmd_tx, _) = broadcast::channel::<String>(256);
+    let (feed_tx, _) = broadcast::channel::<FeedEvent>(1024);
 
+    // Single writer per directory. The descriptor remains alive through shutdown.
+    let _owner = candel_store::atomic_file::try_lock(&data_dir.join("daemon-owner"))
+        .map_err(|e| format!("cannot acquire daemon data directory: {e}"))?;
+    let relay: Option<Arc<Mutex<DaemonRelayStore>>> =
+        persistence::open_component(&data_dir.join("e2ee_relay_v3.json"));
+    let quant_hub: Option<Arc<Mutex<QuantHubRegistry>>> =
+        persistence::open_component(&data_dir.join("quant_hub_v3.json"));
+    let accounts = AccountManager::server(data_dir.join("accounts_v1.json"));
+    if accounts.check_storage().is_err() {
+        tracing::warn!("account database unavailable; other local services remain available");
+    }
+    let listener = tokio::net::TcpListener::bind(addr).await?;
     // Optional shared upstream symbol stream on startup (e.g. CANDEL_UPSTREAM_SYMBOL=BTCUSDT)
     if let Some(symbol) = std::env::var("CANDEL_UPSTREAM_SYMBOL")
         .ok()
@@ -219,15 +222,6 @@ async fn main() {
         });
     }
 
-    let relay_init: DaemonRelayStore = std::fs::read_to_string(data_dir.join("e2ee_relay_v3.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    let hub_init: QuantHubRegistry = std::fs::read_to_string(data_dir.join("quant_hub_v3.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(QuantHubRegistry::seeded);
-
     let state = AppState {
         cmd_tx,
         feed_tx,
@@ -236,9 +230,10 @@ async fn main() {
         router: MarketRouter::new(),
         copilot: ChartCopilot::new(),
         council: MarketCouncil::new(),
-        accounts: AccountManager::new(data_dir.join("accounts_v1.json")),
-        relay: Arc::new(Mutex::new(relay_init)),
-        quant_hub: Arc::new(Mutex::new(hub_init)),
+        accounts,
+        auth_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+        relay,
+        quant_hub,
         data_dir: data_dir.clone(),
     };
 
@@ -246,27 +241,32 @@ async fn main() {
         .route("/health", get(health))
         .route("/api/v1/schema/commands", get(command_schema))
         .route("/api/v1/candles", get(get_candles))
+        .route("/api/v1/search", get(search_listings))
+        .route("/api/v1/market/history", get(market_api::history))
         .route("/api/v1/ai/providers", get(list_ai_providers))
         .route("/api/v1/ai/analyze", post(ai_analyze))
         .route("/api/v1/script/run", post(run_script))
         .route("/api/v1/backtest/run", post(run_backtest))
         .route("/api/v1/ai/council", post(ai_council))
         .route("/api/v1/ai/strategy-lab", post(ai_strategy_lab))
-        .route("/api/v1/auth/register", post(daemon_auth_register))
-        .route("/api/v1/auth/verify", post(daemon_auth_verify))
-        .route("/api/v1/auth/login", post(daemon_auth_login))
+        .route("/api/v1/auth/register", post(account_api::register))
+        .route("/api/v1/auth/verify", post(account_api::verify))
+        .route("/api/v1/auth/login", post(account_api::login))
+        .route("/api/v1/auth/resend", post(account_api::resend))
+        .route("/api/v1/auth/session", get(account_api::session))
+        .route("/api/v1/auth/logout", post(account_api::logout))
         .route("/api/v1/cluster/sweep", post(daemon_cluster_sweep))
         .route(
             "/api/v1/cluster/cube-sweep",
             post(daemon_cluster_cube_sweep),
         )
         .route("/api/v1/cluster/portfolio", post(daemon_cluster_portfolio))
-        .route("/api/v1/lake/benchmark", post(daemon_lake_benchmark))
-        .route("/api/v1/options/analyze", post(daemon_options_analyze))
+        .route("/api/v1/lake/benchmark", post(unsupported_observations))
+        .route("/api/v1/options/analyze", post(unsupported_observations))
         .route("/api/v1/exec/simulate", post(daemon_exec_simulate))
-        .route("/api/v1/alpha/run", post(daemon_alpha_run))
-        .route("/api/v1/macro/analyze", post(daemon_macro_analyze))
-        .route("/api/v1/fix/simulate", post(daemon_fix_simulate))
+        .route("/api/v1/alpha/run", post(unsupported_observations))
+        .route("/api/v1/macro/analyze", post(unsupported_observations))
+        .route("/api/v1/fix/simulate", post(unsupported_observations))
         .route("/api/v1/stream/normalize", post(daemon_stream_normalize))
         .route(
             "/api/v1/stream/webgl2-pack",
@@ -274,7 +274,7 @@ async fn main() {
         )
         .route(
             "/api/v1/stream/intrabar-ticks",
-            post(daemon_stream_intrabar),
+            post(unsupported_observations),
         )
         .route("/api/v1/sync/push", post(daemon_sync_push))
         .route("/api/v1/sync/pull", post(daemon_sync_pull))
@@ -296,34 +296,56 @@ async fn main() {
         .layer(middleware::from_fn(cors_layer))
         .with_state(state);
 
-    let port: u16 = std::env::var("CANDEL_PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(8787);
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
     info!(
-        "candel-daemon v{} listening on http://{addr} (data_dir={})",
+        "candel-daemon v{} listening on http://{} (data_dir={})",
         env!("CARGO_PKG_VERSION"),
+        listener.local_addr()?,
         data_dir.display()
     );
-
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .expect("failed to bind TCP listener");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
-        .await
-        .expect("server exited with error");
+        .await?;
+    Ok(())
+}
+
+fn listen_addr(bind: Option<&str>, port: Option<&str>) -> Result<SocketAddr, String> {
+    let addr: SocketAddr = if let Some(bind) = bind.filter(|s| !s.trim().is_empty()) {
+        bind.parse()
+            .map_err(|_| "CANDEL_BIND must be a loopback IP and port")?
+    } else {
+        SocketAddr::from((
+            [127, 0, 0, 1],
+            port.unwrap_or("8787")
+                .parse::<u16>()
+                .map_err(|_| "invalid CANDEL_PORT")?,
+        ))
+    };
+    if !addr.ip().is_loopback() {
+        return Err("this local daemon is not an authenticated public service; choose a loopback CANDEL_BIND".into());
+    }
+    Ok(addr)
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    let account_store = state.accounts.clone();
+    let accounts_ok = tokio::task::spawn_blocking(move || account_store.check_storage().is_ok())
+        .await
+        .unwrap_or(false);
     Json(HealthResponse {
         service: "candel-daemon",
         version: env!("CARGO_PKG_VERSION"),
-        status: "ok",
+        status: if accounts_ok && state.relay.is_some() && state.quant_hub.is_some() {
+            "ok"
+        } else {
+            "degraded"
+        },
         license: "AGPL-3.0-or-later",
         author: "MahanYTT",
         feed_subscribers: state.feed_tx.receiver_count(),
+        capabilities: serde_json::json!({"market_history_v1":true,"market_search_v1":true,
+            "market_history_provider":"Twelve Data","market_history_asset_classes":["stock","etf"],
+            "market_entitlement_checked":false,"broker_execution":false,"account_sessions":true,"browser_cookie_sessions":true,
+            "storage":{"accounts_available":accounts_ok,"relay_available":state.relay.is_some(),"registry_available":state.quant_hub.is_some()}}),
     })
 }
 
@@ -346,47 +368,216 @@ async fn list_ai_providers() -> Json<Vec<ProviderInfo>> {
     Json(items)
 }
 
+fn provider_error(error: candel_feed::FeedError) -> (StatusCode, String) {
+    use candel_feed::FeedError::*;
+    let code = match &error {
+        InvalidQuery(_) | UnsupportedTimeframe(_) => StatusCode::BAD_REQUEST,
+        NoData(_) => StatusCode::NOT_FOUND,
+        MissingKey | SecRestricted | Forbidden(_) | Authentication(_) | Unavailable(_) => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+        RateLimited(_) | Cooldown { .. } | Busy(_) => StatusCode::TOO_MANY_REQUESTS,
+        _ => StatusCode::BAD_GATEWAY,
+    };
+    // reqwest errors may carry a provider URL containing a query-string key.
+    let msg = match &error {
+        Http(_) => "market provider request failed".to_owned(),
+        _ => error.to_string(),
+    };
+    (code, msg)
+}
+
+async fn fetch_provider(
+    state: &AppState,
+    symbol: &Symbol,
+    tf: Timeframe,
+    limit: usize,
+) -> Result<(candel_feed::LoadedSeries, bool), (StatusCode, String)> {
+    let loaded = state
+        .router
+        .fetch_candles(symbol, tf, limit)
+        .await
+        .map_err(provider_error)?;
+    if loaded.symbol != *symbol || loaded.candles.is_empty() {
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            "provider did not return this listing; history withheld".into(),
+        ));
+    }
+    // Caching is optional; do not throw away verified provider results on a
+    // full disk, and do not claim they are saved when the write failed.
+    if loaded.asset_class.is_equity() {
+        // The bare compatibility route cannot bind currency metadata to a
+        // bare candle file. Use /market/history for exact offline stock data.
+        return Ok((loaded, false));
+    }
+    let store = state.store.clone();
+    let key = symbol.clone();
+    let bars = loaded.candles.clone();
+    let saved = tokio::task::spawn_blocking(move || store.upsert(&key, tf, &bars))
+        .await
+        .is_ok_and(|r| r.is_ok());
+    if !saved {
+        tracing::warn!("fetched market history could not be cached");
+    }
+    Ok((loaded, saved))
+}
+
 async fn fetch_or_load_candles(
     state: &AppState,
     symbol: &Symbol,
     tf: Timeframe,
     limit: usize,
 ) -> Result<Vec<Candle>, (StatusCode, String)> {
-    if let Some(cached) = state
-        .store
-        .load_recent(symbol, tf, limit)
-        .ok()
-        .filter(|c| c.len() >= limit)
-    {
-        return Ok(cached);
-    }
-
-    let loaded = state
-        .router
-        .fetch_candles(symbol, tf, limit)
+    // All analytics and MCP calls obtain a new provider answer. Only the
+    // explicit local-cache HTTP mode can return saved data.
+    fetch_provider(state, symbol, tf, limit)
         .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
-
-    let _ = state.store.upsert(symbol, tf, &loaded.candles);
-    Ok(loaded.candles)
+        .map(|(v, _)| v.candles)
 }
 
 async fn get_candles(
     State(state): State<AppState>,
     Query(q): Query<CandlesQuery>,
-) -> Result<Json<Vec<Candle>>, (StatusCode, String)> {
-    let tf = parse_timeframe(&q.tf)
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("unsupported tf: {}", q.tf)))?;
-    let symbol = Symbol::new(q.exchange.to_uppercase(), q.ticker.to_uppercase());
-    let limit = q.limit.clamp(1, 2000);
-    let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
-    Ok(Json(candles))
+) -> Result<Response, (StatusCode, String)> {
+    let tf =
+        parse_timeframe(&q.tf).ok_or((StatusCode::BAD_REQUEST, "unsupported timeframe".into()))?;
+    let symbol = Symbol::new(
+        q.exchange.trim().to_uppercase(),
+        q.ticker.trim().to_uppercase(),
+    );
+    if !(1..=2000).contains(&q.limit) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "limit must be 1 through 2000".into(),
+        ));
+    }
+    let limit = q.limit;
+    let (bars, source, cache) = match q.source.as_deref().unwrap_or("provider") {
+        "provider" => {
+            let (loaded, saved) = fetch_provider(&state, &symbol, tf, limit).await?;
+            (
+                loaded.candles,
+                loaded.source_label,
+                if saved { "saved" } else { "not-saved" },
+            )
+        }
+        "cache" => {
+            if candel_feed::classify_symbol(&symbol).is_equity() {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "use /api/v1/market/history with source=cache and the exact stock currency"
+                        .into(),
+                ));
+            }
+            let store = state.store.clone();
+            let bars = tokio::task::spawn_blocking(move || store.load_recent(&symbol, tf, limit))
+                .await
+                .map_err(|_| {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "cache read interrupted".into(),
+                    )
+                })?
+                .map_err(|_| {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "saved history is unreadable".into(),
+                    )
+                })?;
+            if bars.is_empty() {
+                return Err((
+                    StatusCode::NOT_FOUND,
+                    "no saved provider history for this listing and interval".into(),
+                ));
+            }
+            (
+                bars,
+                "Saved provider history (not refreshed)".to_owned(),
+                "offline",
+            )
+        }
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "source must be provider or cache".into(),
+            ))
+        }
+    };
+    let asof = bars
+        .last()
+        .expect("nonempty provider/cache result")
+        .timestamp_ns;
+    let mut response = Json(bars).into_response();
+    let h = response.headers_mut();
+    h.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    h.insert("x-candel-as-of-ns", header::HeaderValue::from(asof));
+    h.insert("x-candel-cache", header::HeaderValue::from_static(cache));
+    // HTTP response headers must be ASCII; preserve authentic text as far as
+    // the transport permits rather than inventing a venue or currency.
+    let source = source
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>();
+    if let Ok(v) = header::HeaderValue::from_str(&source) {
+        h.insert("x-candel-source", v);
+    }
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+    #[serde(default = "default_search_limit")]
+    limit: usize,
+}
+fn default_search_limit() -> usize {
+    30
+}
+async fn search_listings(
+    State(state): State<AppState>,
+    Query(q): Query<SearchQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if !(1..=120).contains(&q.limit) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "limit must be 1 through 120".into(),
+        ));
+    }
+    let mut discovery = state
+        .router
+        .discover(q.q.trim())
+        .await
+        .map_err(provider_error)?;
+    let truncated = discovery.truncated || discovery.hits.len() > q.limit;
+    discovery.hits.truncate(q.limit);
+    // No claim of global completeness: a name lookup is a provider result
+    // window, distinct from an authoritative full exchange inventory.
+    Ok(Json(
+        serde_json::json!({"matches":discovery.hits,"coverage":"provider_results","complete":false,
+        "scope":discovery.scope,"indexed":discovery.indexed,"source_rows":discovery.source_rows,"truncated":truncated,"warning":discovery.warning}),
+    ))
 }
 
 async fn ai_analyze(
     State(state): State<AppState>,
     Json(req): Json<AiAnalyzeRequest>,
-) -> Result<Json<CopilotPlan>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if req.base_url.is_some() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "custom provider URLs are not accepted by the daemon".into(),
+        ));
+    }
     let tf = parse_timeframe(&req.tf).ok_or_else(|| {
         (
             StatusCode::BAD_REQUEST,
@@ -404,6 +595,11 @@ async fn ai_analyze(
     };
     let ctx = build_market_context(&chart_state, &candles, 80, req.chart_image_png_base64);
 
+    let mode = if req.provider.is_some() {
+        "language_model"
+    } else {
+        "deterministic_rules"
+    };
     let plan = match req.provider {
         Some(provider) => {
             let api_key = req.api_key.or_else(|| EnvKeyStore.get_key(provider));
@@ -411,7 +607,7 @@ async fn ai_analyze(
             if let Some(m) = req.model.filter(|s| !s.trim().is_empty()) {
                 cfg.model = m;
             }
-            cfg.base_url = req.base_url;
+
             let copilot_req = CopilotRequest {
                 prompt: req.prompt,
                 context: ctx,
@@ -434,7 +630,14 @@ async fn ai_analyze(
         }
     }
 
-    Ok(Json(plan))
+    let mut out = serde_json::to_value(plan).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "cannot encode plan".into(),
+        )
+    })?;
+    out["analysis_mode"] = mode.into();
+    Ok(Json(out))
 }
 
 fn parse_timeframe(raw: &str) -> Option<Timeframe> {
@@ -444,8 +647,12 @@ fn parse_timeframe(raw: &str) -> Option<Timeframe> {
         "5m" => Some(Timeframe::Minutes(5)),
         "15m" => Some(Timeframe::Minutes(15)),
         "30m" => Some(Timeframe::Minutes(30)),
+        "45m" => Some(Timeframe::Minutes(45)),
         "1h" | "1H" => Some(Timeframe::Hours(1)),
         "4h" | "4H" => Some(Timeframe::Hours(4)),
+        "2h" | "2H" => Some(Timeframe::Hours(2)),
+        "8h" | "8H" => Some(Timeframe::Hours(8)),
+        "1M" | "1month" => Some(Timeframe::Months(1)),
         "1D" | "1d" => Some(Timeframe::Days(1)),
         "1W" | "1w" => Some(Timeframe::Weeks(1)),
         _ => None,
@@ -493,7 +700,10 @@ async fn run_backtest(
 async fn ai_council(
     State(state): State<AppState>,
     Json(req): Json<AiAnalyzeRequest>,
-) -> Result<Json<CouncilVerdict>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if req.provider.is_some() || req.base_url.is_some() {
+        return Err((StatusCode::NOT_IMPLEMENTED,"provider council result provenance is unavailable; use individual /ai/analyze or deterministic council without a provider".into()));
+    }
     let tf = parse_timeframe(&req.tf).ok_or_else(|| {
         (
             StatusCode::BAD_REQUEST,
@@ -510,20 +720,7 @@ async fn ai_council(
     };
     let ctx = build_market_context(&chart_state, &candles, 80, req.chart_image_png_base64);
 
-    let cfg_opt = req.provider.map(|provider| {
-        let api_key = req.api_key.or_else(|| EnvKeyStore.get_key(provider));
-        let mut cfg = ProviderConfig::new(provider, api_key);
-        if let Some(m) = req.model.filter(|s| !s.trim().is_empty()) {
-            cfg.model = m;
-        }
-        cfg.base_url = req.base_url;
-        cfg
-    });
-
-    let verdict = state
-        .council
-        .convene(&ctx, &req.prompt, cfg_opt.as_ref())
-        .await;
+    let verdict = state.council.convene(&ctx, &req.prompt, None).await;
 
     if req.broadcast_commands {
         for env in &verdict.envelopes {
@@ -532,7 +729,15 @@ async fn ai_council(
             }
         }
     }
-    Ok(Json(verdict))
+    let mut out = serde_json::to_value(verdict).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "cannot encode council".into(),
+        )
+    })?;
+    out["analysis_mode"] = "deterministic_rules".into();
+    out["model_calls"] = 0.into();
+    Ok(Json(out))
 }
 
 async fn ai_strategy_lab(
@@ -570,6 +775,44 @@ async fn mcp_handler(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| serde_json::json!({}));
+            if matches!(
+                name,
+                "candel_council_convene" | "candel_strategy_lab" | "candel_run_backtest"
+            ) && ["exchange", "ticker"].iter().any(|k| {
+                args.get(k)
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|s| s.trim().is_empty())
+            }) {
+                return Json(mcp::McpResponse::err(
+                    id,
+                    -32602,
+                    "explicit exchange and ticker required",
+                ));
+            }
+            if name == "candel_council_convene"
+                && args
+                    .get("prompt")
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                return Json(mcp::McpResponse::err(
+                    id,
+                    -32602,
+                    "nonempty prompt required",
+                ));
+            }
+            if name == "candel_run_backtest"
+                && args
+                    .get("source")
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                return Json(mcp::McpResponse::err(
+                    id,
+                    -32602,
+                    "nonempty strategy source required",
+                ));
+            }
             match name {
                 "candel_get_command_schema" => Json(mcp::McpResponse::ok(
                     id,
@@ -581,11 +824,11 @@ async fn mcp_handler(
                     let exchange = args
                         .get("exchange")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("BINANCE");
+                        .unwrap_or_default();
                     let ticker = args
                         .get("ticker")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("BTCUSDT");
+                        .unwrap_or_default();
                     let tf_str = args.get("tf").and_then(|v| v.as_str()).unwrap_or("15m");
                     let prompt = args
                         .get("prompt")
@@ -608,7 +851,7 @@ async fn mcp_handler(
                                 None,
                             );
                             let verdict = state.council.convene(&ctx, prompt, None).await;
-                            let text = serde_json::to_string_pretty(&verdict).unwrap_or_default();
+                            let text = serde_json::json!({"analysis_mode":"deterministic_rules","model_calls":0,"report":verdict}).to_string();
                             Json(mcp::McpResponse::ok(
                                 id,
                                 serde_json::json!({ "content": [{ "type": "text", "text": text }] }),
@@ -621,11 +864,11 @@ async fn mcp_handler(
                     let exchange = args
                         .get("exchange")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("BINANCE");
+                        .unwrap_or_default();
                     let ticker = args
                         .get("ticker")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("BTCUSDT");
+                        .unwrap_or_default();
                     let tf_str = args.get("tf").and_then(|v| v.as_str()).unwrap_or("15m");
                     let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(300) as usize;
                     let Some(tf) = parse_timeframe(tf_str) else {
@@ -648,11 +891,11 @@ async fn mcp_handler(
                     let exchange = args
                         .get("exchange")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("BINANCE");
+                        .unwrap_or_default();
                     let ticker = args
                         .get("ticker")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("BTCUSDT");
+                        .unwrap_or_default();
                     let tf_str = args.get("tf").and_then(|v| v.as_str()).unwrap_or("15m");
                     let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
                     let Some(tf) = parse_timeframe(tf_str) else {
@@ -726,9 +969,12 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
             }
             incoming = socket.recv() => {
                 match incoming {
-                    Some(Ok(Message::Text(txt))) => {
-                        let _ = state.cmd_tx.send(txt);
+                    Some(Ok(Message::Text(_))) | Some(Ok(Message::Binary(_))) => {
+                        // This socket subscribes to published events; it is not
+                        // a command/market-event publisher or a broker gateway.
+                        let _=socket.send(Message::Text(serde_json::json!({"event":"error","code":"subscription_read_only"}).to_string())).await;
                     }
+                    Some(Ok(Message::Pong(_)))=>{}
                     Some(Ok(Message::Ping(p))) => {
                         if socket.send(Message::Pong(p)).await.is_err() {
                             break;
@@ -744,101 +990,6 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
     info!("candel-daemon shutting down cleanly");
-}
-
-#[derive(Deserialize)]
-struct DaemonRegisterReq {
-    email: String,
-    #[serde(default)]
-    display_name: String,
-    password: String,
-}
-
-#[derive(Serialize)]
-struct DaemonAuthResp {
-    profile: PublicUserProfile,
-    session_token: Option<String>,
-    mailcow_sent: bool,
-    message: String,
-}
-
-async fn daemon_auth_register(
-    State(state): State<AppState>,
-    Json(req): Json<DaemonRegisterReq>,
-) -> Result<Json<DaemonAuthResp>, (StatusCode, String)> {
-    let (prof, otp) = state
-        .accounts
-        .register_pending(&req.email, &req.display_name, &req.password)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    let mc = state.accounts.mailcow_config();
-    let (sent, msg) =
-        match send_mailcow_verification_email(&mc, &prof.email, &prof.display_name, &otp).await {
-            Ok(_) => (
-                true,
-                format!(
-                    "Verification email dispatched via Mailcow ({})",
-                    mc.smtp_host
-                ),
-            ),
-            Err(err) => (false, err.to_string()),
-        };
-    Ok(Json(DaemonAuthResp {
-        profile: prof,
-        session_token: None,
-        mailcow_sent: sent,
-        message: msg,
-    }))
-}
-
-#[derive(Deserialize)]
-struct DaemonVerifyReq {
-    email: String,
-    code: String,
-}
-
-async fn daemon_auth_verify(
-    State(state): State<AppState>,
-    Json(req): Json<DaemonVerifyReq>,
-) -> Result<Json<DaemonAuthResp>, (StatusCode, String)> {
-    let (prof, tok) = state
-        .accounts
-        .verify_email_otp(&req.email, &req.code)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(DaemonAuthResp {
-        profile: prof,
-        session_token: Some(tok),
-        mailcow_sent: true,
-        message: "Account email verified".into(),
-    }))
-}
-
-#[derive(Deserialize)]
-struct DaemonLoginReq {
-    email: String,
-    password: String,
-}
-
-async fn daemon_auth_login(
-    State(state): State<AppState>,
-    Json(req): Json<DaemonLoginReq>,
-) -> Result<Json<DaemonAuthResp>, (StatusCode, String)> {
-    let (prof, tok) = state
-        .accounts
-        .login(&req.email, &req.password)
-        .map_err(|e| {
-            let code = if matches!(e, AuthError::EmailNotVerified) {
-                StatusCode::FORBIDDEN
-            } else {
-                StatusCode::UNAUTHORIZED
-            };
-            (code, e.to_string())
-        })?;
-    Ok(Json(DaemonAuthResp {
-        profile: prof,
-        session_token: Some(tok),
-        mailcow_sent: true,
-        message: "Signed in".into(),
-    }))
 }
 
 #[derive(Deserialize)]
@@ -873,34 +1024,58 @@ async fn daemon_cluster_portfolio(
     Ok(Json(report))
 }
 
+// The daemon serves its own local web clients. Do not opt arbitrary websites
+// into reads or writes on a running user's localhost service.
+fn local_authority(value: &str) -> bool {
+    let Ok(a) = value.parse::<axum::http::uri::Authority>() else {
+        return false;
+    };
+    let host = a.host().trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+fn allowed_request_origin(host: Option<&str>, origin: Option<&str>) -> bool {
+    let Some(host) = host.filter(|h| local_authority(h)) else {
+        return false;
+    };
+    let Some(origin) = origin else { return true };
+    let Ok(uri) = origin.parse::<axum::http::Uri>() else {
+        return false;
+    };
+    matches!(uri.scheme_str(), Some("http" | "https"))
+        && uri
+            .authority()
+            .is_some_and(|o| o.as_str().eq_ignore_ascii_case(host))
+        && uri.path_and_query().is_none_or(|p| p.as_str() == "/")
+}
 async fn cors_layer(req: Request, next: Next) -> Response {
-    if req.method() == Method::OPTIONS {
+    let h = req.headers();
+    let origin = h.get(header::ORIGIN).map(|v| v.to_str().unwrap_or(""));
+    let cookie_mutation = req.method() != Method::GET
+        && req.method() != Method::HEAD
+        && req.method() != Method::OPTIONS
+        && (h.contains_key(header::COOKIE)
+            || h.get("x-candel-session").is_some_and(|v| v == "cookie"));
+    let cross_site = h.get("sec-fetch-site").is_some_and(|v| v == "cross-site");
+    if (cookie_mutation && origin.is_none())
+        || cross_site
+        || !allowed_request_origin(h.get(header::HOST).and_then(|v| v.to_str().ok()), origin)
+    {
         return (
-            StatusCode::NO_CONTENT,
-            [
-                (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
-                (header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, OPTIONS"),
-                (
-                    header::ACCESS_CONTROL_ALLOW_HEADERS,
-                    "Content-Type, Authorization",
-                ),
-            ],
+            StatusCode::FORBIDDEN,
+            "only this daemon's local origin is allowed",
         )
             .into_response();
     }
+    if req.method() == Method::OPTIONS {
+        return StatusCode::NO_CONTENT.into_response();
+    }
     let mut res = next.run(req).await;
-    let headers = res.headers_mut();
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        header::HeaderValue::from_static("*"),
-    );
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_METHODS,
-        header::HeaderValue::from_static("GET, POST, OPTIONS"),
-    );
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_HEADERS,
-        header::HeaderValue::from_static("Content-Type, Authorization"),
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
     );
     res
 }
@@ -933,6 +1108,7 @@ struct SyncRelayPushResp {
 
 async fn daemon_sync_push(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(env): Json<EncryptedSyncEnvelope>,
 ) -> Result<Json<SyncRelayPushResp>, (StatusCode, String)> {
     if !env.channel_id.starts_with("ch_") || env.ciphertext_b64.is_empty() {
@@ -941,32 +1117,46 @@ async fn daemon_sync_push(
             "invalid blinded XChaCha20-Poly1305 sync envelope".into(),
         ));
     }
-    let (ch, count, raw_opt) = {
-        let mut guard = state
-            .relay
-            .lock()
-            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "relay mutex".into()))?;
-        let ch = env.channel_id.clone();
-        let list = guard.channels.entry(ch.clone()).or_default();
-        // Replace older snapshot from same sender device, retain up to 16 peer envelopes
-        list.retain(|e| e.sender_device_id != env.sender_device_id);
-        list.push(env);
-        if list.len() > 16 {
-            let drain = list.len() - 16;
-            list.drain(0..drain);
-        }
-        let count = list.len();
-        let raw = serde_json::to_string_pretty(&*guard).ok();
-        (ch, count, raw)
-    };
-    if let Some(raw) = raw_opt {
-        let _ = std::fs::write(state.data_dir.join("e2ee_relay_v3.json"), raw);
+    let (owner, _) = account_api::who(&state, &headers).await?;
+    let owner = owner.id.to_string();
+    let sender = &env.sender_device_id;
+    if !(env.channel_id.len() == 23 && env.channel_id[3..].bytes().all(|b| b.is_ascii_hexdigit()))
+        || sender.is_empty()
+        || sender.len() > 128
+        || env.ciphertext_b64.len() > 256 * 1024
+        || env.nonce_b64.len() > 128
+        || env.tag_b64.len() > 128
+        || env.cipher.len() > 128
+        || env.payload_bytes > 192 * 1024
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "sync envelope exceeds supported bounds".into(),
+        ));
     }
-    Ok(Json(SyncRelayPushResp {
-        stored: true,
-        channel_id: ch,
-        envelopes_in_channel: count,
-    }))
+    tokio::task::spawn_blocking(move || {
+        persistence::commit(persistence::require(&state.relay)?,&state.data_dir.join("e2ee_relay_v3.json"),|relay|{
+            let ch=env.channel_id.clone();
+            if relay.channels.contains_key(&ch) && relay.channel_owners.get(&ch)!=Some(&owner) {
+                return Err((StatusCode::FORBIDDEN,"channel unavailable to this account; ownerless files are preserved for offline recovery".into()));
+            }
+            relay.channel_owners.insert(ch.clone(),owner);
+            if !relay.channels.contains_key(&ch) && relay.channels.len()>=256 {
+                return Err((StatusCode::INSUFFICIENT_STORAGE,"relay channel limit reached".into()));
+            }
+            let list=relay.channels.entry(ch.clone()).or_default();
+            if let Some(i)=list.iter().position(|v|v.sender_device_id==env.sender_device_id){
+                if env.lamport_clock < list[i].lamport_clock {
+                    return Err((StatusCode::CONFLICT,"a newer sender snapshot is already stored".into()));
+                }
+                list[i]=env;
+            }else{
+                if list.len()>=16 { return Err((StatusCode::INSUFFICIENT_STORAGE,"channel device limit reached".into())); }
+                list.push(env);
+            }
+            Ok(Json(SyncRelayPushResp { stored:true,channel_id:ch,envelopes_in_channel:list.len()}))
+        })
+    }).await.map_err(|_|(StatusCode::SERVICE_UNAVAILABLE,"relay update interrupted".into()))?
 }
 
 #[derive(Deserialize)]
@@ -982,13 +1172,23 @@ struct SyncRelayPullResp {
 
 async fn daemon_sync_pull(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(req): Json<SyncRelayPullReq>,
 ) -> Result<Json<SyncRelayPullResp>, (StatusCode, String)> {
+    let (owner, _) = account_api::who(&state, &headers).await?;
+    let owner = owner.id.to_string();
     let envelopes = {
-        let guard = state
-            .relay
+        let guard = persistence::require(&state.relay)?
             .lock()
             .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "relay mutex".into()))?;
+        if guard.channels.contains_key(req.channel_id.trim())
+            && guard.channel_owners.get(req.channel_id.trim()) != Some(&owner)
+        {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "channel unavailable to this account".into(),
+            ));
+        }
         guard
             .channels
             .get(req.channel_id.trim())
@@ -1004,8 +1204,7 @@ async fn daemon_sync_pull(
 async fn daemon_hub_list(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<QuantHubPackage>>, (StatusCode, String)> {
-    let guard = state
-        .quant_hub
+    let guard = persistence::require(&state.quant_hub)?
         .lock()
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "hub mutex".into()))?;
     Ok(Json(guard.list()))
@@ -1013,99 +1212,59 @@ async fn daemon_hub_list(
 
 async fn daemon_hub_publish(
     State(state): State<AppState>,
-    Json(pkg): Json<QuantHubPackage>,
+    headers: axum::http::HeaderMap,
+    Json(mut pkg): Json<QuantHubPackage>,
 ) -> Result<Json<QuantHubPackage>, (StatusCode, String)> {
-    let (saved, raw_opt) = {
-        let mut guard = state
-            .quant_hub
-            .lock()
-            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "hub mutex".into()))?;
-        let saved = guard
-            .publish(pkg)
-            .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-        let raw = serde_json::to_string_pretty(&*guard).ok();
-        (saved, raw)
-    };
-    if let Some(raw) = raw_opt {
-        let _ = std::fs::write(state.data_dir.join("quant_hub_v3.json"), raw);
-    }
-    Ok(Json(saved))
-}
-
-async fn daemon_mobile_status(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let (locked, reason, channel_count) = state
-        .relay
-        .lock()
-        .map(|g| {
-            (
-                g.emergency_kill_locked,
-                g.kill_lock_reason.clone(),
-                g.channels.len(),
-            )
-        })
-        .unwrap_or((false, String::new(), 0));
-    Json(serde_json::json!({
-        "service": "candel-daemon",
-        "version": env!("CARGO_PKG_VERSION"),
-        "equity": 100_000.0,
-        "unrealized_pnl": 0.0,
-        "realized_pnl": 0.0,
-        "positions": [],
-        "alerts": [],
-        "relay_channels": channel_count,
-        "emergency_kill_locked": locked,
-        "kill_lock_reason": reason,
-    }))
-}
-
-#[derive(Deserialize)]
-struct DaemonMobileKillReq {
-    #[serde(default = "default_true")]
-    lock_trading: bool,
-    #[serde(default)]
-    disarm_only: bool,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-async fn daemon_mobile_kill(
-    State(state): State<AppState>,
-    Json(req): Json<DaemonMobileKillReq>,
-) -> Json<serde_json::Value> {
-    let (locked, reason, raw_opt) = {
-        let mut guard = state.relay.lock().expect("relay mutex");
-        if req.disarm_only || !req.lock_trading {
-            guard.emergency_kill_locked = false;
-            guard.kill_lock_reason.clear();
-        } else {
-            guard.emergency_kill_locked = true;
-            guard.kill_lock_reason = req
-                .reason
-                .unwrap_or_else(|| "Daemon Emergency Kill-Switch Engaged".into());
-        }
-        let raw = serde_json::to_string_pretty(&*guard).ok();
-        (
-            guard.emergency_kill_locked,
-            guard.kill_lock_reason.clone(),
-            raw,
+    let (user, _) = account_api::who(&state, &headers).await?;
+    pkg.author = user.handle;
+    let owner = user.id.to_string();
+    tokio::task::spawn_blocking(move || {
+        persistence::commit(
+            persistence::require(&state.quant_hub)?,
+            &state.data_dir.join("quant_hub_v3.json"),
+            |registry| {
+                registry
+                    .publish_owned(&owner, pkg)
+                    .map(Json)
+                    .map_err(|e| (StatusCode::BAD_REQUEST, e))
+            },
         )
-    };
-    if let Some(raw) = raw_opt {
-        let _ = std::fs::write(state.data_dir.join("e2ee_relay_v3.json"), raw);
-    }
-    let _ = state.cmd_tx.send(
-        serde_json::json!({
-            "event": "kill_switch",
-            "emergency_kill_locked": locked,
-            "reason": reason,
-        })
-        .to_string(),
-    );
-    Json(serde_json::json!({
-        "ok": true,
-        "emergency_kill_locked": locked,
-        "kill_lock_reason": reason,
-    }))
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "registry update interrupted".into(),
+        )
+    })?
+}
+
+async fn daemon_mobile_status(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let relay = persistence::require(&state.relay)?.lock().map_err(|_| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "local status unavailable".into(),
+        )
+    })?;
+    Ok(Json(serde_json::json!({
+        "service":"candel-daemon","version":env!("CARGO_PKG_VERSION"),
+        "account_mode":"unconnected","account_connected":false,"broker_controls_available":false,
+        "equity":null,"unrealized_pnl":null,"realized_pnl":null,"positions":null,"alerts":null,
+        "relay_channels":relay.channels.len(),"emergency_kill_locked":relay.emergency_kill_locked,
+        "kill_lock_reason":relay.kill_lock_reason,
+    })))
+}
+
+async fn daemon_mobile_kill() -> impl IntoResponse {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(serde_json::json!({
+            "ok":false,"code":"broker_control_unavailable",
+            "message":"No broker execution connection. No orders were cancelled and no positions were closed."
+        })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -1120,56 +1279,18 @@ async fn daemon_cluster_cube_sweep(
 ) -> Result<Json<CubeSweepReport>, (StatusCode, String)> {
     let mut rep = run_tiled_3d_sweep(&req.candles, &req.request, None)
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    rep.backend = "lan-daemon-SoA-rayon + WGSL".to_string();
+    rep.backend = "local-cpu-rayon".to_string();
     Ok(Json(rep))
 }
 
-#[derive(Deserialize)]
-struct DaemonLakeBenchReq {
-    symbol: String,
-    candles: Vec<Candle>,
-    #[serde(default)]
-    events_per_bar: Option<usize>,
-}
-
-async fn daemon_lake_benchmark(
-    Json(req): Json<DaemonLakeBenchReq>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let block = synthesize_mbo_session_from_candles(
-        &req.symbol,
-        &req.candles,
-        req.events_per_bar.unwrap_or(32),
-    );
-    let replay = block
-        .replay_l3_microstructure()
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    let vpin = compute_vpin_series(&req.candles, 12);
-    Ok(Json(serde_json::json!({
-        "replay": replay,
-        "vpin": vpin,
-    })))
-}
-
-#[derive(Deserialize)]
-struct DaemonOptionsReq {
-    symbol: String,
-    candles: Vec<Candle>,
-    #[serde(default)]
-    bars_per_year: Option<f64>,
-    multileg: MultiLegRequest,
-}
-
-async fn daemon_options_analyze(Json(req): Json<DaemonOptionsReq>) -> Json<serde_json::Value> {
-    let surface = calibrate_vol_surface(
-        &req.symbol,
-        &req.candles,
-        req.bars_per_year.unwrap_or(252.0 * 26.0),
-    );
-    let multileg = evaluate_multileg_strategy(&req.multileg, &surface);
-    Json(serde_json::json!({
-        "surface": surface,
-        "multileg": multileg,
-    }))
+async fn unsupported_observations() -> impl IntoResponse {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(serde_json::json!({
+            "ok":false,"code":"required_data_source_unavailable",
+            "message":"This endpoint has no verified source for the requested observations. No data or executions were simulated."
+        })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -1182,58 +1303,19 @@ struct DaemonExecSimReq {
 
 async fn daemon_exec_simulate(
     Json(req): Json<DaemonExecSimReq>,
-) -> Result<Json<ExecSimulationReport>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let rep = simulate_execution_plan(&req.symbol, &req.candles, &req.request)
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(rep))
-}
-
-#[derive(Deserialize)]
-struct DaemonAlphaRunReq {
-    symbol: String,
-    candles: Vec<Candle>,
-    #[serde(default)]
-    request: AlphaSuiteRequest,
-}
-
-async fn daemon_alpha_run(
-    Json(req): Json<DaemonAlphaRunReq>,
-) -> Result<Json<AlphaSuiteReport>, (StatusCode, String)> {
-    let rep = run_alpha_research_suite(&req.symbol, &req.candles, &req.request)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(rep))
-}
-
-#[derive(Deserialize)]
-struct DaemonMacroAnalyzeReq {
-    symbol: String,
-    candles: Vec<Candle>,
-    #[serde(default)]
-    request: MacroSuiteRequest,
-}
-
-async fn daemon_macro_analyze(
-    Json(req): Json<DaemonMacroAnalyzeReq>,
-) -> Result<Json<MacroSuiteReport>, (StatusCode, String)> {
-    let rep = run_macro_intelligence_suite(&req.symbol, &req.candles, &req.request)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(rep))
-}
-
-#[derive(Deserialize)]
-struct DaemonFixSimReq {
-    symbol: String,
-    candles: Vec<Candle>,
-    #[serde(default)]
-    request: FixGatewayRequest,
-}
-
-async fn daemon_fix_simulate(
-    Json(req): Json<DaemonFixSimReq>,
-) -> Result<Json<FixGatewayReport>, (StatusCode, String)> {
-    let rep = run_fix_prop_gateway_suite(&req.symbol, &req.candles, &req.request)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(rep))
+    let mut out = serde_json::to_value(rep).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "cannot encode simulation".into(),
+        )
+    })?;
+    out["mode"] = "historical_simulation".into();
+    out["input_source"] = "caller_provided_candles".into();
+    out["orders_executed"] = false.into();
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]
@@ -1271,26 +1353,6 @@ async fn daemon_stream_webgl2_pack(
         req.start_idx,
         end,
         req.max_gpu_instances,
-    ))
-}
-
-#[derive(Deserialize)]
-struct DaemonIntrabarReq {
-    candles: Vec<Candle>,
-    #[serde(default = "default_subdivisions")]
-    subdivisions: usize,
-}
-
-fn default_subdivisions() -> usize {
-    4
-}
-
-async fn daemon_stream_intrabar(
-    Json(req): Json<DaemonIntrabarReq>,
-) -> Json<Vec<IntrabarReplayTickDto>> {
-    Json(expand_candles_to_intrabar_ticks(
-        &req.candles,
-        req.subdivisions,
     ))
 }
 
