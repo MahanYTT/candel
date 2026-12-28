@@ -422,7 +422,7 @@ impl Terminal {
                     this.lookup_request(pair.to_string(),Some(Symbol::new("COINBASE","BTC-USD")),cx);
                 }))))
                 .child(button("csv","Open daily CSV",false).on_click(cx.listener(|this,_,_,cx|this.import(cx))))
-                .when(self.listing.is_some(),|e|e.child(button("pin-unloaded",if pinned{"Watching"}else{"+ Watch"},pinned).on_click(cx.listener(|this,_,_,cx|{this.watch_toggle();cx.notify();}))))))
+                .when(self.listing.is_some(),|e|e.child(button("pin-unloaded",if pinned{"Watching"}else{"+ Watch"},pinned).on_click(cx.listener(|this,_,_,cx|{this.watch_toggle(cx);cx.notify();}))))))
             .when(loading,|e|e.child(button("stop-load","Cancel",false).on_click(cx.listener(|this,_,_,cx|{this.cancel_history();cx.notify();}))))
             .when(!loading,|e|e.child(col().pt_4().border_t_1().border_color(rgb(LINE)).gap_2()
                 .child(bold("Data sources"))
@@ -1250,7 +1250,7 @@ impl Terminal {
                                             )
                                             .on_click(
                                                 cx.listener(|s, _, _, cx| {
-                                                    s.watch_toggle();
+                                                    s.watch_toggle(cx);
                                                     s.desk.filter = 4;
                                                     cx.notify();
                                                 }),

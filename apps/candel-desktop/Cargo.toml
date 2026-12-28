@@ -33,7 +33,7 @@ candel-broker = { path = "../../crates/candel-broker", optional = true }
 candel-intel = { path = "../../crates/candel-intel", optional = true }
 candel-orderflow = { path = "../../crates/candel-orderflow", optional = true }
 candel-script = { path = "../../crates/candel-script", optional = true }
-candel-store = { path = "../../crates/candel-store", optional = true }
+candel-store = { path = "../../crates/candel-store" }
 candel-sync = { path = "../../crates/candel-sync", optional = true }
 candel-lake = { path = "../../crates/candel-lake", optional = true }
 candel-options = { path = "../../crates/candel-options", optional = true }
@@ -59,7 +59,6 @@ legacy-api-tests = [
     "dep:candel-intel",
     "dep:candel-orderflow",
     "dep:candel-script",
-    "dep:candel-store",
     "dep:candel-sync",
     "dep:candel-lake",
     "dep:candel-options",

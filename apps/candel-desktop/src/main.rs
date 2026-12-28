@@ -12,6 +12,7 @@ mod plot;
 #[cfg(feature = "native-qa")]
 mod qa;
 mod view;
+mod watchlist;
 
 // Keep original backend regression tests available without booting an HTTP server.
 #[cfg(all(test, feature = "legacy-api-tests"))]
@@ -96,6 +97,7 @@ struct Terminal {
     search_note: String,
     results_open: bool,
     watch: Vec<SearchHit>,
+    watch_busy: bool,
     listing: Option<SearchHit>,
     local_path: Option<PathBuf>,
     fetch: Lane,
@@ -130,7 +132,7 @@ impl Terminal {
             this.query_edited(cx);
         })
         .detach();
-        Self {
+        let mut this = Self {
             runtime,
             router: Arc::new(MarketRouter::new()),
             market_ui: market_ui::MarketUi::new(cx),
@@ -149,6 +151,7 @@ impl Terminal {
             search_note: String::new(),
             results_open: false,
             watch: vec![],
+            watch_busy: false,
             listing: None,
             local_path: None,
             fetch: Lane::default(),
@@ -175,7 +178,9 @@ impl Terminal {
             #[cfg(feature = "native-qa")]
             qa_files: None,
             line_bounds: Default::default(),
-        }
+        };
+        this.watch_update(None, cx);
+        this
     }
 
     fn query_edited(&mut self, cx: &mut Context<Self>) {
@@ -544,14 +549,42 @@ impl Terminal {
         })
         .detach();
     }
-    fn watch_toggle(&mut self) {
-        if let Some(hit) = &self.listing {
-            if let Some(index) = self.watch.iter().position(|h| h.symbol == hit.symbol) {
-                self.watch.remove(index);
-            } else {
-                self.watch.push(hit.clone());
-            }
+    fn watch_toggle(&mut self, cx: &mut Context<Self>) {
+        if let Some(hit) = self.listing.clone() {
+            let pin = !self.watch.iter().any(|other| watchlist::same_listing(other,&hit));
+            self.watch_update(Some((hit, pin)), cx);
         }
+    }
+    fn watch_update(&mut self, change: Option<(SearchHit, bool)>, cx: &mut Context<Self>) {
+        if self.watch_busy {
+            self.desk.notice("Updating your watchlist. Try again in a moment.");
+            cx.notify();
+            return;
+        }
+        let editing = change.is_some();
+        self.watch_busy = true;
+        let job = self.runtime.spawn_blocking(move || {
+            let path = watchlist::path()?;
+            match change {
+                Some((hit,pin)) => watchlist::set(&path,&hit,pin),
+                None => watchlist::load(&path),
+            }
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = job.await.map_err(|_| "watchlist task interrupted".to_owned())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = entity.update(cx, |this, cx| {
+                this.watch_busy = false;
+                match result {
+                    Ok(listings) => this.watch = listings,
+                    Err(error) => {
+                        let action = if editing { "not saved" } else { "not loaded" };
+                        this.desk.notice(format!("Watchlist {action}: {error}"));
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
     }
     fn discover(&mut self, cx: &mut Context<Self>) {
         self.setup = true;
