@@ -1,4 +1,5 @@
 mod account_api;
+mod account_pins;
 mod directory_api;
 mod market_api;
 mod mcp;
@@ -72,6 +73,7 @@ struct AppState {
     council: MarketCouncil,
     accounts: AccountManager,
     auth_slots: Arc<tokio::sync::Semaphore>,
+    pin_slots: Arc<tokio::sync::Semaphore>,
     mail_slots: Arc<tokio::sync::Semaphore>,
     directory_slots: Arc<tokio::sync::Semaphore>,
     recovery_requests: Arc<Mutex<account_api::RecoveryGate>>,
@@ -214,6 +216,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let public_feed = public_socket::Demand::new(std::env::var("CANDEL_UPSTREAM_SYMBOL").ok())?;
     let state = AppState {
         public_feed,
+        pin_slots: Arc::new(tokio::sync::Semaphore::new(4)),
         socket_slots: Arc::new(tokio::sync::Semaphore::new(32)),
         feed_tx,
         command_schema: Arc::new(CommandBus::export_ai_tool_schema()),
@@ -262,6 +265,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/auth/login", post(account_api::login))
         .route("/api/v1/auth/resend", post(account_api::resend))
         .route("/api/v1/auth/session", get(account_api::session))
+        .route(
+            "/api/v1/account/pins",
+            get(account_pins::preview).put(account_pins::change).layer(
+                axum::extract::DefaultBodyLimit::max(account_pins::MAX_BYTES),
+            ),
+        )
         .route(
             "/api/v1/auth/recovery/request",
             post(account_api::recovery_request),
@@ -361,7 +370,7 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         capabilities: serde_json::json!({"market_history_v1":true,"market_search_v1":true,"market_listings_v1":true,
             "market_quote_v1":true,"market_quote_provider":"Twelve Data","market_close_v1":true,"market_close_sources":["twse"],"market_close_reference_sources":["openfigi"],
             "market_history_provider":"Twelve Data","market_history_asset_classes":["stock","etf"],
-            "market_entitlement_checked":false,"broker_execution":false,"account_sessions":true,"browser_cookie_sessions":true,"email_recovery_v1":true,
+            "market_entitlement_checked":false,"broker_execution":false,"account_pins_v1":true,"account_sessions":true,"browser_cookie_sessions":true,"email_recovery_v1":true,
             "storage":{"accounts_available":accounts_ok,"relay_available":state.relay.is_some(),"registry_available":state.quant_hub.is_some()}}),
     })
 }

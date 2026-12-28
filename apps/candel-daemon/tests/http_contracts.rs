@@ -966,3 +966,114 @@ async fn anonymous_public_socket_never_receives_private_chart_commands_or_claims
     assert_eq!(reply["code"], "subscription_read_only");
     socket.close(None).await.unwrap();
 }
+
+async fn fixture_pin_account(
+    node: &Node,
+    dir: &Path,
+    email: &str,
+    display: &str,
+) -> (String, String) {
+    let mail = smtp_fixture(dir).await;
+    ok(node.post(
+        "/api/v1/auth/register",
+        &json!({"email":email,"password":PASSWORD,"display_name":display}),
+    ))
+    .await;
+    let code = tokio::time::timeout(Duration::from_secs(8), mail)
+        .await
+        .unwrap()
+        .unwrap();
+    let user = ok(node.post("/api/v1/auth/verify", &json!({"email":email,"code":code}))).await;
+    (
+        user["profile"]["id"].as_str().unwrap().into(),
+        user["session_token"].as_str().unwrap().into(),
+    )
+}
+#[tokio::test]
+async fn account_pin_preview_merge_conflict_restart_and_two_real_isolated_accounts() {
+    let scratch = Scratch::new();
+    let node = Node::start(&scratch.0, false).await;
+    let path = "/api/v1/account/pins";
+    expect(node.get(path), StatusCode::UNAUTHORIZED).await;
+    let (a, t) = fixture_pin_account(&node, &scratch.0, "pin-a@example.test", "Pin first").await;
+    let (b, bt) = fixture_pin_account(&node, &scratch.0, "pin-b@example.test", "Pin second").await;
+    let first = ok(node.get(path).bearer_auth(&t)).await;
+    assert_eq!(first["owner_id"], a);
+    assert_eq!(first["exists"], false);
+    assert_eq!(first["revision"], 0);
+    assert!(first["updated_at_ms"].is_null() && first["pins"].as_array().unwrap().is_empty());
+    let p = json!({"market_provider":"twelve","reference_provider":"twelve","symbol":"1AAPLm","exchange":"Example Exchange","mic_code":"BCXE","currency":"GBp","instrument_type":"Common Stock","classification":null});
+    let reference = json!({"market_provider":"reference","reference_provider":"twse","symbol":"1623","exchange":"TWSE","mic_code":"XTAI","currency":null,"instrument_type":null,"classification":"listed_issuer"});
+    let req = |owner: &str, n: u64, mode: &str, pins: Vec<Value>| json!({"owner_id":owner,"expected_revision":n,"mode":mode,"pins":pins});
+    let put = |n: &Node, token: &str, data: Value| {
+        n.http
+            .put(format!("{}{path}", n.origin))
+            .bearer_auth(token)
+            .json(&data)
+    };
+    let add = req(&a, 0, "merge", vec![p.clone(), reference.clone()]);
+    expect(put(&node, &bt, add.clone()), StatusCode::CONFLICT).await;
+    let saved = ok(put(&node, &t, add.clone())).await;
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(saved["pins"], json!([p.clone(), reference]));
+    assert_eq!(saved["exists"], true);
+    expect(put(&node, &t, add), StatusCode::CONFLICT).await;
+    let other = ok(node.get(&format!("{path}?owner_id={a}")).bearer_auth(&bt)).await;
+    assert_eq!(other["owner_id"], b);
+    assert_eq!(other["exists"], false);
+    let mut invalid = p.clone();
+    invalid["caption"] = json!("a local file should never be uploaded");
+    expect(
+        put(&node, &t, req(&a, 1, "merge", vec![invalid])),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    expect(
+        put(&node, &t, req(&a, 1, "merge", vec![])),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    // Signed-in browser cookie sees the same list. No bearer placed in JS storage.
+    let login = expect(
+        node.browser(node.post(
+            "/api/v1/auth/login",
+            &json!({"email":"pin-a@example.test","password":PASSWORD}),
+        )),
+        StatusCode::OK,
+    )
+    .await;
+    let cookie = login
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        ok(node.get(path).header(header::COOKIE, &cookie)).await,
+        saved
+    );
+    drop(node);
+    let next = Node::start(&scratch.0, false).await;
+    assert_eq!(ok(next.get(path).bearer_auth(&t)).await, saved);
+    let delta = req(&a, 1, "remove", vec![p]);
+    let after = ok(next
+        .browser(next.http.put(format!("{}{path}", next.origin)).json(&delta))
+        .header(header::COOKIE, &cookie))
+    .await;
+    assert_eq!(after["revision"], 2);
+    assert_eq!(after["pins"].as_array().unwrap().len(), 1);
+    assert!(after["pins"][0]["currency"].is_null());
+    let file = scratch.0.join("account-pins-v1").join(format!("{a}.json"));
+    fs::write(&file, b"{\"schema_version\":99}").unwrap();
+    expect(
+        next.get(path).bearer_auth(&t),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    assert_eq!(fs::read(&file).unwrap(), b"{\"schema_version\":99}");
+    assert_eq!(ok(next.get(path).bearer_auth(&bt)).await["exists"], false);
+}
