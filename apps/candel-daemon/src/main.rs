@@ -486,12 +486,22 @@ fn compatibility_symbol(exchange: &str, ticker: &str) -> Symbol {
     }
 }
 
+/// A conflicting recorded venue is not an entitlement/availability failure.
+/// Refuse before touching an old cache, credentials, or an external provider.
+fn qualify_taiwan_venue(symbol: &Symbol) -> Result<(), (StatusCode, String)> {
+    candel_feed::guard_taiwan_venue(&symbol.exchange, &symbol.ticker).map_err(|error| match error {
+        candel_feed::FeedError::InvalidQuery(detail) => (StatusCode::BAD_REQUEST, detail),
+        other => provider_error(other),
+    })
+}
+
 async fn fetch_provider(
     state: &AppState,
     symbol: &Symbol,
     tf: Timeframe,
     limit: usize,
 ) -> Result<(candel_feed::LoadedSeries, bool), (StatusCode, String)> {
+    qualify_taiwan_venue(symbol)?;
     let loaded = state
         .router
         .fetch_candles(symbol, tf, limit)
@@ -559,6 +569,7 @@ async fn get_candles(
             )
         }
         "cache" => {
+            qualify_taiwan_venue(&symbol)?;
             // LOCAL names belong to user imports. Even if a caller previously
             // stored a matching candle file, it is not verified provider data.
             if symbol.exchange == "LOCAL" {

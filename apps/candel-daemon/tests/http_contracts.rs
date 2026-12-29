@@ -1747,3 +1747,66 @@ async fn observed_only_routes_and_invalid_settings_never_require_provider_access
     )
     .await;
 }
+
+/// Fully isolated known-wrong-venue examples; the saved numbers are test fixtures,
+/// not quotes. A prior file must not override official venue evidence or be rewritten.
+#[tokio::test]
+async fn known_taiwan_venue_conflicts_precede_all_prices_and_saved_history() {
+    fn hex(s: &str) -> String {
+        s.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    }
+    let dir = Scratch::new();
+    let stamp = 19_675_i64 * 86_400_000_000_000;
+    let mut fixtures = Vec::new();
+    for code in ["6488", "5274", "8299", "2330"] {
+        let path = dir
+            .0
+            .join("market-history-v2")
+            .join(hex("XTAI"))
+            .join(hex(code))
+            .join(hex("TWD"))
+            .join(format!("{}.json", hex("1D")));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let data = serde_json::to_vec(&json!({"version":1,"saved_at_ms":stamp/1_000_000+3_600_000,
+            "meta":{"symbol":code,"exchange":"TWSE","mic_code":"XTAI","currency":"TWD","interval":"1day","type":"Common Stock","exchange_timezone":"Asia/Taipei"},
+            "tf":candel_core::Timeframe::Days(1),"bars":[{"timestamp_ns":stamp,"open":120000001_i64,"high":120000001_i64,"low":120000001_i64,"close":120000001_i64,"volume":null}]})).unwrap();
+        fs::write(&path, &data).unwrap();
+        fixtures.push((path, data));
+    }
+    let node = Node::start(&dir.0, false).await;
+    for code in ["6488", "5274", "8299"] {
+        let identity = format!("exchange=XTAI&ticker={code}&currency=TWD&type=Common%20Stock");
+        for url in [
+            format!("/api/v1/market/quote?{identity}"),
+            format!("/api/v1/market/history?{identity}&tf=1D"),
+            format!("/api/v1/market/history?{identity}&tf=1D&source=cache"),
+            format!("/api/v1/market/close?provider=twse&mic=XTAI&ticker={code}&currency=TWD&type=Common%20Stock"),
+            format!("/api/v1/market/close?provider=twse&mic=XTAI&ticker={code}&reference=openfigi"),
+            format!("/api/v1/candles?exchange=twse&ticker={code}&tf=1D&source=provider"),
+            format!("/api/v1/candles?exchange=XTAI&ticker={code}&tf=1D&source=cache"),
+        ] {
+            let refused=expect(node.get(&url),StatusCode::BAD_REQUEST).await.text().await.unwrap();
+            assert!(refused.starts_with("Venue conflict:"),"{url}: {refused}");
+        }
+    }
+    let control = "exchange=XTAI&ticker=2330&currency=TWD&type=Common%20Stock";
+    let provider = expect(
+        node.get(&format!("/api/v1/market/quote?{control}")),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    assert!(provider.contains("TWELVE_DATA_API_KEY"));
+    let ok_cache = ok(node.get(&format!(
+        "/api/v1/market/history?{control}&tf=1D&source=cache"
+    )))
+    .await;
+    assert_eq!(ok_cache["source"], "local_cache");
+    assert_eq!(ok_cache["listing"]["symbol"], "2330");
+    assert_eq!(ok_cache["bars"][0]["close"], "1.20000001");
+    for (p, b) in fixtures {
+        assert_eq!(fs::read(p).unwrap(), b);
+    }
+}

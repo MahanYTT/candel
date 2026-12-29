@@ -517,6 +517,7 @@ pub(crate) async fn published_close(
 ) -> Result<Response, (StatusCode, String)> {
     let use_figi = q.validate()?;
     let symbol = Symbol::new(q.mic.clone(), q.ticker.clone());
+    super::qualify_taiwan_venue(&symbol)?;
     let (result, extra) = if use_figi {
         let verified = state
             .router

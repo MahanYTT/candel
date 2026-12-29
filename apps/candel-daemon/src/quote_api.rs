@@ -58,7 +58,7 @@ pub(crate) fn validate_input(
     {
         return Err(invalid("choose an exact MIC, provider ticker, three-letter unit and instrument type from the directory"));
     }
-    Ok(())
+    super::qualify_taiwan_venue(symbol)
 }
 fn select(
     page: DirectoryPage,
