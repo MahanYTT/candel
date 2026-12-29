@@ -173,21 +173,8 @@ pub fn run_parameter_sweep(
     let slow_values = grid(req.slow_min, req.slow_max, req.slow_step, 3).ok_or_else(|| {
         invalid("Invalid slow grid: at most 24 values between 3 and 50,000; no implicit changes")
     })?;
-    if candles.len() > 50_000
-        || candles
-            .windows(2)
-            .any(|p| p[0].timestamp_ns >= p[1].timestamp_ns)
-        || candles.iter().any(|c| {
-            c.volume.0 < 0
-                || c.low.0 <= 0
-                || c.low > c.open.min(c.close)
-                || c.high < c.open.max(c.close)
-        })
-    {
-        return Err(invalid(
-            "Expected at most 50,000 chronological, distinct observed OHLCV rows",
-        ));
-    }
+    req.config.validate()?;
+    BacktestEngine::validate_observations(candles)?;
     if matches!(req.template, SweepStrategyTemplate::CustomPlaceholders)
         && !req
             .custom_source

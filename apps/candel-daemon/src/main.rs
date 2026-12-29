@@ -333,7 +333,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/api/v1/research/bar-benchmarks",
-            post(bar_benchmarks::observations),
+            post(bar_benchmarks::observations)
+                .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
         .route("/api/v1/alpha/run", post(unsupported_observations))
         .route("/api/v1/macro/analyze", post(unsupported_observations))
@@ -799,6 +800,9 @@ async fn run_backtest(
             "nonempty strategy source required; no history was requested".into(),
         ));
     }
+    req.config
+        .validate()
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     let tf = parse_timeframe(&req.tf).ok_or_else(|| {
         (
             StatusCode::BAD_REQUEST,
@@ -862,6 +866,9 @@ async fn ai_strategy_lab(
     State(state): State<AppState>,
     Json(req): Json<StrategyLabRequest>,
 ) -> Result<Json<StrategyLabReport>, (StatusCode, String)> {
+    req.config
+        .validate()
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let tf = parse_timeframe(&req.tf).ok_or_else(|| {
         (
             StatusCode::BAD_REQUEST,

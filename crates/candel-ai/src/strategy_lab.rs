@@ -15,6 +15,15 @@ pub struct StrategyLabConfig {
     pub backtest: BacktestConfig,
 }
 
+impl StrategyLabConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(0.5..=0.85).contains(&self.train_split) || !(1..=50_000).contains(&self.min_oos_trades)
+        {
+            return Err("Supply a training fraction from 0.50 to 0.85 and a positive minimum of up to 50,000 held-out trades.".into());
+        }
+        self.backtest.validate().map_err(|e| e.to_string())
+    }
+}
 impl Default for StrategyLabConfig {
     fn default() -> Self {
         Self {
@@ -49,9 +58,8 @@ pub struct StrategyLabReport {
     pub selection_basis: String,
 }
 
-/// Self-evolving strategy lab: generates candidate strategies, compiles & backtests
-/// them through `candel-script` + `candel-backtest`, and validates with a 70/30
-/// walk-forward split to catch overfitting.
+/// Historical comparison of four fixed scripts on separated training and test periods.
+/// Reports the supplied observations, not a forecast or a probability of generalization.
 pub struct StrategyLab;
 
 impl StrategyLab {
@@ -97,19 +105,28 @@ signal_short(close < lo[1], "20-bar low breakdown")"##,
     }
 
     pub fn evolve(candles: &[Candle], config: &StrategyLabConfig) -> StrategyLabReport {
-        if candles.len() < 40 {
-            return StrategyLabReport {
-                winner: None,
-                candidates: Vec::new(),
-                train_bars: candles.len(),
-                test_bars: 0,
-                selection_basis:
-                    "Insufficient observations for a separate training and test period".into(),
-            };
+        let unavailable = |reason: String| StrategyLabReport {
+            winner: None,
+            candidates: vec![],
+            train_bars: 0,
+            test_bars: 0,
+            selection_basis: reason,
+        };
+        if let Err(e) = config.validate() {
+            return unavailable(e);
         }
-
-        let split = ((candles.len() as f64) * config.train_split.clamp(0.5, 0.85)).round() as usize;
-        let split = split.clamp(25, candles.len() - 15);
+        if let Err(e) = BacktestEngine::validate_observations(candles) {
+            return unavailable(e.to_string());
+        }
+        let split = (candles.len() as f64 * config.train_split).round() as usize;
+        if split < 25 || candles.len() - split < 15 {
+            return unavailable("The requested split needs at least 25 training and 15 held-out observations; no split or strategy was substituted.".into());
+        }
+        // Only performance metrics are returned; no bootstrap is used to choose or evaluate a candidate.
+        let config_for_bars = BacktestConfig {
+            monte_carlo_runs: 0,
+            ..config.backtest.clone()
+        };
         let train = &candles[..split];
         let test = &candles[split..];
 
@@ -119,7 +136,7 @@ signal_short(close < lo[1], "20-bar low breakdown")"##,
                 train,
                 source,
                 SandboxLimits::default(),
-                &config.backtest,
+                &config_for_bars,
             ) else {
                 continue;
             };
@@ -127,7 +144,7 @@ signal_short(close < lo[1], "20-bar low breakdown")"##,
                 test,
                 source,
                 SandboxLimits::default(),
-                &config.backtest,
+                &config_for_bars,
             ) else {
                 continue;
             };
@@ -176,6 +193,24 @@ mod tests {
     use super::*;
     use candel_core::generate_synthetic_candles;
 
+    #[test]
+    fn rejects_invalid_or_impossible_split_instead_of_changing_it() {
+        let c = generate_synthetic_candles(60, 100., 23);
+        for f in [0.2, 0.99, f64::NAN] {
+            let r = StrategyLab::evolve(
+                &c,
+                &StrategyLabConfig {
+                    train_split: f,
+                    ..Default::default()
+                },
+            );
+            assert!(r.winner.is_none() && r.candidates.is_empty());
+            assert_eq!(r.train_bars, 0);
+        }
+        let r = StrategyLab::evolve(&c[..40], &StrategyLabConfig::default());
+        assert!(r.selection_basis.contains("no split"));
+        assert_eq!(r.test_bars, 0);
+    }
     #[test]
     fn held_out_prices_cannot_choose_the_training_winner() {
         let original = generate_synthetic_candles(240, 100., 60);

@@ -13,6 +13,8 @@ Candel is a charting and market-data research workspace. The desktop is native R
 | Local mobile companion | Use the same portable charts and source labels. Optionally install only the offline interface; account/session data is never part of that cache. | Open `/mobile/` on the node. [Operator and account guide](apps/candel-daemon/LOCAL_NODE.md) |
 | CLI and stdio MCP | Inspect, validate and backtest your own OHLCV observations. A ticker by itself never supplies prices. | [CLI commands and formats](apps/candel-cli/README.md) |
 
+**First minute, no key:** open the native app to see genuine dated Taiwan sessions. Use Up/Down to switch between the two verified stocks, Left/Right for their published dates, or Ctrl+Shift+B for the full Taiwan exchange report. For other markets use Ctrl+K and check the exact ticker, venue and source. A source may identify a listing without supplying a price. In the browser, try the same exchange report or open your own OHLCV file; no account or external price request is needed for either path.
+
 From the repository root, using an up-to-date Rust toolchain:
 
 ```sh
@@ -28,7 +30,7 @@ The desktop needs the OS graphics SDKs documented in the [native guide](apps/can
 A result identifies the source, symbol and venue. The same ticker can mean different issuers; a currency's spelling can change its unit (`GBp` is not `GBP`). A directory result is **not** evidence of historical price entitlement, tradability, market-open status, or a connected account.
 
 - **Global reference:** search or page the provider's actual stock and ETF snapshots with their source status. Partial, stale, unavailable and conflicting data remain visible as such. The local node can serve one page at a time instead of requiring a large download on every phone.
-- **Taiwan daily report:** the browser and mobile desk link to a [complete dated exchange edition](apps/candel-site/open-data/README.md#complete-daily-board). Every row can be paged, searched or downloaded without a market key. A missing close stays missing; the report does not assign a per-row currency or security class.
+- **Taiwan daily report:** the native desktop (Ctrl+Shift+B) and the [browser/mobile desk](apps/candel-site) open the [complete dated exchange edition](apps/candel-site/open-data/README.md#complete-daily-board). Every row can be paged, searched or downloaded without a market key. A missing close stays missing; the report does not assign a per-row currency or security class.
 - **Taiwan:** an official exchange issuer registry supplements missing commercial listings. A registry entry is not automatically a confirmed TWD common stock. An optional, separately labeled lookup can verify an exact venue-level identity and then read a published exchange session. The report's trading date and the retrieval time are distinct.
 - **United States:** open the original, user-selected NasdaqTrader listed/other-listed files for an independent, local-only reference universe, including original names, symbols, file dates and documented segments. An unreported security class or unit is not inferred. Imported identity does not authorize or automatically request paid prices.
 - **Quotes and history:** Twelve Data requires the user's or operator's authorized subscription for the exact venue, instrument and interval. A regular-session quote is separate from the last chart bar. Reported/unreported volume is preserved; no other listing, currency, derivative or exchange fills missing observations.

@@ -154,55 +154,39 @@ fn bootstrap_unavailable(value: &MonteCarloSummary) -> bool {
     value.runs == 0
 }
 
-pub struct BacktestEngine;
-
-impl BacktestEngine {
-    /// Compiles and executes a `candel-script` program, then runs a zero-lookahead backtest.
-    pub fn run_script(
-        candles: &[Candle],
-        script_source: &str,
-        limits: SandboxLimits,
-        config: &BacktestConfig,
-    ) -> Result<BacktestReport, BacktestError> {
-        let engine = ScriptEngine::new(limits);
-        let script_out = engine.run(script_source, candles)?;
-        let mut report = Self::run_signals(candles, &script_out.signals, config)?;
-        report.script_output = Some(script_out);
-        Ok(report)
-    }
-
-    /// Executes a deterministic, zero-lookahead backtest from a list of bar-close signals.
-    ///
-    /// A signal emitted on bar `i` is queued and filled on bar `i + 1` open with adverse
-    /// spread + slippage + commission so strategies can never peek into future bars.
-    pub fn run_signals(
-        candles: &[Candle],
-        signals: &[TradeSignal],
-        config: &BacktestConfig,
-    ) -> Result<BacktestReport, BacktestError> {
-        if candles.len() < 2 {
-            return Err(BacktestError::InsufficientData);
-        }
-        if !config.initial_capital.is_finite()
-            || !(0.0..=1e15).contains(&config.initial_capital)
-            || config.initial_capital == 0.0
-            || !(0.0..=1.0).contains(&config.position_size_pct)
-            || !(0.0..=10_000.0).contains(&config.commission_bps)
-            || !config.slippage_bps.is_finite()
-            || !config.spread_bps.is_finite()
-            || config.slippage_bps < 0.
-            || config.spread_bps < 0.
-            || config.slippage_bps + config.spread_bps >= 10_000.
-            || [config.stop_loss_pct, config.take_profit_pct]
+impl BacktestConfig {
+    pub fn validate(&self) -> Result<(), BacktestError> {
+        if !self.initial_capital.is_finite()
+            || !(0.0..=1e15).contains(&self.initial_capital)
+            || self.initial_capital == 0.0
+            || !(0.0..=1.0).contains(&self.position_size_pct)
+            || !(0.0..=10_000.0).contains(&self.commission_bps)
+            || !self.slippage_bps.is_finite()
+            || !self.spread_bps.is_finite()
+            || self.slippage_bps < 0.
+            || self.spread_bps < 0.
+            || self.slippage_bps + self.spread_bps >= 10_000.
+            || [self.stop_loss_pct, self.take_profit_pct]
                 .into_iter()
                 .flatten()
                 .any(|x| !(0.0..1.0).contains(&x) || x == 0.0)
-            || config
+            || self
                 .periods_per_year
                 .is_some_and(|x| !(1.0..=31_557_600.).contains(&x))
-            || config.monte_carlo_runs > 1000
+            || self.monte_carlo_runs > 1000
         {
             return Err(BacktestError::InvalidConfig("Use valid capital, position fraction, costs, exits and optional annual frequency; bootstrap is limited to 1,000 runs.".into()));
+        }
+        Ok(())
+    }
+}
+
+pub struct BacktestEngine;
+
+impl BacktestEngine {
+    pub fn validate_observations(candles: &[Candle]) -> Result<(), BacktestError> {
+        if candles.len() < 2 {
+            return Err(BacktestError::InsufficientData);
         }
         if candles.len() > 50_000
             || candles
@@ -217,6 +201,42 @@ impl BacktestEngine {
         {
             return Err(BacktestError::InvalidConfig("Expected no more than 50,000 chronological, distinct observed OHLCV rows with valid prices and quantities.".into()));
         }
+        Ok(())
+    }
+    /// Compiles and executes a `candel-script` program, then runs a zero-lookahead backtest.
+    pub fn run_script(
+        candles: &[Candle],
+        script_source: &str,
+        limits: SandboxLimits,
+        config: &BacktestConfig,
+    ) -> Result<BacktestReport, BacktestError> {
+        config.validate()?;
+        Self::validate_observations(candles)?;
+        let engine = ScriptEngine::new(limits);
+        let script_out = engine.run(script_source, candles)?;
+        let mut report = Self::run_valid_signals(candles, &script_out.signals, config)?;
+        report.script_output = Some(script_out);
+        Ok(report)
+    }
+
+    /// Executes a deterministic, zero-lookahead backtest from a list of bar-close signals.
+    ///
+    /// A signal emitted on bar `i` is queued and filled on bar `i + 1` open with adverse
+    /// spread + slippage + commission so strategies can never peek into future bars.
+    pub fn run_signals(
+        candles: &[Candle],
+        signals: &[TradeSignal],
+        config: &BacktestConfig,
+    ) -> Result<BacktestReport, BacktestError> {
+        config.validate()?;
+        Self::validate_observations(candles)?;
+        Self::run_valid_signals(candles, signals, config)
+    }
+    fn run_valid_signals(
+        candles: &[Candle],
+        signals: &[TradeSignal],
+        config: &BacktestConfig,
+    ) -> Result<BacktestReport, BacktestError> {
         // Index signals by bar_index (keep last signal per bar if multiple fire on same bar)
         let mut signal_by_bar: Vec<Option<&TradeSignal>> = vec![None; candles.len()];
         for sig in signals {

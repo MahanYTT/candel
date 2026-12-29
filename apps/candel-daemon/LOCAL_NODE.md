@@ -131,6 +131,8 @@ A parameter grid is an in-sample comparison, not independent validation. The max
 
 ### Benchmarks from supplied observations, not executions
 
-`POST /api/v1/research/bar-benchmarks` accepts `{"symbol":"optional caller label","candles":[...]}`. Each candle uses signed integer `timestamp_ns` and integer `open/high/low/close/volume` scaled by 100,000,000. It reports exact first open, last close, high, low, summed volume and timestamps as strings; the volume-weighted **bar close** is rounded to eight decimals and is not trade-by-trade VWAP. Zero total volume or numeric overflow leaves it unavailable. No provider, currency, venue or fill is inferred.
+`POST /api/v1/research/bar-benchmarks` accepts `{"symbol":"optional caller label","candles":[...]}`. Each candle uses signed integer `timestamp_ns` and integer `open/high/low/close/volume` scaled by 100,000,000. It reports exact first open, last close, high, low, summed volume and timestamps as strings; the volume-weighted **bar close** is rounded to eight decimals and is not trade-by-trade VWAP. Zero total volume or numeric overflow leaves it unavailable. The route accepts up to 50,000 bars and a 12 MiB JSON body. No provider, currency, venue or fill is inferred.
 
 The former production execution simulation and experimental 3D grid return 501 with alternatives. Candles cannot reveal a named venue's bid/ask, queue, maker fees or fills; the prototype cube's assumed frequency and capped scores do not establish risk. The historical 2D grid, portfolio scenarios, and locally supplied bar benchmarks remain available.
+
+Historical tests validate their assumptions before requesting provider data. The fixed-script comparison requires an explicit-valid 50-85% training split, at least 25 training observations, and 15 held-out observations; it never stretches a requested split to fit.
