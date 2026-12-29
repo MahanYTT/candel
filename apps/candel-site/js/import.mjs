@@ -1,5 +1,5 @@
 /* Candel - Copyright (C) 2026 MahanYTT. AGPL-3.0-or-later; see LICENSE and NOTICE. */
-import {MarketError,validateBar,sortBars,dateUtc,marketTimeLimit} from './market.mjs';
+import {MarketError,validateBar,sortBars,dateUtc,marketTimeLimit,canFrame,priceable} from './market.mjs';
 import {visitRows} from './catalog.mjs';
 import {createLocalWorker} from './local-worker-entry.mjs';
 const bad=m=>new MarketError('csv',m);
@@ -113,7 +113,56 @@ export function csvOf(series){
   const cell=n=>n==null?'':String(n),ns=!series.dateOnly&&series.timestampPrecision==='ns';
   return [series.dateOnly?'Date,Open,High,Low,Close,Volume':(ns?'timestamp_ns':'timestamp_ms')+',open,high,low,close,volume',...series.bars.map(b=>[(series.dateOnly?new Date(b.t).toISOString().slice(0,10):ns?b.timestampNs:b.t),...['o','h','l','c','v'].map(k=>b.raw?.[k]??b[k])].map(cell).join(','))].join('\r\n')+'\r\n';
 }
-export function saveCsv(series,filename,doc=document){
-  const url=URL.createObjectURL(new Blob([csvOf(series)],{type:'text/csv;charset=utf-8'})),a=doc.createElement('a');
-  a.href=url;a.download=(filename||'candel').replace(/[^\w.-]/g,'_').slice(0,100)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+const iso=ms=>Number.isSafeInteger(ms)&&Math.abs(ms)<=8640000000000000?new Date(ms).toISOString():null;
+// Describe exactly the current numeric export. Whitelist all fields: local filenames, keys,
+// account IDs, internal node hostnames, raw requests, and other privately selected files never enter a note.
+export async function observationNote(series,listing,frame,{replay=false}={},webcrypto=globalThis.crypto){
+  const n=series?.bars?.length;if(!Number.isInteger(n)||n<1||n>MAX_ROWS||!webcrypto?.subtle)throw bad('A source note needs loaded observations and a secure browser context.');
+  const source=listing?.provider;
+  const local=source==='csv',published=source==='open_twse',td=source==='twelve',cb=source==='coinbase';
+  if(!local&&!published&&!td&&!cb)throw bad('This observed source cannot be identified.');
+  if(!local&&(!series.currency||listing.currency!==series.currency))throw bad('Cannot match the observed unit to its source.');
+  const provenance={provider:local?'user_local_csv':published?'twse_open_data':td?'twelve_data':'coinbase_spot',
+    ticker:local?null:listing.symbol,venue:local?null:(listing.mic||listing.exchange),currency:local?null:series.currency,
+    provider_interval:local?null:published?'published_daily_sessions':frame,source_url:null,attribution:null};
+  if(local){
+    if(series.currency||!series.source.startsWith('Local file: '))throw bad('Cannot match the local file source.');
+    provenance.identity_verified=false;provenance.opened_on_device_at_utc=iso(series.fetchedAt);
+  }else if(published){
+    const report=series.sourceReport,found=report?.listings?.find(v=>v.item.id===listing.id);
+    if(series.provider!=='twse_open_data'||series.observationMode!=='published'||!found)throw bad('No verified archive identity for the selected bars.');
+    const m=new Map(found.sessions.filter(x=>x.bar).map(x=>[x.t,x]));
+    provenance.attribution=report.attribution;provenance.source_url=report.dataset;provenance.license_url=report.license;
+    provenance.venue_figi=found.venueFigi;provenance.identity_source_url=report.reference;provenance.identity_terms_url=report.referenceUse;
+    provenance.issuer_source_url=report.issuerDataset;
+    provenance.included_source_reports=series.bars.map(b=>{
+      const s=m.get(b.t);if(!s||s.bar!==b)throw bad('An exported row does not match the attributed source edition.');
+      return {session_date:s.date,retrieved_at_utc:iso(s.received),source_url:s.endpoint};
+    });
+  }else{
+    if(series.verifiedListingId!==listing.id||series.sourceInterval!==frame||!canFrame(listing,frame)||(td?!priceable(listing)||!['Twelve Data','Twelve Data via this Candel node','Saved Twelve Data history on this Candel node'].includes(series.source):series.source!=='Coinbase Exchange'))
+      throw bad('Cannot match this source or interval to the observed bars.');
+    provenance.source_url=td?'https://api.twelvedata.com/time_series':'https://api.exchange.coinbase.com/products/'+encodeURIComponent(listing.symbol)+'/candles';
+    if(cb)provenance.terms_url='https://www.coinbase.com/legal/market_data';
+    else provenance.attribution_url='https://twelvedata.com/';
+    provenance.attribution=td?'Data provided by Twelve Data.':'Coinbase Exchange historical spot candles.';
+    provenance.received_by_desk_at_utc=iso(series.fetchedAt);provenance.saved_node_snapshot=series.observationMode==='cache';
+    if(provenance.saved_node_snapshot)provenance.snapshot_saved_at_utc=iso(series.savedAt);
+  }
+  const column=series.dateOnly?'Date':series.timestampPrecision==='ns'?'timestamp_ns':'timestamp_ms';
+  const time=b=>series.dateOnly?new Date(b.t).toISOString().slice(0,10):column==='timestamp_ns'?b.timestampNs:String(b.t);
+  const bytes=new TextEncoder().encode(csvOf(series)),digest=new Uint8Array(await webcrypto.subtle.digest('SHA-256',bytes));
+  return {format:'candel.browser.observations.v1',csv_sha256:[...digest].map(x=>x.toString(16).padStart(2,'0')).join(''),
+    csv_bytes:bytes.byteLength,observations:n,missing_volume:series.bars.reduce((sum,b)=>sum+(b.v==null?1:0),0),
+    time_basis:series.dateOnly?(local?'supplied_calendar_date':'exchange_session_date'):'utc_instant',time_column:column,
+    first_time:time(series.bars[0]),last_time:time(series.bars[n-1]),historical_replay:replay===true,
+    scope:replay?'through_replay_cursor':'all_loaded_observations',live_quote:false,provenance,
+    note:'The checksum identifies the accompanying numeric CSV, not its authenticity, a live quote, or permission to redistribute provider data.'};
 }
+function saveText(text,filename,extension,mime,doc){
+  const url=URL.createObjectURL(new Blob([text],{type:mime})),a=doc.createElement('a');
+  a.href=url;a.download=(filename||'candel').replace(/[^\w.-]/g,'_').slice(0,100)+extension;
+  a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+export function saveCsv(series,filename,doc=document){saveText(csvOf(series),filename,'.csv','text/csv;charset=utf-8',doc);}
+export function saveSourceNote(note,filename,doc=document){saveText(JSON.stringify(note,null,2)+'\n',filename,'.source.json','application/json',doc);}

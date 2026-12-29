@@ -221,7 +221,7 @@ export function parseTD(data,i,tf){
   if(data.values.length>240)throw error('size','The provider exceeded the requested 240 bars.');
   const dateOnly=sessionFrame(tf),cap=marketTimeLimit(dateOnly,Date.now(),meta.exchange_timezone);
   const bars=sortBars(data.values.map(r=>validateBar(checkMarketTime(dateUtc(r?.datetime,dateOnly),dateOnly,cap),r?.open,r?.high,r?.low,r?.close,r?.volume)));
-  return {bars,dateOnly,currency:cleaner(meta.currency)||i.currency,source:'Twelve Data',timezone:dateOnly?(cleaner(meta.exchange_timezone)||'exchange calendar'):'UTC',fetchedAt:Date.now()};
+  return {bars,dateOnly,verifiedListingId:i.id,sourceInterval:tf,currency:cleaner(meta.currency)||i.currency,source:'Twelve Data',timezone:dateOnly?(cleaner(meta.exchange_timezone)||'exchange calendar'):'UTC',fetchedAt:Date.now()};
 }
 export function parseCB(data,{granularity,start,end}={}){
   if(!Array.isArray(data))throw error('format','Coinbase returned an invalid candle series.');
@@ -262,7 +262,7 @@ export async function history(i,tf,key='',signal,fetcher){
   const u=new URL(path+'/candles',CB);
   u.searchParams.set('granularity',String(granularity));u.searchParams.set('start',new Date(start*1000).toISOString());u.searchParams.set('end',new Date(end*1000).toISOString());
   const result=parseCB(await fetchSource(u,{signal,fetcher,maxBytes:512*1024}),{granularity,start,end});
-  result.currency=p.quote_currency;return result;
+  result.currency=p.quote_currency;result.verifiedListingId=i.id;result.sourceInterval=tf;return result;
 }
 export function stamp(s,value){
   const t=typeof value==='object'?value.t:value,iso=new Date(t).toISOString();

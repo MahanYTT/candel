@@ -18,6 +18,14 @@ def save(p,folder,stem):
     dest=folder/(stem+'.csv'); token.value.save_as(dest)
     return dest,token.value.suggested_filename
 
+def note(p,folder,stem,csvfile):
+    with p.expect_download() as e:p.locator('#export-note').click()
+    dest=folder/(stem+'.source.json');e.value.save_as(dest)
+    n=json.loads(dest.read_bytes());wire=csvfile.read_bytes()
+    assert n['csv_sha256']==hashlib.sha256(wire).hexdigest() and n['csv_bytes']==len(wire)
+    assert e.value.suggested_filename.endswith('.source.json') and not n['live_quote']
+    return n
+
 def inspect(cli,path,ok=True):
     env={k:v for k,v in os.environ.items() if not k.endswith('API_KEY')}
     a=subprocess.run([str(cli),'inspect','--csv',str(path),'--json'],env=env,capture_output=True,timeout=12,
@@ -54,6 +62,14 @@ def run(browser, url, surface, width, height, folder, cli, native_export):
         official,_=save(pg,folder,surface+'-official-observed')
         with official.open(newline='') as f:actual=list(csv.reader(f))
         assert actual[1:]==expected, (actual,expected)
+        origin_note=note(pg,folder,surface+'-official-source',official)
+        assert origin_note['provenance']['venue_figi']==original['venue_figi'] and origin_note['provenance']['currency']=='TWD'
+        assert [x['session_date'] for x in origin_note['provenance']['included_source_reports']]==[r[0] for r in expected]
+        pg.locator('#replay').click();public_prefix,_=save(pg,folder,surface+'-published-prefix')
+        limited_note=note(pg,folder,surface+'-official-prefix',public_prefix)
+        assert limited_note['observations']==1 and limited_note['historical_replay']
+        assert len(limited_note['provenance']['included_source_reports'])==1 and limited_note['last_time']==expected[0][0]
+        base.wait_text(pg,'#source-status','Exchange report retrieved');pg.locator('#replay').click()
         if cli:
             d=inspect(cli,official);assert d['bars']==len(expected) and d['time_basis']=='exchange_session_date' and Decimal(d['last_close'])==Decimal(expected[-1][4])
         # Once the file is re-opened, there is no evidence of a ticker/currency, even if the filename resembles one.
@@ -74,6 +90,10 @@ def run(browser, url, surface, width, height, folder, cli, native_export):
         p1,suggest=save(pg,folder,surface+'-only-first')
         assert '1day' not in suggest and 'replay' in suggest and 'qa-' not in suggest, suggest
         lines=p1.read_text().splitlines();assert lines==['timestamp_ns,open,high,low,close,volume','1730611800000000001,1.00000001,2,.5,1.01000000,'],lines
+        local_note=note(pg,folder,surface+'-missing-volume',p1);provenance=local_note['provenance']
+        assert local_note['first_time']==local_note['last_time']=='1730611800000000001' and local_note['missing_volume']==1
+        assert provenance['ticker'] is provenance['currency'] is provenance['provider_interval'] is None
+        assert 'qa-mixed-time' not in json.dumps(local_note) and local_note['historical_replay']
         if cli:inspect(cli,p1,False)  # strict CLI needs an observed volume, never silently zero
         pg.locator('#chart').focus();pg.keyboard.press('ArrowRight');base.wait_text(pg,'#observation','05:30:00.000000002');assert not pg.locator('#volume').is_disabled()
         pg.locator('#replay').click();base.wait_text(pg,'#observation','06:30:00.000000001')

@@ -25,7 +25,7 @@ export function parseNodeHistory(data,i,tf,mode='provider'){
     if(!Number.isSafeInteger(savedAt)||savedAt<=0||savedAt>now+60000||
       data.as_of_ms>marketTimeLimit(dateOnly,savedAt,data.exchange_timezone))throw invalid('format','The cache save time is absent or inconsistent with the source observations.');
   }
-  return {bars,dateOnly,currency:l.currency,source:cached?'Saved Twelve Data history on this Candel node':'Twelve Data via this Candel node',
+  return {bars,dateOnly,verifiedListingId:i.id,sourceInterval:tf,currency:l.currency,source:cached?'Saved Twelve Data history on this Candel node':'Twelve Data via this Candel node',
     observationMode:mode,savedAt:cached?savedAt:null,asOf:data.as_of_ms,timezone:dateOnly?(data.exchange_timezone||'exchange calendar'):'UTC',fetchedAt:now};
 }
 export async function nodeHistory(i,tf,origin,signal,fetcher=globalThis.fetch,{source='provider',timeoutMs=16000}={}){
