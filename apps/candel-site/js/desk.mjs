@@ -1,6 +1,6 @@
 /* Candel - Copyright (C) 2026 MahanYTT. AGPL-3.0-or-later; see LICENSE and NOTICE. */
 /* Candel | AGPL-3.0-or-later. No embedding a provider credential, connected brokerage or sample prices. */
-import {defaultCrypto,MarketError,readInstrument,instrument,history,TF,canFrame,stamp,atPrice,priceable} from './market.mjs';
+import {defaultCrypto,MarketError,readInstrument,instrument,history,TF,canFrame,stamp,atPrice,priceable,directoryCooldowns,mergeDirectoryCooldowns,onDirectoryCooldownChange} from './market.mjs';
 import {suggestions,getPairs,filterPairs} from './catalog.mjs';
 import {CandleChart} from './chart.mjs';
 import {changeLabel,ObservedStudies,Replay} from './studies.mjs';
@@ -24,6 +24,8 @@ const spotAllowed=['licensed','local'].includes(document.documentElement.dataset
 const openHint=instrument('open_twse','2330','','TWSE','XTAI','Taiwan','TWD','Common Stock');let openReport=null;
 let selected=openHint,frame='1day',series=null,hasKey='',seriesId='',g=0,controller=null,searchId=0,searchCtrl=null,pairs=null,pairsLoading=null,qTimer=null,mode='list',page=0,resultHits=[],resultQuery='',fromDirectory=false,worker=null,dirReady=false,dirBusy=false,dirSummary=null,dirFilter='all',totalPages=0;
 let nodeDir=false,referenceCursor=null,referenceKey='',closeGeneration=0,closeRequest=null,officialRead=null;
+// Coordinates only public time limits with the dedicated same-tab vendor directory worker.
+onDirectoryCooldownChange(gates=>worker?.postMessage({type:'cooldowns',gates}));
 let importEpoch=0;
 let nodeReference='combined',quoteEpoch=0,quoteRequest=null,quoteExpiry=0,priorQuote=null;
 let usActive=false,usLoading=false,usSummary=null,usEpoch=0;
@@ -147,7 +149,7 @@ async function load(refresh,source='provider'){
   $('reload').disabled=true;
   try{const nodeWanted=hostedOnNode&&i.provider==='twelve'&&(source==='cache'||!hasKey);const data=nodeWanted?await nodeHistory(i,f,location.origin,controller.signal,undefined,{source}):await history(i,f,hasKey,controller.signal);if(n!==g)return;show(data,id);}
   catch(e){if(n!==g||e.code==='cancelled')return;const msg=e.message||'The source did not return this series.';if(!prior){clearChart(msg);say('source-status',i.provider==='twelve'?'No substitute instrument or derivative is used.':'No other venue or currency was substituted.');}else{say('source-status','Refresh failed. Showing the prior snapshot loaded '+new Date(series.fetchedAt).toISOString()+'. '+msg);}
-    if(e.code==='key'){$('connection').open=true;}if(e.code==='limited'&&e.retryAt)say('tools-message','Retry after '+new Date(e.retryAt).toISOString().slice(11,19)+' UTC.');
+    if(e.code==='key'){$('connection').open=true;}if(e.retryAt)say('tools-message','Earliest retry: '+new Date(e.retryAt).toISOString()+'.');
   }finally{if(n===g)$('reload').disabled=false;}
 }
 $('reload').addEventListener('click',()=>load(true));$('node-cache').addEventListener('click',()=>load(false,'cache'));$('zoom-in').addEventListener('click',()=>chart.zoom(.8));$('zoom-out').addEventListener('click',()=>chart.zoom(1.25));$('fit').addEventListener('click',()=>chart.reset());$('trend').addEventListener('click',()=>{chart.drawMode(!chart.drawing);$('trend').setAttribute('aria-pressed',String(chart.drawing));});$('clear-lines').addEventListener('click',()=>chart.clearLines());
@@ -242,11 +244,12 @@ function browseNode(reference){if(!hostedOnNode)return;twseLocal.disable();usEpo
 $('node-dir').addEventListener('click',()=>browseNode('combined'));$('node-twse').addEventListener('click',()=>browseNode('twse'));
 $('load-dir').addEventListener('click',()=>{if(dirBusy)return;twseLocal.disable();usEpoch++;usLoading=false;usActive=false;nodeDir=false;referenceCursor=null;$('node-dir').setAttribute('aria-pressed','false');try{
   if(!worker){worker=new Worker(new URL('./catalog-worker.mjs',import.meta.url),{type:'module'});worker.onmessage=({data:d})=>{
+    if(d.type==='cooldowns'){mergeDirectoryCooldowns(d.gates);return;}
     if(d.type==='state'||d.type==='ready'){if(!nodeDir&&!usActive&&!twseLocal.using())dirInfo(d);if(d.type==='ready'){dirBusy=false;$('load-dir').disabled=false;say('load-dir','Refresh reference lists');if(mode==='list')runSearch();}return;}
     if(d.id!==searchId||!fromDirectory||nodeDir||usActive||twseLocal.using())return;if(d.type==='error'){say('search-status',d.message);return;}
     if(d.type==='result'){page=d.page;dirInfo(d);const qualifier=d.partial?'Partial ':d.stale?'Stale ':'';const notes=[d.warning,d.stale?'Older reference data, not an up-to-date listing guarantee.':'',d.refreshFailed?'Latest refresh failed.':'',d.unresolved?d.unresolved+' ambiguous or incomplete records withheld.':''].filter(Boolean).join(' ');resultView(d.items,d.total,d.page,qualifier+(dirFilter==='etfs'?'ETF':dirFilter==='stocks'?'Stock':'Stock and ETF')+' reference directory',false,true,notes);}
   };worker.onerror=()=>{dirBusy=false;dirReady=false;worker?.terminate();worker=null;$('load-dir').disabled=false;say('dir-status','Directory worker unavailable. Quick search is still available.');if(mode==='list')runSearch();};}
-  dirBusy=true;$('load-dir').disabled=true;say('dir-status','Downloading public reference metadata on this device…');worker.postMessage({type:'load',id:0,force:!!dirSummary});
+  dirBusy=true;$('load-dir').disabled=true;say('dir-status','Downloading public reference metadata on this device…');worker.postMessage({type:'load',id:0,force:!!dirSummary,gates:directoryCooldowns()});
 }catch{dirBusy=false;$('load-dir').disabled=false;say('dir-status','This browser cannot run the full-directory worker. Quick search is still available.');}});
 const node=$('check-node');
 if(node)node.addEventListener('click',async()=>{node.disabled=true;const c=new AbortController(),timer=setTimeout(()=>c.abort(),5000);try{

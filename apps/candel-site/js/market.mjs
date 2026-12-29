@@ -7,7 +7,32 @@ export class MarketError extends Error {
   constructor(code, message, retryAt = 0) {super(message); this.name = 'MarketError'; this.code = code; this.retryAt = retryAt;}
 }
 const error = (code, message, retryAt) => new MarketError(code, message, retryAt);
-const cooldown = new Map();
+const cooldown=new Map(),gateListeners=new Set();
+const tdOrigin=new URL(TD).origin;
+// Same-tab sharing between the desk and its dedicated directory worker. Do not copy URLs,
+// query strings, symbols, filenames, account state or keys; the public method set is bounded.
+const tdScopes=['provider','stocks','etf','symbol_search','time_series','quote'];
+const scopeKey=scope=>scope==='provider'?tdOrigin:tdOrigin+':/'+scope;
+export function directoryCooldowns(gates=cooldown,at=Date.now()){
+  const out=[];
+  for(const scope of tdScopes){
+    const held=gates.get(scopeKey(scope));
+    if(held?.until>at)out.push({scope,code:held.code,until:held.until,reported:held.reported});
+  }
+  return out;
+}
+export function mergeDirectoryCooldowns(list,gates=cooldown,at=Date.now()){
+  if(!Array.isArray(list)||list.length>tdScopes.length)return;
+  for(const item of list){
+    if(!item||!tdScopes.includes(item.scope)||!Number.isSafeInteger(item.until)||item.until<=at||item.until>8640000000000000)continue;
+    if(item.scope==='provider'?![418,429].includes(item.code):item.code!==503)continue;
+    if((item.reported!==null&&item.reported!==item.until)||(item.code===503&&item.reported===null))continue;
+    const key=scopeKey(item.scope),old=gates.get(key);
+    if(!old||old.until<item.until||(old.until===item.until&&old.reported===null&&item.reported!==null))
+      gates.set(key,{code:item.code,until:item.until,reported:item.reported});
+  }
+}
+export function onDirectoryCooldownChange(notify){gateListeners.add(notify);return ()=>gateListeners.delete(notify);}
 const cleaner = (v, max=200) => typeof v === 'string' && v.length <= max && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(v) ? v.trim() : '';
 export const textField=cleaner;
 export function providerFailure(code, retryAt) {
@@ -23,7 +48,8 @@ function reportedRetryAt(header,now) {
   if(/^\d+$/.test(h))return Math.min(max,now+Number(h)*1000);
   // IMF-fixdate and both obsolete HTTP-date formats.
   if(!/^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT|[A-Za-z]+, \d{2}-[A-Z][a-z]{2}-\d{2} \d\d:\d\d:\d\d GMT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d \d{4})$/.test(h))return null;
-  const date=Date.parse(h);return Number.isFinite(date)?Math.max(now,date):null;
+  // The obsolete asctime form has no zone suffix, but an HTTP-date is always GMT.
+  const date=Date.parse(h+(/^[A-Za-z]{3} /.test(h)?' GMT':''));return Number.isFinite(date)?Math.max(now,date):null;
 }
 export function retryAt(header,now=Date.now()) {return reportedRetryAt(header,now)??now+60000;}
 function routeGate(u){
@@ -35,7 +61,17 @@ function routeGate(u){
   return u.origin+':'+(['/','/stocks','/etf','/symbol_search','/quote','/time_series','/products','/products/:id','/products/:id/candles'].includes(path)?path:'other');
 }
 function gateError(gate){
-  const e=providerFailure(gate.code,gate.until);e.providerRetryAt=gate.reported;e.httpStatus=gate.code;return e;
+  const e=providerFailure(gate.code,gate.until);e.providerRetryAt=gate.reported;e.httpStatus=gate.code;
+  if(gate.until>0)e.message+=(gate.reported===null?' Local retry after: ':' Earliest provider retry: ')+new Date(gate.until).toISOString()+'.';
+  return e;
+}
+function effectiveGate(u,gates,at){
+  let longest=null;
+  for(const scope of [u.origin,routeGate(u)]){
+    const held=gates.get(scope);if(!held)continue;
+    if(held.until<=at)gates.delete(scope);else if(!longest||held.until>longest.until)longest=held;
+  }
+  return longest;
 }
 function failureWithGate(code,header,u,now,gates){
   const limited=code===418||code===429,reported=reportedRetryAt(header,now);
@@ -43,8 +79,11 @@ function failureWithGate(code,header,u,now,gates){
   const key=limited?u.origin:routeGate(u),current=gates.get(key);
   // Concurrent short failures cannot shorten an observed quiet period.
   const gate={code,until,reported:(limited||code===503)?reported:null};
-  if(until>now&&(!current||current.until<until))gates.set(key,gate);
-  return gateError(current&&current.until>until&&current.until>now?current:gate);
+  if(until>now&&(!current||current.until<until||(current.until===until&&current.reported===null&&gate.reported!==null))){
+    gates.set(key,gate);
+    if(gates===cooldown&&u.origin===tdOrigin)for(const notify of gateListeners){try{notify(directoryCooldowns(gates,now));}catch{/* optional worker may have closed */}}
+  }
+  return gateError(until>now?(effectiveGate(u,gates,now)||gate):gate);
 }
 // Bound both declared and actually delivered bytes; never buffer an entire
 // same-origin node or external price response before checking its length.
@@ -69,11 +108,7 @@ export async function fetchSource(url,{key='',signal,kind='json',maxBytes=2_000_
   const u=new URL(url), trusted=u.origin===new URL(TD).origin;
   if ((!trusted && u.origin!==new URL(CB).origin) || u.protocol!=='https:' || u.username || u.password || u.searchParams.has('apikey') || (key&&!trusted)) throw error('source','Unrecognized source.');
   if (key && (!cleaner(key,256)||/\s/.test(key))) throw error('key','The key format is invalid.');
-  for(const scope of [u.origin,routeGate(u)]){
-    const held=gates.get(scope);if(!held)continue;
-    if(held.until>now())throw gateError(held);
-    gates.delete(scope);
-  }
+  const held=effectiveGate(u,gates,now());if(held)throw gateError(held);
   if(signal?.aborted) throw error('cancelled','Request cancelled.');
   const ac=new AbortController();let timed=false;
   const abort=()=>ac.abort();signal?.addEventListener('abort',abort,{once:true});

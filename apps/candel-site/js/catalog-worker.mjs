@@ -1,5 +1,5 @@
 /* Candel - Copyright (C) 2026 MahanYTT. AGPL-3.0-or-later; see LICENSE and NOTICE. */
-import {TD,fetchSource,MarketError} from './market.mjs';
+import {TD,fetchSource,MarketError,mergeDirectoryCooldowns,directoryCooldowns} from './market.mjs';
 import {unpackDirectory,prepareDirectory,searchDirectory,browseDirectory} from './catalog.mjs';
 
 export const FRESH_MS=3*60*60*1000,MAX_STALE_MS=24*60*60*1000;
@@ -62,7 +62,8 @@ export function createDirectoryWorker({fetcher,now=Date.now,post=()=>{}}={}){
           const checked=now(),providerRetryAt=Number.isSafeInteger(e.providerRetryAt)?e.providerRetryAt:null;
           const retryAt=Math.max(checked+BACKOFF_MS,Number.isFinite(e.retryAt)?e.retryAt:0);
           const safeMessage=e instanceof MarketError?e.message:'Reference directory unavailable.';
-          const message=providerRetryAt!==null?safeMessage+' Earliest provider retry: '+new Date(providerRetryAt).toISOString()+'.':safeMessage;
+          const message=safeMessage;
+          if(e.code==='limited'||e.httpStatus===503)post({type:'cooldowns',gates:directoryCooldowns(gates,checked)});
           failures.set(kind,{message,code:e.code||'unavailable',status:e.httpStatus??null,retryAt,providerRetryAt});
           // Respect provider-wide throttles for both reference endpoints.
           if(e.code==='limited'){
@@ -80,6 +81,8 @@ export function createDirectoryWorker({fetcher,now=Date.now,post=()=>{}}={}){
   return async data=>{
     const id=data?.id;
     try{
+      if(data?.type==='cooldowns'||data?.type==='load')mergeDirectoryCooldowns(data.gates,gates,now());
+      if(data?.type==='cooldowns')return;
       if(data?.type==='load'){await load(data.force===true);post({id,type:'ready',...describe()});return;}
       if(data?.type==='query'||data?.type==='browse'){
         const {state,index}=view(),size=data.pageSize??30;
