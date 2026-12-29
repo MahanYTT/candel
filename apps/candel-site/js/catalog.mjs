@@ -8,7 +8,10 @@ const suffixes=Object.freeze({
   AS:'XAMS',PA:'XPAR',BR:'XBRU',LS:'XLIS',L:'LSE',DE:'XETR',F:'XFRA',MI:'XMIL',
   ST:'XSTO',CO:'XCSE',HE:'XHEL',OL:'XOSL',SW:'XSWX',VI:'XWBO',TO:'XTSE',V:'XTSX',
   AX:'XASX',HK:'XHKG',T:'XJPX',TW:'XTAI',TWO:'ROCO',KS:'XKRX',KQ:'XKOS',
-  BO:'XBOM',NS:'XNSE',SI:'XSES',SS:'XSHG',SZ:'XSHE',SA:'BVMF'
+  BO:'XBOM',NS:'XNSE',SI:'XSES',SS:'XSHG',SZ:'XSHE',SA:'BVMF',
+  BE:'XBER',DU:'XDUS',HM:'XHAM',HA:'XHAN',MU:'XMUN',SG:'XSTU',BD:'XBUD',IC:'XICE',JK:'XIDX',
+  IR:'XDUB',TA:'XTAE',KW:'XKUW',RG:'XRIS',VS:'XLIT',KL:'XKLS',MX:'XMEX',NZ:'XNZE',WA:'XWAR',
+  QA:'DSMD',JO:'XJSE',MC:'XMAD',BK:'XBKK',IS:'XIST',AE:'XDFM',CN:'XCNQ',SN:'XSGO'
 });
 export const canon=s=>String(s).normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().trim();
 const nameKey=s=>/[^\x00-\x7f]/.test(s)?canon(s).replace(/[^\p{L}\p{N}]+/gu,''):s.toLowerCase().replace(/[^a-z0-9]+/g,'');
@@ -19,7 +22,14 @@ const validVenue=s=>typeof s==='string' && s===s.trim() && /^[A-Za-z0-9 ._-]{1,5
 const validText=(s,max=512)=>typeof s==='string' && s.length<=max && !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(s);
 const stockTypes=new Set(['Stock','Common Stock','ETF','Preferred Stock','REIT','American Depositary Receipt','Global Depositary Receipt',
   'Depositary Receipt','Closed-end Fund','Trust','Limited Partnership']);
-const sameVenue=(x,m,want)=>!want||(typeof x==='string'&&typeof m==='string'&&(x.toUpperCase()===want||m.toUpperCase()===want||(want==='XNAS'&&x.toUpperCase()==='NASDAQ')));
+const sameVenue=(x,m,want,suffix='')=>{
+  if(!want)return true;
+  if(typeof x!=='string'||typeof m!=='string')return false;
+  const venue=x.toUpperCase(),mic=m.toUpperCase();
+  if(suffix)return want==='LSE'?venue==='LSE'&&(mic==='XLON'||mic==='AIMX'):mic===want;
+  if(want==='XNAS')return mic==='XNAS'||(venue==='NASDAQ'&&['XNGS','XNMS','XNCM'].includes(mic));
+  return venue===want||mic===want;
+};
 const comparison=(a,b)=>a<b?-1:a>b?1:0;
 const upperTicker=s=>/[a-z]/.test(s)?s.toUpperCase():s;
 
@@ -34,15 +44,16 @@ export function parseQuery(raw){
   } else {
     // Support legacy SYMBOL@MIC without splitting literal provider tickers such
     // as 1401@F. Use EXCHANGE:TICKER for any ambiguous @ or . suffix.
-    const at=q.lastIndexOf('@');
-    if(at>=0 && (!q.slice(0,at).trim()||!q.slice(at+1).trim()))throw new MarketError('query','Use a full ticker or SYMBOL@MIC.');
-    const tail=at<0?'':q.slice(at+1).trim().toUpperCase();
-    if(at>=0 && tail.length>=2 && validVenue(tail) && validTicker(q.slice(0,at).trim())){
-      venue=tail;term=q.slice(0,at).trim();
-    } else {
-      const dot=q.lastIndexOf('.');
-      if(dot>0 && validTicker(q.slice(0,dot)) && Object.hasOwn(suffixes,q.slice(dot+1).toUpperCase())){
-        suffix=q.slice(dot+1).toUpperCase();term=q.slice(0,dot);venue=suffixes[suffix];
+    const dot=q.lastIndexOf('.'),at=q.lastIndexOf('@');
+    // A real source ticker can contain @F/@S. In 1401@F.T the final .T is
+    // the notation and the complete 1401@F spelling must reach the source.
+    if(dot>0&&validTicker(q.slice(0,dot))&&Object.hasOwn(suffixes,q.slice(dot+1).toUpperCase())){
+      suffix=q.slice(dot+1).toUpperCase();term=q.slice(0,dot);venue=suffixes[suffix];
+    }else{
+      if(at>=0&&(!q.slice(0,at).trim()||!q.slice(at+1).trim()))throw new MarketError('query','Use a full ticker or SYMBOL@MIC.');
+      const tail=at<0?'':q.slice(at+1).trim().toUpperCase();
+      if(at>=0&&tail.length>=2&&validVenue(tail)&&validTicker(q.slice(0,at).trim())){
+        venue=tail;term=q.slice(0,at).trim();
       }
     }
   }
@@ -173,7 +184,7 @@ export function prepareDirectory(groups){
 }
 const prepared=groups=>groups?.[tag]?groups:prepareDirectory(groups);
 function rank(row,q){
-  if(!sameVenue(row[X],row[M],q.venue))return -1;
+  if(!sameVenue(row[X],row[M],q.venue,q.suffix))return -1;
   if(row[UP]===q.upper)return 0;
   if(row[TK]===q.ticker)return 1;
   if(q.venue)return -1; // An EXCHANGE:TICKER search cannot resolve to a neighboring ticker.
@@ -183,6 +194,15 @@ function rank(row,q){
   if(q.folded.length>=3&&row[NK].includes(q.folded))return 5;
   if(q.terms.length>=2&&q.terms.every(t=>row[NK].includes(t)))return 6;
   return -1;
+}
+// Only references are sorted (lazily, once per prepared snapshot). A qualified
+// lookup finds the equal punctuation-key range instead of scanning every listing.
+function qualifiedRows(v,q){
+  const index=v.byTicker??=v.all.slice().sort((a,b)=>comparison(a[TK],b[TK])||rowCompare(a,b));
+  let lo=0,hi=index.length;
+  while(lo<hi){const mid=lo+Math.floor((hi-lo)/2);if(index[mid][TK]<q.ticker)lo=mid+1;else hi=mid;}
+  const rows=[];for(let i=lo;i<index.length&&index[i][TK]===q.ticker;i++)if(rank(index[i],q)>=0)rows.push(index[i]);
+  return rows;
 }
 function pageOf(rows,page,pageSize,extra){
   const size=Number.isFinite(pageSize)?Math.max(1,Math.min(100,Math.trunc(pageSize))):30;
@@ -200,13 +220,30 @@ export function searchDirectory(groups,raw,page=0,pageSize=30,filter='all'){
   const key=JSON.stringify([q.term.toLowerCase(),q.venue,q.suffix,filter]);
   let last=v.last;
   if(last?.key!==key){
-    const tiers=Array.from({length:7},()=>[]);
-    for(const row of v[filter]){const n=rank(row,q);if(n>=0)tiers[n].push(row);}
     const rejected=[...v.unidentified,...v.conflicts];
-    let unresolved=rejected.filter(r=>keepKind(r,filter)&&rank(r,q)>=0).length;
-    let rows=tiers.flat(),warning=null;
+    let unresolved=0,rows=[],warning=null,literalSeen=false;
+    if(q.venue){
+      const pool=qualifiedRows(v,q),bad=rejected.filter(r=>rank(r,q)>=0);
+      // A reported literal is not its punctuation alias. Decide across all
+      // instrument types before filtering; an ETF tab must not resurrect a
+      // different ticker when the requested literal is a stock or unresolved.
+      literalSeen=pool.some(r=>r[UP]===q.upper)||bad.some(r=>r[UP]===q.upper);
+      const selected=literalSeen?pool.filter(r=>r[UP]===q.upper):pool;
+      unresolved=bad.filter(r=>(!literalSeen||r[UP]===q.upper)&&keepKind(r,filter)).length;
+      if(!literalSeen&&selected.length&&(bad.length||new Set(selected.map(r=>r[S])).size!==1)){
+        warning='The requested ticker punctuation is ambiguous. Search the exact spelling from the source.';
+      }else{
+        rows=selected.filter(r=>keepKind(r,filter));
+        if(!literalSeen&&rows.length)warning='The source writes '+q.term+' as '+rows[0][S]+'. The listing keeps its source spelling.';
+      }
+    }else{
+      const tiers=Array.from({length:7},()=>[]);
+      for(const row of v[filter]){const n=rank(row,q);if(n>=0)tiers[n].push(row);}
+      unresolved=rejected.filter(r=>keepKind(r,filter)&&rank(r,q)>=0).length;
+      rows=tiers.flat();
+    }
     const significant=hkSig(q.term,q.venue);
-    if(significant&&!rows.length&&!unresolved){
+    if(significant&&!rows.length&&!unresolved&&!literalSeen){
       // Check across BOTH kinds even for a filtered tab. Another spelling
       // belonging to an ETF is still not the same stock.
       const eq=r=>r[M]==='XHKG'&&hkSig(r[S],'XHKG')===significant;
@@ -236,14 +273,14 @@ export function searchDirectory(groups,raw,page=0,pageSize=30,filter='all'){
   }
   return pageOf(last.rows,page,pageSize,{duplicates:v.duplicates,unresolved:last.unresolved,warning:last.warning});
 }
-function quickRows(data,venue='',exact=''){
+function quickRows(data,venue='',exact='',suffix=''){
   if(!Array.isArray(data?.data))throw new MarketError('format','The listing source did not return results.');
   const rows=[];let rejected=0;let eligible=0;
   for(const o of data.data){
     if(!o||typeof o!=='object'){rejected++;continue;}
     const kind=o.instrument_type||o.type;
     if(!kind){rejected++;continue;}if(!stockTypes.has(kind))continue;
-    if(venue&&!sameVenue(o.exchange||'',o.mic_code||'',venue))continue;
+    if(venue&&!sameVenue(o.exchange||'',o.mic_code||'',venue,suffix))continue;
     if(exact&&(typeof o.symbol!=='string'||tickerKey(o.symbol)!==tickerKey(exact)))continue;
     eligible++;const row=rowOf(o.symbol,o.instrument_name??o.name??'',o.currency,o.exchange,o.mic_code,o.country??'',kind);
     if(row)rows.push(row);else rejected++;
@@ -261,7 +298,7 @@ export async function suggestions(raw,{signal,fetcher}={}){
   const {term,venue,suffix}=parseQuery(raw),u=new URL('symbol_search',TD);
   u.searchParams.set('symbol',term);u.searchParams.set('outputsize','120');
   const data=await fetchSource(u,{signal,fetcher});
-  const found=quickRows(data,venue,venue?term:'');let warning=null;
+  const found=quickRows(data,venue,venue?term:'',suffix);let warning=null;
   const segment=segments[suffix];
   if(segment){
     const [label,reported,narrower]=segment;
@@ -274,10 +311,10 @@ export async function suggestions(raw,{signal,fetcher}={}){
   return {...found,warning,capped:data.data.length>=120};
 }
 export async function exactStocks(raw,{signal,fetcher}={}){
-  const {term,venue}=parseQuery(raw),u=new URL('stocks',TD);
+  const {term,venue,suffix}=parseQuery(raw),u=new URL('stocks',TD);
   if(!validTicker(term))throw new MarketError('query','Enter a ticker for an exact stock lookup.');
   u.searchParams.set('symbol',term);
-  const data=await fetchSource(u,{signal,fetcher});return quickRows(data,venue,term).items;
+  const data=await fetchSource(u,{signal,fetcher});return quickRows(data,venue,term,suffix).items;
 }
 export function parsePairs(raw){
   if(!Array.isArray(raw))throw new MarketError('format','Coinbase returned an invalid product list.');

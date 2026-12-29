@@ -229,6 +229,8 @@ pub(crate) fn ticker_key(s: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Query {
     pub exchange: Option<String>,
+    // Suffix notation needs the actual venue MIC, not a coincidentally similar label.
+    suffix_venue: bool,
     pub text: String,
     folded: String,
     ticker_key: String,
@@ -273,6 +275,33 @@ fn suffix_mic(s: &str) -> Option<&'static str> {
         "SS" => "XSHG",
         "SZ" => "XSHE",
         "SA" => "BVMF",
+        // Verified cash-venue notation, not a source of quotes or entitlements.
+        "BE" => "XBER",
+        "DU" => "XDUS",
+        "HM" => "XHAM",
+        "HA" => "XHAN",
+        "MU" => "XMUN",
+        "SG" => "XSTU",
+        "BD" => "XBUD",
+        "IC" => "XICE",
+        "JK" => "XIDX",
+        "IR" => "XDUB",
+        "TA" => "XTAE",
+        "KW" => "XKUW",
+        "RG" => "XRIS",
+        "VS" => "XLIT",
+        "KL" => "XKLS",
+        "MX" => "XMEX",
+        "NZ" => "XNZE",
+        "WA" => "XWAR",
+        "QA" => "DSMD",
+        "JO" => "XJSE",
+        "MC" => "XMAD",
+        "BK" => "XBKK",
+        "IS" => "XIST",
+        "AE" => "XDFM",
+        "CN" => "XCNQ",
+        "SN" => "XSGO",
         _ => return None,
     })
 }
@@ -285,7 +314,7 @@ impl Query {
             ));
         }
         let raw = raw.trim();
-        let (exchange, text) = match raw.split_once(':') {
+        let (exchange, text, suffix_venue) = match raw.split_once(':') {
             Some((venue, ticker))
                 if valid_exchange(venue.trim())
                     && (valid_ticker(ticker.trim())
@@ -295,21 +324,52 @@ impl Query {
                             && !ticker.trim().ends_with('/') && !ticker.contains("//")
                             && crate::us_reference::valid_spelling(ticker.trim()))) =>
             {
-                (Some(venue.trim().to_ascii_uppercase()), ticker.trim())
+                (
+                    Some(venue.trim().to_ascii_uppercase()),
+                    ticker.trim(),
+                    false,
+                )
             }
             Some(_) => return Err(FeedError::InvalidQuery("expected EXCHANGE:TICKER")),
-            None => match raw.rsplit_once('.') {
-                Some((ticker, suffix)) if valid_ticker(ticker) && suffix_mic(suffix).is_some() => {
-                    (suffix_mic(suffix).map(str::to_owned), ticker)
+            None => {
+                if let Some((ticker, mic)) = raw.rsplit_once('.').and_then(|(ticker, suffix)| {
+                    valid_ticker(ticker)
+                        .then(|| suffix_mic(suffix))
+                        .flatten()
+                        .map(|mic| (ticker, mic))
+                }) {
+                    // In 1401@F.T the official ticker is 1401@F; only the final
+                    // suffix is the user's venue notation.
+                    (Some(mic.to_owned()), ticker, true)
+                } else {
+                    match raw.rsplit_once('@') {
+                        Some((ticker, venue))
+                            if ticker.trim().is_empty() || venue.trim().is_empty() =>
+                        {
+                            return Err(FeedError::InvalidQuery("expected TICKER@EXCHANGE"))
+                        }
+                        // Single-character @F / @S is part of real JPX source tickers.
+                        Some((ticker, venue))
+                            if venue.trim().len() >= 2
+                                && valid_exchange(venue.trim())
+                                && valid_ticker(ticker.trim()) =>
+                        {
+                            (
+                                Some(venue.trim().to_ascii_uppercase()),
+                                ticker.trim(),
+                                false,
+                            )
+                        }
+                        _ => (None, raw, false),
+                    }
                 }
-                _ => (None, raw),
-            },
+            }
         };
         let folded = fold(text);
         if folded.is_empty() {
             return Err(FeedError::InvalidQuery("enter a name or ticker"));
         }
-        let segment = if raw.contains(':') {
+        let segment = if !suffix_venue {
             None
         } else {
             raw.rsplit_once('.').and_then(|(_, suffix)| {
@@ -324,6 +384,7 @@ impl Query {
         };
         Ok(Self {
             segment,
+            suffix_venue,
             exchange,
             text: text.to_owned(),
             ticker_key: ticker_key(text),
@@ -363,11 +424,28 @@ impl Query {
 
     pub fn matches_exchange(&self, venue: &str, mic: &str) -> bool {
         self.exchange.as_deref().is_none_or(|ex| {
-            ex.eq_ignore_ascii_case(venue) || ex.eq_ignore_ascii_case(mic)
-            // Segment MICs are retained in the result. NASDAQ's operating
-            // MIC XNAS can identify the exchange but is not the price venue.
-            || (ex == "XNAS" && venue.eq_ignore_ascii_case("NASDAQ"))
-            || (ex == "XNYS" && mic.is_empty() && venue.eq_ignore_ascii_case("NYSE"))
+            if self.suffix_venue {
+                // .L denotes both the Main Market and AIM in the provider's source.
+                return if ex == "LSE" {
+                    venue.eq_ignore_ascii_case("LSE")
+                        && ["XLON", "AIMX"].iter().any(|k| mic.eq_ignore_ascii_case(k))
+                } else {
+                    ex.eq_ignore_ascii_case(mic)
+                };
+            }
+            if ex == "XNAS" {
+                // SEC local imports have a label only. In providers supplying a
+                // MIC, an arbitrary market calling itself NASDAQ is not a segment.
+                return mic.eq_ignore_ascii_case("XNAS")
+                    || (venue.eq_ignore_ascii_case("NASDAQ")
+                        && (mic.is_empty()
+                            || ["XNGS", "XNMS", "XNCM"]
+                                .iter()
+                                .any(|k| mic.eq_ignore_ascii_case(k))));
+            }
+            ex.eq_ignore_ascii_case(venue)
+                || ex.eq_ignore_ascii_case(mic)
+                || (ex == "XNYS" && mic.is_empty() && venue.eq_ignore_ascii_case("NYSE"))
         })
     }
 
@@ -692,6 +770,34 @@ mod tests {
         assert!(Query::parse("XNAS:AAPL")
             .unwrap()
             .matches_exchange("NASDAQ", "XNGS"));
+    }
+    #[test]
+    fn published_suffixes_require_the_actual_mic_and_keep_literal_symbol_parts() {
+        for line in include_str!("../tests/fixtures/qualified-exchange-notation.tsv")
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+        {
+            let (suffix, mic) = line.split_once('\t').unwrap();
+            let q = Query::parse(&format!("PROBE.{}", suffix.to_ascii_lowercase())).unwrap();
+            assert!(q.matches_exchange("source label", mic));
+            assert!(!q.matches_exchange(mic, "ZZZZ"));
+            assert!(q.score("PROBEX", "probex", "probe").is_none());
+        }
+        let q = Query::parse("1401@F.T").unwrap();
+        assert_eq!(q.text, "1401@F");
+        assert!(q.matches_exchange("JPX", "XJPX"));
+        let q = Query::parse("1401@F@XJPX").unwrap();
+        assert_eq!(q.text, "1401@F");
+        assert!(q.matches_exchange("JPX", "XJPX"));
+        assert!(Query::parse("1401@F").unwrap().exchange.is_none());
+        assert!(!Query::parse("A@XNAS")
+            .unwrap()
+            .matches_exchange("NASDAQ", "XNYS"));
+        assert!(Query::parse("A@XNAS")
+            .unwrap()
+            .matches_exchange("NASDAQ", "XNGS"));
+        assert!(!Query::parse("A.L").unwrap().matches_exchange("LSE", "XNYS"));
+        assert!(Query::parse("A.L").unwrap().matches_exchange("LSE", "AIMX"));
     }
     #[test]
     fn weak_similarity_never_becomes_a_qualified_ticker() {

@@ -52,6 +52,15 @@ async fn every_eligible_row_is_browsable_and_has_an_exact_reachable_identity() {
     let mut count = 0;
     let mut etfs = 0;
     let mut blank_names = 0;
+    let suffixes = include_str!("fixtures/qualified-exchange-notation.tsv")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| {
+            let (suffix, mic) = l.split_once('\t').unwrap();
+            (mic, suffix)
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut by_venue = std::collections::BTreeMap::new();
     for page in 0..pages {
         let result = router
             .browse_directory(BrowseKind::All, page, 100)
@@ -85,6 +94,18 @@ async fn every_eligible_row_is_browsable_and_has_an_exact_reachable_identity() {
                 "confirmed listing not reachable by exact venue+ticker: {}",
                 hit.symbol
             );
+            if let Some(suffix) = suffixes.get(hit.symbol.exchange.as_str()) {
+                let input = format!("{}.{}", hit.symbol.ticker, suffix);
+                let found = router.discover(&input).await.unwrap();
+                assert_eq!(
+                    found.hits.as_slice(),
+                    std::slice::from_ref(&hit),
+                    "wrong listing from {input}"
+                );
+                *by_venue
+                    .entry(hit.symbol.exchange.clone())
+                    .or_insert(0usize) += 1;
+            }
             count += 1;
             etfs += usize::from(hit.kind == "ETF");
             blank_names += usize::from(hit.name.is_empty());
@@ -106,5 +127,11 @@ async fn every_eligible_row_is_browsable_and_has_an_exact_reachable_identity() {
         .unwrap()
         .total;
     assert_eq!((actual_stocks, actual_etfs), (total - etfs, etfs));
+    assert_eq!(
+        by_venue.len(),
+        suffixes.len(),
+        "one of the checked reference venues stopped supplying identifiable rows"
+    );
+    eprintln!("Additional published suffix lookups: {} / {} exact-MIC markets; per-MIC totals {by_venue:?}",by_venue.values().sum::<usize>(),by_venue.len());
     eprintln!("Source-census match: {total} rows; {pages} pages; {actual_stocks} stock entries; {actual_etfs} ETFs; {blank_names} missing provider names retained; {count} exact qualified public-API lookups; elapsed {:?}",begin.elapsed());
 }
