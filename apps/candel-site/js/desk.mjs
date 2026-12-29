@@ -86,10 +86,10 @@ function clearChart(message){
   say('price','Not available');say('change','');say('observation','');say('readout','');say('source-status','');say('tools-message','');$('trend').setAttribute('aria-pressed','false');
   $('chart-notice').hidden=false;say('chart-notice',message);table(true);
 }
-function link(label,href){const a=el('a',null,label);a.href=href;a.rel='noreferrer';return a;}
+function link(label,href){const a=el('a',null,label);a.href=href;a.target='_blank';a.rel='noopener noreferrer';a.title=label+' (opens in a new tab)';return a;}
 // Directory verification must not replace the only copy of a user's local chart
 // or imported source files, even when the report cannot load.
-function directoryVerificationLink(label,href){const a=link(label,href);a.target='_blank';a.rel='noopener noreferrer';a.setAttribute('aria-label',label+' (opens in a new tab)');return a;}
+function directoryVerificationLink(label,href){const a=link(label,href);a.setAttribute('aria-label',label+' (opens in a new tab)');return a;}
 function seriesCredit(data){const box=$('source-credit');box.replaceChildren();if(data?.observationMode==='published'){
   const r=data.sourceReport;box.append(document.createTextNode(r.attribution+' '),link('Official exchange dataset',r.dataset),document.createTextNode(' · '),link('Open data license',r.license),
   document.createTextNode(' · Listing identity: '),link('OpenFIGI',r.reference),document.createTextNode(' · '),link('Identity usage',r.referenceUse),document.createTextNode(' · '),link('Issuer register',r.issuerDataset));}
@@ -151,7 +151,7 @@ $('exchange-close').addEventListener('click',async()=>{
     if(c.sessionData){const v=c.sessionData,field=(label,value)=>label+': '+(value===null?'not reported':value);box.append(el('p',null,[field('Open',v.open),field('High',v.high),field('Low',v.low)].join(' · ')),el('p',null,[field(v.unit==='shares'?'Shares':'Fund units',v.volume),field('Transactions',v.transactions)].join(' · ')));}
     if(c.publication)box.append(link('Exact exchange publication',c.publication),document.createTextNode(' · '));
     if(c.proof)box.append(el('p','micro',c.proof.issuer+' · Venue FIGI '+c.proof.id+' · '+c.proof.attribution),link('OpenFIGI identifier source',c.proof.url),document.createTextNode(' · '),link('Identifier usage',c.proof.terms),document.createTextNode(' · '));
-    const a=el('a',null,'Taiwan exchange dataset'),b=el('a',null,'Open data license');a.href=c.dataset;b.href=c.license;box.append(a,document.createTextNode(' · '),b);
+    const a=link('Taiwan exchange dataset',c.dataset),b=link('Open data license',c.license);box.append(a,document.createTextNode(' · '),b);
   }catch(e){if(req!==closeGeneration||e.code==='cancelled')return;box.textContent=(officialRead?'Refresh failed. Prior official close: '+officialRead.close+' '+officialRead.currency+' for '+officialRead.session+'. ':'')+(e.message||'No verified exchange close.');}
   finally{if(req===closeGeneration)button.disabled=false;}
 });
