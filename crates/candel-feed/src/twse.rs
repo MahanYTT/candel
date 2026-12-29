@@ -767,6 +767,15 @@ impl TwseFeed {
     }
 
     pub async fn fetch_close(&self, hit: &SearchHit) -> Result<PublishedClose, FeedError> {
+        self.fetch_close_with_ref(hit, None).await
+    }
+    /// In a market router, the commercial *reference* check shares public
+    /// catalog/price quotas. Official TWSE and OpenFIGI remain independent.
+    pub(crate) async fn fetch_close_with_ref(
+        &self,
+        hit: &SearchHit,
+        access: Option<&PublicAccess>,
+    ) -> Result<PublishedClose, FeedError> {
         if !twse_eligibility(hit) {
             return Err(FeedError::InvalidQuery(
                 "choose an eligible numeric TWSE/XTAI TWD common stock or ETF",
@@ -780,7 +789,7 @@ impl TwseFeed {
         };
         // No API key, account details, or custom network destination, including
         // when a paid Twelve Data key is separately configured for price history.
-        let id = exact_reference(&f.reference, &f.client, url, hit).await?;
+        let id = exact_reference(access.unwrap_or(&f.reference), &f.client, url, hit).await?;
         let checked = crate::quote::unix_now()?;
         let snapshot = self.snapshot().await?;
         extract(&hit.symbol, &hit.kind, &id, &snapshot, checked)

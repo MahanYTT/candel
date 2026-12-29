@@ -5,7 +5,8 @@
 //! No unofficial endpoints, impersonated user agents or automatic key retries.
 
 use crate::{
-    catalog_cache::ReferenceCache,
+    catalog_cache::{ReferenceCache, SharedPause},
+    public_access::PublicAccess,
     search::{
         currency_code, equity_kind, valid_exchange, valid_mic, valid_ticker, Query, SearchResults,
     },
@@ -43,6 +44,7 @@ pub struct StocksFeed {
     client: Client,
     cache: Arc<Mutex<Cache>>,
     prices: Arc<PriceGate>,
+    pub(crate) twse_reference: PublicAccess,
     reference_cache_dir: Option<std::path::PathBuf>,
     // No production endpoint override: user credentials can only leave for
     // the fixed HTTPS provider URLs. Loopback fixture exists in unit tests only.
@@ -101,6 +103,7 @@ struct Credential {
 
 #[derive(Debug)]
 struct PriceGate {
+    shared: SharedPause,
     credentials: std::sync::Mutex<Credential>,
     // [provider-wide quota, quote endpoint outage, time-series endpoint outage].
     // Price credentials can change; active provider limits must not disappear.
@@ -110,6 +113,7 @@ struct PriceGate {
 impl Default for PriceGate {
     fn default() -> Self {
         Self {
+            shared: Default::default(),
             credentials: Default::default(),
             cooldown: Default::default(),
             permits: tokio::sync::Semaphore::new(2),
@@ -152,7 +156,7 @@ impl PriceGate {
     }
     fn check(&self, quote: bool) -> Result<(), FeedError> {
         let mut holds = self.until();
-        let mut longest = Duration::ZERO;
+        let mut longest = self.shared.remaining(None);
         for i in [0, if quote { 1 } else { 2 }] {
             if let Some((start, delay)) = holds[i] {
                 let left = delay.saturating_sub(start.elapsed());
@@ -187,6 +191,11 @@ impl PriceGate {
     }
     fn record_failure(&self, quote: bool, failure: &HttpFailure) {
         if matches!(failure.kind, FeedError::RateLimited(_)) {
+            self.shared.note(
+                None,
+                true,
+                failure.retry_after.unwrap_or(Duration::from_secs(60)),
+            );
             self.pause(
                 None,
                 failure
@@ -358,10 +367,18 @@ impl StocksFeed {
             ))
             .build()
             .expect("market data HTTPS client");
+        let shared = SharedPause::default();
         Self {
             client,
-            cache: Arc::default(),
-            prices: Arc::default(),
+            cache: Arc::new(Mutex::new(Cache {
+                reference: ReferenceCache::with_pause(shared.clone()),
+                ..Cache::default()
+            })),
+            prices: Arc::new(PriceGate {
+                shared: shared.clone(),
+                ..PriceGate::default()
+            }),
+            twse_reference: PublicAccess::with_td_quota("Twelve Data reference", shared),
             reference_cache_dir,
             #[cfg(test)]
             test_origin: None,
@@ -1222,3 +1239,7 @@ mod tests {
 #[cfg(test)]
 #[path = "stock_soak_tests.rs"]
 mod soak;
+
+#[cfg(test)]
+#[path = "cross_quota_tests.rs"]
+mod cross_quota_tests;

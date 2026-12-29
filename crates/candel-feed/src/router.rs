@@ -492,7 +492,9 @@ impl MarketRouter {
         &self,
         hit: &SearchHit,
     ) -> Result<crate::PublishedClose, FeedError> {
-        self.twse.fetch_close(hit).await
+        self.twse
+            .fetch_close_with_ref(hit, Some(&self.stocks.twse_reference))
+            .await
     }
 
     /// One request for selected equity history. If a volume was not published,

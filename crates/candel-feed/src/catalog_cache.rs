@@ -74,7 +74,90 @@ impl RetryWindow {
         d.as_secs().saturating_add(u64::from(d.subsec_nanos() != 0))
     }
 }
-type SharedPause = Arc<std::sync::Mutex<Option<Failure>>>;
+/// Private to one StocksFeed and all of its clones. Keep transport policy per
+/// service, not per UI command or credential. This contains no keys or queries.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SharedPause(Arc<std::sync::Mutex<[Option<Failure>; 3]>>);
+
+impl SharedPause {
+    fn slot(book: Option<Book>) -> usize {
+        match book {
+            None => 0,
+            Some(Book::Stocks) => 1,
+            Some(Book::Etfs) => 2,
+        }
+    }
+    fn current(&self, book: Option<Book>) -> Option<Failure> {
+        let now = Instant::now();
+        let mut p = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Return the original provider window, not a repeatedly extended copy.
+        for item in p.iter_mut() {
+            if item
+                .as_ref()
+                .and_then(Failure::wait)
+                .is_some_and(|w| !w.active(now))
+            {
+                *item = None;
+            }
+        }
+        let i = Self::slot(book);
+        [p[0].as_ref(), p[i].as_ref()]
+            .into_iter()
+            .flatten()
+            .max_by_key(|f| f.wait().map(|w| w.left(now)))
+            .cloned()
+    }
+    fn remember(&self, book: Option<Book>, f: &Failure) {
+        let Failure::Deferred { reason, wait } = f else {
+            return;
+        };
+        let slot = if matches!(**reason, Failure::RateLimited) {
+            0
+        } else {
+            Self::slot(book)
+        };
+        if slot == 0 && !matches!(**reason, Failure::RateLimited) {
+            return;
+        }
+        let mut p = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        if p[slot]
+            .as_ref()
+            .and_then(Failure::wait)
+            .is_none_or(|old| old.left(now) < wait.left(now))
+        {
+            p[slot] = Some(f.clone());
+        }
+    }
+    pub(crate) fn remaining(&self, book: Option<Book>) -> Duration {
+        self.current(book)
+            .and_then(|f| f.wait().map(|w| w.left(Instant::now())))
+            .unwrap_or_default()
+    }
+    pub(crate) fn note(&self, book: Option<Book>, quota: bool, delay: Duration) {
+        if !quota && book.is_none() {
+            return;
+        }
+        let reason = if quota {
+            Failure::RateLimited
+        } else {
+            Failure::Unavailable
+        };
+        self.remember(
+            book,
+            &Failure::Deferred {
+                reason: Box::new(reason),
+                wait: RetryWindow::new(delay),
+            },
+        );
+    }
+}
 #[derive(Clone, Debug)]
 enum Failure {
     RateLimited,
@@ -99,7 +182,10 @@ impl Failure {
     }
     fn from_http(e: HttpFailure) -> Self {
         let reason = Self::from_error(e.kind);
-        match e.retry_after {
+        let delay = e
+            .retry_after
+            .or_else(|| matches!(reason, Self::RateLimited).then_some(Duration::from_secs(60)));
+        match delay {
             Some(delay) => Self::Deferred {
                 reason: Box::new(reason),
                 wait: RetryWindow::new(delay),
@@ -158,40 +244,9 @@ impl From<FeedError> for Failure {
         Self::from_error(e)
     }
 }
+#[cfg(test)]
 fn held(pause: &SharedPause) -> Option<Failure> {
-    let mut slot = pause
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if slot
-        .as_ref()
-        .and_then(Failure::wait)
-        .is_some_and(|w| w.active(Instant::now()))
-    {
-        slot.clone()
-    } else {
-        *slot = None;
-        None
-    }
-}
-fn hold(pause: &SharedPause, f: &Failure) {
-    if let Some(wait) = f.wait() {
-        // Respect shared quotas across both reference endpoints. A service's
-        // 503 Retry-After is scoped to its given source; a 418/429 is shared.
-        if !matches!(f,Failure::Deferred{reason,..} if matches!(**reason,Failure::RateLimited)) {
-            return;
-        }
-        let now = Instant::now();
-        let mut slot = pause
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot
-            .as_ref()
-            .and_then(Failure::wait)
-            .is_none_or(|w| w.left(now) < wait.left(now))
-        {
-            *slot = Some(f.clone());
-        }
-    }
+    pause.current(None)
 }
 type Outcome = Result<Snapshot, Failure>;
 type Receiver = watch::Receiver<Option<Outcome>>;
@@ -333,7 +388,7 @@ async fn load_request(
     let fetch = async {
         // Both metadata files are public and requested directly from the
         // provider; there is no shared key, demo token or paid-quote request.
-        if let Some(f) = held(&pause) {
+        if let Some(f) = pause.current(Some(book)) {
             return Err(f);
         }
         let (raw, retry_hint) = request_with_hint(req, book.label(), book.max_bytes())
@@ -379,7 +434,7 @@ async fn load_request(
     }
     .await;
     if let Err(f) = &fetch {
-        hold(&pause, f);
+        pause.remember(Some(book), f);
     }
     match (fetch, local) {
         (Ok(s), _) => Ok(s),
@@ -416,6 +471,24 @@ pub(crate) struct ReferenceCache {
 type SharedBrowse = Arc<std::sync::Mutex<Option<Arc<BrowseIndex>>>>;
 pub(crate) struct Receivers(Receiver, Receiver, SharedBrowse);
 impl ReferenceCache {
+    pub(crate) fn with_pause(pause: SharedPause) -> Self {
+        Self {
+            pause,
+            ..Self::default()
+        }
+    }
+    #[cfg(test)]
+    pub(crate) async fn test_load(
+        &self,
+        req: reqwest::RequestBuilder,
+        book: Book,
+        dir: Option<PathBuf>,
+    ) -> Result<usize, FeedError> {
+        load_request(req, dir, book, self.pause.clone())
+            .await
+            .map(|s| s.catalog.received)
+            .map_err(|f| f.error(book))
+    }
     pub fn start(&mut self, client: &Client, dir: Option<&Path>) -> Receivers {
         let now = Instant::now();
         let wall = SystemTime::now();

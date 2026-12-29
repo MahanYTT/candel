@@ -5,6 +5,8 @@
 //! covers metadata and historical candles across cloned routers; never rotate
 //! hosts, keys or origins after a restriction.
 use crate::{
+    catalog::Book,
+    catalog_cache::SharedPause,
     stocks::{request_with_hint, HttpFailure},
     FeedError,
 };
@@ -19,6 +21,7 @@ use tokio::sync::Semaphore;
 pub(crate) struct PublicAccess {
     provider: &'static str,
     state: Arc<State>,
+    shared: Option<SharedPause>,
 }
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Route {
@@ -27,6 +30,13 @@ pub(crate) enum Route {
     ExactEtf,
 }
 impl Route {
+    fn book(self) -> Option<Book> {
+        match self {
+            Self::General => None,
+            Self::ExactStock => Some(Book::Stocks),
+            Self::ExactEtf => Some(Book::Etfs),
+        }
+    }
     fn index(self) -> usize {
         match self {
             Self::General => 0,
@@ -45,10 +55,17 @@ impl PublicAccess {
     pub(crate) fn new(provider: &'static str) -> Self {
         Self {
             provider,
+            shared: None,
             state: Arc::new(State {
                 pause: Mutex::new([None; 3]),
                 permits: Semaphore::new(2),
             }),
+        }
+    }
+    pub(crate) fn with_td_quota(provider: &'static str, shared: SharedPause) -> Self {
+        Self {
+            shared: Some(shared),
+            ..Self::new(provider)
         }
     }
     fn check(&self, route: Route) -> Result<(), FeedError> {
@@ -57,7 +74,11 @@ impl PublicAccess {
             .pause
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut longest = Duration::ZERO;
+        let mut longest = self
+            .shared
+            .as_ref()
+            .map(|q| q.remaining(route.book()))
+            .unwrap_or_default();
         for i in [0, route.index()] {
             if let Some((t, d)) = p[i] {
                 let left = d.saturating_sub(t.elapsed());
@@ -115,6 +136,9 @@ impl PublicAccess {
         };
         result.map_err(|f| {
             if matches!(f.kind, FeedError::RateLimited(_)) {
+                if let Some(q) = &self.shared {
+                    q.note(None, true, f.retry_after.unwrap_or(Duration::from_secs(60)));
+                }
                 self.hold(
                     Route::General,
                     f.retry_after
@@ -122,6 +146,9 @@ impl PublicAccess {
                         .max(Duration::from_secs(1)),
                 );
             } else if let Some(wait) = f.retry_after {
+                if let Some(q) = &self.shared {
+                    q.note(route.book(), false, wait);
+                }
                 self.hold(route, wait.max(Duration::from_secs(1)));
             }
             f.kind
