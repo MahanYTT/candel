@@ -3105,10 +3105,10 @@ mod control_tests {
         let _plain = button("basic", "Pick", false);
         let _ai = icon_palette("inlineAiToggleBtn", "Ask AI", false, IconTint::Accent);
         let _close = icon_palette("winCloseBtn", "", false, IconTint::Danger);
-        let _interval = tab_palette(("interval-check", 0), "1D", true, true);
+        let _interval = tab_palette(("interval-check", 0_usize), "1D", true, true);
         for selected in [false, true] {
-            let _regular = tab(("panel-check", 0), "Details", selected);
-            let _market = tab_palette(("filter-check", 0), "Stocks", selected, true);
+            let _regular = tab(("panel-check", 0_usize), "Details", selected);
+            let _market = tab_palette(("filter-check", 0_usize), "Stocks", selected, true);
         }
     }
 }
