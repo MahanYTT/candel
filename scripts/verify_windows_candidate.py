@@ -75,9 +75,15 @@ def embedded(client, base, src):
         files["/"+sub] = site/sub
     tracked = output(["git","ls-files","--","apps/candel-site/js/"],src).splitlines()
     require(bool(tracked), "missing tracked browser sources")
-    for path in tracked:
+    extras = output(["git","ls-files","--","apps/candel-site/open-data/",
+                     "apps/candel-site/reports/"],src).splitlines()
+    for path in [*tracked,*extras]:
         p = src/path
-        files["/"+p.relative_to(site).as_posix()] = p
+        if p.suffix.lower() not in {".js",".mjs",".json",".html",".css",".svg"}:
+            continue  # Keep source-only documentation out of the list of expected HTTP routes.
+        route = "/"+p.relative_to(site).as_posix()
+        if route.endswith("/index.html"):route=route[:-len("index.html")]
+        files[route]=p
     for route, path in sorted(files.items()):
         expected = path.read_bytes()
         with client.open(base+route, timeout=5) as response:
@@ -92,6 +98,8 @@ def embedded(client, base, src):
                 require(content_type in {"application/javascript","text/javascript"}, "wrong JS MIME: "+route)
             elif path.suffix == ".json":
                 require(content_type == "application/json", "wrong bundled data MIME: "+route)
+            elif path.suffix == ".css":
+                require(content_type == "text/css", "wrong CSS MIME: "+route)
             require(wire == expected, "embedded bytes differ from this checkout: "+route)
     data = json.loads(files["/open-data/twse-observations.json"].read_bytes())
     require(data["source"] == "twse_open_data" and data["dataset_url"] == "https://data.gov.tw/en/datasets/11549"
