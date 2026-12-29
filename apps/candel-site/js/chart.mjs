@@ -1,5 +1,6 @@
 /* Candel - Copyright (C) 2026 MahanYTT. AGPL-3.0-or-later; see LICENSE and NOTICE. */
 import {atPrice,stamp} from './market.mjs';
+import {observed} from './decimal.mjs';
 export function ema(values,n=20){
   const out=Array(values.length).fill(null);if(values.length<n)return out;
   let m=0;for(let i=0;i<n;i++)m+=values[i]/n;out[n-1]=m;
@@ -8,11 +9,11 @@ export function ema(values,n=20){
 export class CandleChart{
   constructor(canvas,report){
     this.canvas=canvas;this.ctx=canvas.getContext('2d');this.report=report;this.series=null;this.count=65;this.end=0;this.hover=null;this.showEma=true;this.showVol=true;
-    this.a=null;this.lines=[];this.drawing=false;this.drag=null;this.frame=0;this.geometry=null;this.media=window.matchMedia('(prefers-color-scheme: light)');
+    this.a=null;this.lines=[];this.drawing=false;this.keyboardPoint=null;this.drag=null;this.frame=0;this.geometry=null;this.media=window.matchMedia('(prefers-color-scheme: light)');
     this.resize=new ResizeObserver(()=>this.paint());this.resize.observe(canvas);this.themes=new MutationObserver(()=>this.paint());this.themes.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
-    canvas.addEventListener('keydown',e=>{if(!this.series)return;if(this.onReplayKey?.(e.key)){e.preventDefault();return;}switch(e.key){case 'ArrowLeft':this.pan(-5);break;case 'ArrowRight':this.pan(5);break;case '+':case '=':this.zoom(.8);break;case '-':this.zoom(1.25);break;case 'Home':this.reset();break;case 'Escape':this.drawMode(false);break;default:return;}e.preventDefault();});
+    canvas.addEventListener('keydown',e=>{if(!this.series)return;if(this.keyboardDraw(e.key)){e.preventDefault();return;}if(this.onReplayKey?.(e.key)){e.preventDefault();return;}switch(e.key){case 'ArrowLeft':this.pan(-5);break;case 'ArrowRight':this.pan(5);break;case '+':case '=':this.zoom(.8);break;case '-':this.zoom(1.25);break;case 'Home':this.reset();break;case 'Escape':this.drawMode(false);break;default:return;}e.preventDefault();});
     canvas.addEventListener('wheel',e=>{if(!this.series || !(e.ctrlKey||e.metaKey||document.activeElement===canvas))return;e.preventDefault();this.zoom(e.deltaY>0?1.12:.9,this.pos(e).x);},{passive:false});
-    canvas.addEventListener('pointerdown',e=>{if(!this.series||e.button!==0)return;const pos=this.pos(e);if(this.drawing){const a=this.anchor(pos);if(a){if(this.a){if(this.lines.length<64)this.lines.push({a:this.a,z:a,seen:this.visibleEnd()});else{this.report(null,'Up to 64 trend lines can be shown at once.');this.drawMode(false);return;}this.a=null;this.drawing=false;this.report(null,'Trend line added.');}else{this.a=a;this.report(null,'Choose the second point.');}this.paint();}return;}this.drag={x:pos.x,y:pos.y,end:this.end,id:e.pointerId};canvas.setPointerCapture?.(e.pointerId);});
+    canvas.addEventListener('pointerdown',e=>{if(!this.series||e.button!==0)return;const pos=this.pos(e);if(this.drawing){const a=this.anchor(pos);if(a){this.keyboardPoint=null;this.place(a);}return;}this.drag={x:pos.x,y:pos.y,end:this.end,id:e.pointerId};canvas.setPointerCapture?.(e.pointerId);});
     canvas.addEventListener('pointermove',e=>{if(!this.series)return;const p=this.pos(e),g=this.geometry;if(!g)return;
       if(this.drag && this.drag.id===e.pointerId){const dx=p.x-this.drag.x;if(Math.abs(dx)>3){this.end=this.boundEnd(this.drag.end-Math.round(dx/g.step));this.hover=null;}}
       if(!this.drag||Math.abs(p.x-this.drag.x)<=3)this.hover=this.anchor(p)?.index??null;
@@ -23,11 +24,38 @@ export class CandleChart{
   }
   pos(e){const r=this.canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
   anchor(p){const g=this.geometry;if(!g||p.x<g.left||p.x>g.right||p.y<g.top||p.y>g.bottom)return null;return {index:Math.min(g.last,Math.max(g.first,g.first+Math.floor((p.x-g.left)/g.step))),v:g.max-(p.y-g.top)*(g.max-g.min)/(g.bottom-g.top)};}
-  drawMode(on){this.drawing=on;this.a=null;this.report(null,on?'Choose two points on the chart.':'');this.paint();}
+  drawMode(on){
+    this.drawing=on;this.a=null;this.keyboardPoint=null;
+    this.report(null,on?'Choose two points on the chart. Keyboard: Left/Right for a bar, Up for high, Down for low, O for open, C for close. Enter places a point; Escape cancels.':'');this.paint();
+  }
+  place(point){
+    if(!this.drawing||point.index<0||point.index>=this.visibleEnd())return;
+    if(this.lines.length>=64){this.drawMode(false);this.report(null,'Up to 64 trend lines can be shown at once. Clear lines to add another.');return;}
+    if(!this.a){this.a=point;this.report(this.series.bars[point.index],'Choose the second point.');}
+    else if(this.a.index===point.index&&this.a.v===point.v){this.report(this.series.bars[point.index],'Choose a different second point.');}
+    else{
+      this.lines.push({a:this.a,z:point,seen:this.visibleEnd()});this.a=null;this.drawing=false;this.keyboardPoint=null;this.hover=null;this.report(null,'Trend line added.');
+    }
+    this.paint();
+  }
+  keyboardDraw(key){
+    const limit=this.visibleEnd();if(!this.drawing||!limit)return false;
+    if(key==='Escape'){this.drawMode(false);this.hover=null;this.report(null,'Trend line cancelled.');return true;}
+    const field=key==='ArrowUp'?'h':key==='ArrowDown'?'l':key.toLowerCase()==='o'?'o':key.toLowerCase()==='c'?'c':null;
+    const allowed=['ArrowLeft','ArrowRight','Home','End','Enter',' '];if(!field&&!allowed.includes(key))return false;
+    const p=this.keyboardPoint||{index:Math.min(limit-1,Math.max(0,this.end-1)),field:'c'};
+    if(key==='ArrowLeft')p.index--;if(key==='ArrowRight')p.index++;if(key==='Home')p.index=0;if(key==='End')p.index=limit-1;
+    p.index=Math.min(limit-1,Math.max(0,p.index));if(field)p.field=field;this.keyboardPoint=p;
+    // Never reveal later bars during replay. Follow a keyboard cursor beyond the current viewport.
+    if(p.index>=this.end)this.end=this.boundEnd(p.index+1);else if(p.index<this.end-this.count)this.end=this.boundEnd(p.index+this.count);
+    const bar=this.series.bars[p.index],value=bar[p.field];this.hover=p.index;
+    if(key==='Enter'||key===' '){this.place({index:p.index,v:value});return true;}
+    this.report(bar,'Trend point: '+stamp(this.series,bar)+' · '+({o:'Open',h:'High',l:'Low',c:'Close'}[p.field])+' '+observed(bar,p.field)+'. Enter places this point.');this.paint();return true;
+  }
   clearLines(){this.lines=[];this.drawMode(false);}
-  load(series){this.series=series;this.limit=series?.bars.length||0;this.lines=[];this.a=null;this.drawing=false;this.ema=series?ema(series.bars.map(b=>b.c)):[];this.reset();}
+  load(series){this.series=series;this.limit=series?.bars.length||0;this.lines=[];this.a=null;this.drawing=false;this.keyboardPoint=null;this.ema=series?ema(series.bars.map(b=>b.c)):[];this.reset();}
   visibleEnd(){return Math.max(0,Math.min(this.limit||0,this.series?.bars?.length||0));}
-  clip(count,follow=true){this.limit=Math.max(0,Math.min(Math.floor(count)||0,this.series?.bars.length||0));this.end=follow?this.visibleEnd():this.boundEnd(this.end);this.hover=null;this.a=null;this.drag=null;this.drawing=false;this.geometry=null;this.paint();}
+  clip(count,follow=true){this.limit=Math.max(0,Math.min(Math.floor(count)||0,this.series?.bars.length||0));this.end=follow?this.visibleEnd():this.boundEnd(this.end);this.hover=null;this.a=null;this.drag=null;this.drawing=false;this.keyboardPoint=null;this.geometry=null;this.paint();}
   reset(){this.count=65;this.end=this.visibleEnd();this.hover=null;this.paint();}
   boundEnd(e){const n=this.visibleEnd();return Math.min(n,Math.max(Math.min(this.count,n),Math.round(e)));}
   pan(n){if(!this.series)return;this.end=this.boundEnd(this.end+n);this.hover=null;this.paint();}
@@ -52,7 +80,8 @@ export class CandleChart{
       if(this.showVol&&v.v!=null&&maxVol>0){const h=(H-bottom-28)*v.v/maxVol;g.globalAlpha=.38;g.fillRect(x-cWidth/2,H-22-h,cWidth,h);g.globalAlpha=1;}
     }
     if(this.showEma){g.beginPath();let started=false;for(let i=first;i<end;i++){const m=this.ema[i];if(m==null)continue;if(!started)g.moveTo(px(i),py(m));else g.lineTo(px(i),py(m));started=true;}g.strokeStyle=accent;g.lineWidth=1.5;g.stroke();g.lineWidth=1;}
-    g.save();g.beginPath();g.rect(left,top,right-left,bottom-top);g.clip();g.strokeStyle=accent;for(const line of this.lines){const {a,z,seen}=line;if(seen>this.visibleEnd()||a.index>=this.visibleEnd()||z.index>=this.visibleEnd())continue;g.beginPath();g.moveTo(px(a.index),py(a.v));g.lineTo(px(z.index),py(z.v));g.stroke();}if(this.a){g.fillStyle=accent;g.beginPath();g.arc(px(this.a.index),py(this.a.v),3,0,Math.PI*2);g.fill();}g.restore();
+    g.save();g.beginPath();g.rect(left,top,right-left,bottom-top);g.clip();g.strokeStyle=accent;for(const line of this.lines){const {a,z,seen}=line;if(seen>this.visibleEnd()||a.index>=this.visibleEnd()||z.index>=this.visibleEnd())continue;g.beginPath();g.moveTo(px(a.index),py(a.v));g.lineTo(px(z.index),py(z.v));g.stroke();}if(this.a){g.fillStyle=accent;g.beginPath();g.arc(px(this.a.index),py(this.a.v),3,0,Math.PI*2);g.fill();}const k=this.keyboardPoint;
+    if(this.drawing&&k&&k.index>=first&&k.index<end){g.strokeStyle=fg;g.lineWidth=2;g.beginPath();g.arc(px(k.index),py(series.bars[k.index][k.field]),5,0,Math.PI*2);g.stroke();}g.restore();
     if(this.hover!=null&&this.hover>=first&&this.hover<end){const x=px(this.hover);g.strokeStyle=fg;g.setLineDash([3,5]);g.beginPath();g.moveTo(x,top);g.lineTo(x,H-22);g.stroke();g.setLineDash([]);}
     g.fillStyle=fg;g.textAlign='left';g.fillText(stamp(series,b[0]),left,H-5,Math.min(160,(right-left)*.49));g.textAlign='right';g.fillText(stamp(series,b.at(-1)),right,H-5,Math.min(160,(right-left)*.49));
   }

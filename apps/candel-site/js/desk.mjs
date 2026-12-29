@@ -175,7 +175,7 @@ async function load(refresh,source='provider'){
     if(e.code==='key'){$('connection').open=true;}if(e.retryAt)say('tools-message','Earliest retry: '+new Date(e.retryAt).toISOString()+'.');
   }finally{if(n===g)$('reload').disabled=false;}
 }
-$('reload').addEventListener('click',()=>load(true));$('node-cache').addEventListener('click',()=>load(false,'cache'));$('zoom-in').addEventListener('click',()=>chart.zoom(.8));$('zoom-out').addEventListener('click',()=>chart.zoom(1.25));$('fit').addEventListener('click',()=>chart.reset());$('trend').addEventListener('click',()=>{chart.drawMode(!chart.drawing);$('trend').setAttribute('aria-pressed',String(chart.drawing));});$('clear-lines').addEventListener('click',()=>chart.clearLines());
+$('reload').addEventListener('click',()=>load(true));$('node-cache').addEventListener('click',()=>load(false,'cache'));$('zoom-in').addEventListener('click',()=>chart.zoom(.8));$('zoom-out').addEventListener('click',()=>chart.zoom(1.25));$('fit').addEventListener('click',()=>chart.reset());$('trend').addEventListener('click',e=>{chart.drawMode(!chart.drawing);$('trend').setAttribute('aria-pressed',String(chart.drawing));if(chart.drawing&&e.detail===0)$('chart').focus();});$('clear-lines').addEventListener('click',()=>chart.clearLines());
 for(const [id,prop] of [['ema','showEma'],['volume','showVol']]){$(id).addEventListener('click',()=>{chart[prop]=!chart[prop];$(id).setAttribute('aria-pressed',String(chart[prop]));chart.paint();});}
 function exportView(){
   if(!series)return null;
@@ -284,7 +284,7 @@ $('use-us').addEventListener('click',useImported);$('forget-us').addEventListene
   say('us-state','The imported directory was removed from this tab. Existing pins remain separate.');if(!nodeDir&&!dirReady)say('dir-status','No active full directory.');$('query').value='';runSearch();});
 $('node-dir').hidden=!hostedOnNode;$('node-dir-description').hidden=!hostedOnNode;
 $('node-twse').hidden=!hostedOnNode;
-function browseNode(reference){if(!hostedOnNode)return;twseLocal.disable();usEpoch++;usLoading=false;nodeReference=reference;usActive=false;nodeDir=true;referenceCursor=null;referenceKey='';$('node-dir').setAttribute('aria-pressed','true');setMode('list');say('dir-status','Reading verified reference metadata on your node. An uncached first request can take up to a minute.');}
+function browseNode(reference){if(!hostedOnNode)return;twseLocal.disable();usEpoch++;usLoading=false;nodeReference=reference;usActive=false;nodeDir=true;referenceCursor=null;referenceKey='';$('node-dir').setAttribute('aria-pressed','true');setMode('list');say('dir-status','Reading source-reported listings on your node. An uncached first request can take up to a minute.');}
 $('node-dir').addEventListener('click',()=>browseNode('combined'));$('node-twse').addEventListener('click',()=>browseNode('twse'));
 $('load-dir').addEventListener('click',()=>{if(dirBusy)return;twseLocal.disable();usEpoch++;usLoading=false;usActive=false;nodeDir=false;referenceCursor=null;$('node-dir').setAttribute('aria-pressed','false');try{
   if(!worker){worker=new Worker(new URL('./catalog-worker.mjs',import.meta.url),{type:'module'});worker.onmessage=({data:d})=>{
