@@ -57,6 +57,8 @@ jobs:
           set -euo pipefail
           cargo tree --locked -p candel-cli --edges normal --prefix none --depth 1 | tee /tmp/candel-shipping-tree.txt
           if grep -Eq '^candel-(alpha|exec|fix|lake|macro|options) v|^(gpui|wry|tauri) v' /tmp/candel-shipping-tree.txt; then exit 1; fi
+          cargo tree --locked -p candel-daemon --edges normal --prefix none --depth 1 > /tmp/candel-node-tree.txt
+          if grep -Eq '^candel-(exec|lake) v' /tmp/candel-node-tree.txt; then exit 1; fi
       - name: Check actual browser data semantics against the shipped CLI
         env:
           CANDEL_CLI_BIN: target/debug/candel
@@ -106,6 +108,10 @@ jobs:
           python tests/site/us_files_smoke.py
           python tests/site/replay_smoke.py
           python tests/site/twse_board_journeys.py
+          python tests/site/tpex_report_journey.py
+          python tests/site/keyboard_trend_journey.py
+          python tests/site/offline_report_journey.py
+          python tests/site/large_price_journeys.py --offline
           python tests/site/shell_smoke.py
       - name: Keep only generated test-frame evidence on a failed check
         if: failure()
