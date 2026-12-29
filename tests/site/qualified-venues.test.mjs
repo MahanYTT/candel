@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {unpackDirectory,prepareDirectory,searchDirectory,parseQuery,suggestions,exactStocks} from '../../apps/candel-site/js/catalog.mjs';
+import {unpackDirectory,prepareDirectory,searchDirectory,parseQuery,suggestions,exactStocks,reportedVenue} from '../../apps/candel-site/js/catalog.mjs';
 const routes=readFileSync(new URL('../../crates/candel-feed/tests/fixtures/qualified-exchange-notation.tsv',import.meta.url),'utf8').trim().split(/\r?\n/).filter(l=>!l.startsWith('#')).map(l=>l.split('\t'));
 const h='symbol;name;currency;exchange;mic_code;country;type\n',e='symbol;name;currency;exchange;mic_code;country\n';
 test('every supported venue shortcut requires its genuine MIC rather than a nearby name or misleading exchange label',async()=>{
@@ -56,4 +56,14 @@ test('NZX classes are clearly source-reported on exact and free-text matches; a 
    const r=searchDirectory(v,q);assert.ok(r.warning.includes('not a verified equity classification'));assert.ok(r.warning.includes('https://www.nzx.com/markets/NZDX'));
    if(q.endsWith('NOTFOUND')){assert.equal(r.total,0);assert.match(r.warning,/did not confirm XNZE:NOTFOUND/);}
  }
+});
+
+test('Taipei Exchange input exposes its separate published report, not a substituted vendor price identity',async()=>{
+ const v=prepareDirectory([unpackDirectory(h+'6488;Example supplier;TWD;TWSE;XTAI;TW;Common Stock\n','stocks')]);
+ const vendor=searchDirectory(v,'XTAI:6488');assert.equal(vendor.items[0].mic,'XTAI');assert.match(reportedVenue(vendor.items[0]),/Provider venue: XTAI/);assert.match(vendor.warning,/not proof/);
+ for(const q of ['6488.TWO','ROCO:6488','6488@ROCO']){
+   const r=searchDirectory(v,q);assert.equal(r.total,0);assert.match(r.warning,/ROCO:6488/);assert.match(r.warning,/https:\/\/data\.gov\.tw\/en\/datasets\/11370/);
+   const suggestionsResult=await suggestions(q,{fetcher:async()=>new Response(JSON.stringify({data:[]}))});assert.match(suggestionsResult.warning,/ROCO:6488/);
+ }
+ assert.equal(reportedVenue({provider:'twse',mic:'XTAI',symbol:'2330'}),'XTAI'); // exchange publisher identity stays separate
 });

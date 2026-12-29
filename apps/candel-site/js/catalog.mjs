@@ -23,6 +23,15 @@ const validTicker=s=>typeof s==='string' && s===s.trim() && s.length>0 && s.leng
 export const dottedStockSpelling=s=>validTicker(s)&&!s.includes(' ')&&/^.+\.[A-Za-z]{1,8}$/.test(s);
 const dottedNote='No exact source ticker matches this dotted spelling. For an unrecognized exchange suffix, use MIC:TICKER or search by company name.';
 const nzxNote="NZX: the instrument type is the provider's label, not a verified equity classification. Check the original code on the NZX Main Board https://www.nzx.com/markets/NZSX and Debt Market https://www.nzx.com/markets/NZDX before treating it as a stock. No exchange membership or price access is implied.";
+const tpSource='https://data.gov.tw/en/datasets/11370';
+const commercialTaiwan=(i)=>i?.mic==='XTAI' && (i.provider==='twelve'||i.referenceOrigin==='twelve') && /^[1-9]\d{3}$/.test(i.symbol);
+function tpexNote(items,q) {
+  const local=q&&['ROCO','TPEX','XTAI','TWSE'].includes(q.venue)&&/^[1-9]\d{3}$/.test(q.term);
+  if(local&&['ROCO','TPEX'].includes(q.venue))return 'Check ROCO:'+q.term+' in the separate dated Taipei Exchange report. A commercial-provider XTAI:'+q.term+' is not confirmation of this listing. No live price or security class is inferred. Official dataset: '+tpSource;
+  if(items.some(commercialTaiwan))return 'A provider-reported XTAI venue is not proof of a Taiwan Stock Exchange listing. Some codes trade instead on Taipei Exchange (ROCO). Check the separate dated official report before using the listing: '+tpSource;
+  return '';
+}
+export function reportedVenue(i){return commercialTaiwan(i)?'Provider venue: XTAI (not exchange-verified)':i.mic||i.exchange;}
 const noVenueNote='A provider record has this ticker but no verified venue. It cannot confirm this exchange or a price. Check a primary exchange directory separately.';
 const validVenue=s=>typeof s==='string' && s===s.trim() && /^[A-Za-z0-9 ._-]{1,50}$/.test(s) && /[A-Za-z0-9]/.test(s);
 const validText=(s,max=512)=>typeof s==='string' && s.length<=max && !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(s);
@@ -221,7 +230,7 @@ function pageOf(rows,page,pageSize,extra){
 export function browseDirectory(groups,filter='all',page=0,pageSize=30){
   const v=prepared(groups);filter=validFilter(filter);
   const result=pageOf(v[filter],page,pageSize,{duplicates:v.duplicates,unresolved:[...v.unidentified,...v.conflicts].filter(r=>keepKind(r,filter)).length});
-  if(result.items.some(x=>x.mic==='XNZE'))result.warning=nzxNote;return result;
+  const notice=[result.items.some(x=>x.mic==='XNZE')?nzxNote:'',tpexNote(result.items,null)].filter(Boolean).join(' ');if(notice)result.warning=notice;return result;
 }
 export function searchDirectory(groups,raw,page=0,pageSize=30,filter='all'){
   const v=prepared(groups),q=parseQuery(raw);filter=validFilter(filter);
@@ -283,7 +292,8 @@ export function searchDirectory(groups,raw,page=0,pageSize=30,filter='all'){
     last=v.last={key,rows,unresolved,warning};
   }
   const result=pageOf(last.rows,page,pageSize,{duplicates:v.duplicates,unresolved:last.unresolved,warning:last.warning});
-  if(result.items.some(x=>x.mic==='XNZE')&&!result.warning?.includes('https://www.nzx.com/markets/NZSX'))result.warning=[result.warning,nzxNote].filter(Boolean).join(' ');return result;
+  if(result.items.some(x=>x.mic==='XNZE')&&!result.warning?.includes('https://www.nzx.com/markets/NZSX'))result.warning=[result.warning,nzxNote].filter(Boolean).join(' ');
+  const tw=tpexNote(result.items,q);if(tw)result.warning=[result.warning,tw].filter(Boolean).join(' ');return result;
 }
 function quickRows(data,venue='',exact='',suffix='',literalOnly=false,capped=false){
   if(!Array.isArray(data?.data))throw new MarketError('format','The listing source did not return results.');
@@ -327,6 +337,7 @@ export async function suggestions(raw,{signal,fetcher}={}){
   if(!warning&&hkSig(term,venue)&&!found.items.length)warning='Quick suggestions did not confirm this HKEX spelling. Load the full directory to compare zero-padded codes.';
   if(venue&&data.data.some(o=>o&&typeof o.symbol==='string'&&upperTicker(o.symbol)===upperTicker(term)&&!o.mic_code&&(!o.exchange||String(o.exchange).toUpperCase()===venue)&&stockTypes.has(o.instrument_type||o.type)))warning=[warning,noVenueNote].filter(Boolean).join(' ');
   if(['XNZE','NZX'].includes(venue)||found.items.some(x=>x.mic==='XNZE')){if(!found.items.length)warning=[warning,'This provider did not confirm XNZE:'+term+'; that is not proof the listing is absent.'].filter(Boolean).join(' ');warning=[warning,nzxNote].filter(Boolean).join(' ');}
+  const tw=tpexNote(found.items,{venue,term});if(tw)warning=[warning,tw].filter(Boolean).join(' ');
   return {...found,warning,capped:data.data.length>=120};
 }
 export async function exactStocks(raw,{signal,fetcher}={}){

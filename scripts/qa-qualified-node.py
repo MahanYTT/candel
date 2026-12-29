@@ -38,6 +38,13 @@ def main():
                 assert not res['universe_complete'] and not res['partial'] and not res['stale']
                 row,=res['listings'];actual=(row['mic_code'],row['symbol'],row['currency']);assert actual==v,(q,actual)
                 assert row['reference_provider']=='twelve' and row['market_provider']=='twelve';examples[q]=actual
+            for code in ('5274','6488','8299'):
+                r=get('/api/v1/market/listings?'+urlencode({'q':'XTAI:'+code,'kind':'all','page_size':5}))
+                row,=r['listings'];assert row['reference_provider']=='twelve' and row['market_provider']=='reference' and row['mic_code']=='XTAI' and row['symbol']==code
+                assert '/reports/tpex/?q='+code in r['warning']
+                for term in (code+'.TWO','ROCO:'+code):
+                    otc=get('/api/v1/market/listings?'+urlencode({'q':term,'kind':'all','page_size':5}))
+                    assert not otc['listings'] and 'published ROCO:'+code in otc['warning'] and '/reports/tpex/?q='+code in otc['warning']
             for q in opt.unresolved_venues:
                 r=get('/api/v1/market/listings?'+urlencode({'q':q,'kind':'all','page_size':1}))
                 assert not r['listings'] and 'no verified venue' in (r['warning'] or ''),q

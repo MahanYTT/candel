@@ -49,6 +49,13 @@ impl SearchHit {
             && self.symbol.exchange == "XNZE"
         {
             format!("Provider label: {} (not NZX-verified)", self.kind)
+        } else if self.reference_provider == Some(ReferenceProvider::TwelveData)
+            && crate::tpex_venue_conflict(&self.symbol.exchange, &self.symbol.ticker)
+        {
+            format!(
+                "{} · venue conflict: provider XTAI, Taipei Exchange report ROCO; reference only",
+                self.kind
+            )
         } else {
             self.kind.clone()
         }
@@ -58,6 +65,11 @@ impl SearchHit {
     /// means discovery only. A requester must still revalidate all fields.
     pub fn market_provider_id(&self) -> Option<&'static str> {
         match self.reference_provider? {
+            ReferenceProvider::TwelveData
+                if crate::tpex_venue_conflict(&self.symbol.exchange, &self.symbol.ticker) =>
+            {
+                Some("reference")
+            }
             ReferenceProvider::TwelveData
                 if valid_ticker(&self.symbol.ticker)
                     && valid_mic(&self.symbol.exchange)

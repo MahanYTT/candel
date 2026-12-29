@@ -86,6 +86,13 @@ def run(browser, url, surface, root, us_files):
         page.locator('#query').fill('NO-SUCH-QA-CODE.NZ')
         page.wait_for_function("document.querySelector('#search-status')?.textContent.includes('did not confirm XNZE:NO-SUCH-QA-CODE')")
         assert page.locator('#results button').count()==0
+        for code in ('6488','5274','8299'):
+            assert 'Provider venue: XTAI' in query('XTAI:'+code,'XTAI',code)
+            for term in (code+'.TWO','ROCO:'+code):
+                page.locator('#query').fill(term)
+                ref=page.locator('#directory-credit a[href="/reports/tpex/?q='+code+'"]')
+                page.wait_for_function("([code])=>document.querySelector('#search-status')?.textContent.includes('Check ROCO:'+code) && !document.querySelector('#results button')", arg=[code])
+                assert ref.count()==1
         us_cases,unconfirmed,ambiguous=us_observations(docs,us_files)
         for mic,ticker in unconfirmed:
             query('AIR.NZ','XNZE','AIR')

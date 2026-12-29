@@ -337,6 +337,42 @@ fn nzx_note(notes: &mut Vec<String>) {
     }
 }
 
+// An outside provider can assign a Taipei Exchange stock to the separately
+// operated Taiwan Stock Exchange. Preserve the observed vendor row; never use
+// it as an official identity or silently replace one exchange's market data.
+use crate::TPEX_DATASET_URL as TPEX_DATASET;
+fn tpex_note(notes: &mut Vec<String>, q: Option<&Query>, conflicts_on_page: bool) {
+    if notes.iter().any(|s| s.contains(TPEX_DATASET)) {
+        return;
+    }
+    let code = q.and_then(|query| {
+        let venue = query.exchange.as_deref()?;
+        (matches!(venue, "ROCO" | "TPEX" | "XTAI" | "TWSE")
+            && query.text.len() == 4
+            && query.text.bytes().all(|c| c.is_ascii_digit()))
+        .then_some((venue, query.text.as_str()))
+    });
+    if let Some((venue, ticker)) = code {
+        if matches!(venue, "ROCO" | "TPEX") {
+            if let (Some(row), Some(date)) =
+                (crate::tpex_published_row(ticker), crate::tpex_report_date())
+            {
+                notes.push(format!("Taipei Exchange ({date}) published ROCO:{ticker}, {}. Open /reports/tpex/?q={ticker} for that dated row. A commercial-provider XTAI:{ticker} is not that listing. No live price or security class is inferred. Official dataset: {TPEX_DATASET}", row.name));
+            } else {
+                notes.push(format!("No ROCO:{ticker} row is confirmed by the bundled Taipei Exchange edition. Check the original code against {TPEX_DATASET}; absence is not evidence that the listing does not exist."));
+            }
+            return;
+        }
+        if crate::tpex_venue_conflict(venue, ticker) {
+            notes.push(format!("Venue conflict: the commercial provider reports XTAI:{ticker}, but the separate dated Taipei Exchange report includes ROCO:{ticker}, not a TWSE listing. This provider row is reference only. For the dated observation open /reports/tpex/?q={ticker}. Official dataset: {TPEX_DATASET}"));
+            return;
+        }
+    }
+    if conflicts_on_page {
+        notes.push(format!("Some provider XTAI identities conflict with the separate dated Taipei Exchange (ROCO) report. They are reference only, not verified Taiwan Stock Exchange listings. Official dataset: {TPEX_DATASET}"));
+    }
+}
+
 fn search_catalogs(
     books: &[&Catalog],
     query: &Query,
@@ -439,6 +475,12 @@ fn search_catalogs(
         }
         nzx_note(&mut warnings);
     }
+    tpex_note(
+        &mut warnings,
+        Some(query),
+        hits.iter()
+            .any(|r| crate::tpex_venue_conflict(&r.market.mic, r.ticker)),
+    );
     // Keep distinct cross-listings. If a provider ever supplies incompatible
     // currency/name/type for one exact MIC+ticker, don't pick the first one.
     hits.sort_unstable_by(|a, b| {
@@ -748,6 +790,12 @@ impl BrowseIndex {
         if hits.iter().any(|h| h.symbol.exchange == "XNZE") {
             nzx_note(&mut notices);
         }
+        tpex_note(
+            &mut notices,
+            Some(query),
+            hits.iter()
+                .any(|h| crate::tpex_venue_conflict(&h.symbol.exchange, &h.symbol.ticker)),
+        );
         SearchResults {
             indexed: self.all.len(),
             source_rows: self.books.iter().map(|b| b.received).sum(),
@@ -888,6 +936,14 @@ impl BrowseIndex {
         if hits.iter().any(|h| h.symbol.exchange == "XNZE") {
             nzx_note(&mut notes);
         }
+        tpex_note(
+            &mut notes,
+            query,
+            hits.iter().any(|h| {
+                h.reference_provider == Some(crate::ReferenceProvider::TwelveData)
+                    && crate::tpex_venue_conflict(&h.symbol.exchange, &h.symbol.ticker)
+            }),
+        );
         DirectoryPage {
             hits,
             total,
@@ -912,6 +968,8 @@ impl Match<'_> {
         };
         let class_note = if v.mic == "XNZE" {
             "; instrument type is the provider label, not verified by NZX"
+        } else if crate::tpex_venue_conflict(&v.mic, self.ticker) {
+            "; venue conflicts with the separate Taipei Exchange ROCO daily report; reference only"
         } else {
             ""
         };
@@ -1004,6 +1062,28 @@ mod tests {
         assert!(s.hits.is_empty());
         assert!(s.warning.is_some());
     }
+    #[test]
+    fn official_tpex_observation_is_separate_from_a_conflicting_vendor_market() {
+        let c = stock("6488;Example source name;TWD;TWSE;XTAI;Taiwan;Common Stock\n2330;Example TWSE name;TWD;TWSE;XTAI;Taiwan;Common Stock\n");
+        let records = [&c];
+        let conflict = find(&records, "XTAI:6488");
+        let row = &conflict.hits[0];
+        assert_eq!(row.symbol.exchange, "XTAI"); // retain the vendor's exact input
+        assert_eq!(row.name, "Example source name");
+        assert_eq!(row.market_provider_id(), Some("reference"));
+        assert!(row.class_caption().contains("venue conflict"));
+        assert!(conflict.warning.unwrap().contains("/reports/tpex/?q=6488"));
+        for q in ["6488.TWO", "ROCO:6488", "6488@ROCO"] {
+            let dated = find(&records, q);
+            assert!(dated.hits.is_empty());
+            let note = dated.warning.unwrap();
+            assert!(note.contains("published ROCO:6488"));
+            assert!(note.contains(crate::TPEX_DATASET_URL));
+        }
+        let clear = find(&records, "XTAI:2330");
+        assert_eq!(clear.hits[0].market_provider_id(), Some("twelve"));
+    }
+
     #[test]
     fn regional_suffixes_never_promote_the_wrong_venue_or_counter() {
         let c=stock("88E;AIM stock;GBp;LSE;AIMX;United Kingdom;Common Stock\n0700;HK 700;HKD;HKEX;XHKG;Hong Kong;Common Stock\n80700;Separate counter;CNY;HKEX;XHKG;Hong Kong;Common Stock\n247540;Reported only under KRX;KRW;KRX;XKRX;South Korea;Common Stock\n6488;Reported only under TWSE;TWD;TWSE;XTAI;Taiwan;Common Stock\n");
