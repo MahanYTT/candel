@@ -37,6 +37,8 @@ jobs:
           python scripts/release_check.py --tag "$GITHUB_REF_NAME" --checkout
       - run: python -m unittest discover -s tests/packaging -p 'test_*.py'
       - run: node --test tests/site/*.test.mjs
+      - run: python scripts/update-open-observations.py --check
+      - run: python -m unittest discover -s tests/open_data -v
       - run: python tests/site/check_static.py
 
   windows:

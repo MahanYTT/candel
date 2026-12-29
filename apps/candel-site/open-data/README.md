@@ -30,3 +30,11 @@ python scripts/update-open-observations.py --update
 The check and tests are offline. A refresh reads three fixed government resources plus **one** read-only public OpenFIGI mapping request (four small jobs). There is no credential input, no order endpoint, no retry loop, and no refresh on page load. HTTPS validation remains enabled. Windows defaults to system `curl.exe` and other platforms to Python's validated TLS; use `--transport curl` or `--transport urllib` to choose.
 
 Read and review the resulting source-controlled diff before distributing it. All existing observations are validated first. On error, quota, ambiguous/recycled listing, identity/name change, contradictory same-date revisions, or an unexpected schema the previous file is not replaced. A repeat containing the same existing dates does not alter its bytes. Writes are atomic and serialized by a sibling `.lock` file; after a crash, confirm the originating updater process is no longer active before manually removing that lock. An intentional correction needs separate verification and a reviewed, documented change. The updater does not deploy, rewrite price history on conflict or guarantee tomorrow's publication.
+
+For an independent reconciliation after a refresh, retain the original dated exchange editions outside the repository. This verifier never contacts a provider. Pass every edition needed to cover the credited resource and date of each archived row:
+
+```sh
+python scripts/check-twse-observations.py apps/candel-site/open-data/twse-observations.json first-oas.json first-exchange.csv --oas-edition later-oas.json --csv-edition later-exchange.csv
+```
+
+It verifies the issuer's published short name, OHLC, shares and trade count, preserves an unknown value rather than treating it as zero, and prints the SHA-256 digest of every input. An absent edition or a conflicting observation is a failure, not an invitation to fill a gap. It does not independently establish a venue FIGI or data license.

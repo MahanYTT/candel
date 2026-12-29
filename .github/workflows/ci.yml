@@ -96,6 +96,8 @@ jobs:
           PYTHONUTF8: '1'
         run: |
           set -euo pipefail
+          python scripts/update-open-observations.py --check
+          python -m unittest discover -s tests/open_data -v
           python tests/site/check_static.py
           node --test tests/site/*.test.mjs
           python tests/site/browser_smoke.py

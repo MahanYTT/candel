@@ -19,10 +19,10 @@
       "short_name": "台積電",
       "short_name_en": "TSMC",
       "listed_on": "1994-09-05",
-      "issuer_report_date": "2026-12-28",
-      "issuer_checked_at": "2026-12-28T20:25:11Z",
+      "issuer_report_date": "2026-12-29",
+      "issuer_checked_at": "2026-12-29T21:52:28Z",
       "venue_figi": "BBG000BN2JD8",
-      "reference_checked_at": "2026-12-28T20:25:11Z",
+      "reference_checked_at": "2026-12-29T21:52:29Z",
       "sessions": [
         {
           "date": "2026-12-24",
@@ -49,6 +49,19 @@
           "retrieved_at": "2026-12-28T20:25:14Z",
           "dataset_url": "https://data.gov.tw/en/datasets/11549",
           "resource_url": "https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data"
+        },
+        {
+          "date": "2026-12-29",
+          "open": "2150.00",
+          "high": "2155.00",
+          "low": "2125.00",
+          "close": "2140.00",
+          "volume": "18055407",
+          "transactions": "41066",
+          "volume_unit": "shares",
+          "retrieved_at": "2026-12-29T21:52:31Z",
+          "dataset_url": "https://data.gov.tw/en/datasets/11549",
+          "resource_url": "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
         }
       ]
     },
@@ -62,10 +75,10 @@
       "short_name": "大東電",
       "short_name_en": "TEWC",
       "listed_on": "2026-01-22",
-      "issuer_report_date": "2026-12-28",
-      "issuer_checked_at": "2026-12-28T20:25:11Z",
+      "issuer_report_date": "2026-12-29",
+      "issuer_checked_at": "2026-12-29T21:52:28Z",
       "venue_figi": "BBG01MZFC0C1",
-      "reference_checked_at": "2026-12-28T20:25:11Z",
+      "reference_checked_at": "2026-12-29T21:52:29Z",
       "sessions": [
         {
           "date": "2026-12-24",
@@ -92,10 +105,23 @@
           "retrieved_at": "2026-12-28T20:25:14Z",
           "dataset_url": "https://data.gov.tw/en/datasets/11549",
           "resource_url": "https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data"
+        },
+        {
+          "date": "2026-12-29",
+          "open": "176.00",
+          "high": "178.00",
+          "low": "176.00",
+          "close": "177.50",
+          "volume": "23283",
+          "transactions": "40",
+          "volume_unit": "shares",
+          "retrieved_at": "2026-12-29T21:52:31Z",
+          "dataset_url": "https://data.gov.tw/en/datasets/11549",
+          "resource_url": "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
         }
       ]
     }
   ],
-  "generated_at": "2026-12-28T20:25:14Z",
+  "generated_at": "2026-12-29T21:52:32Z",
   "attribution": "Source: Taiwan Stock Exchange Corporation; Securities and Futures Bureau, Financial Supervisory Commission, Taiwan (2026), Daily Trading Information of Listed Stocks (TWSE STOCK_DAY_ALL, Taiwan Government Open Data Platform 11549) and Basic Information of Listed Companies (TWSE t187ap03_L, dataset 18419). Selected records, dates and column names normalized by Candel. Made available under the Open Government Data License, version 1.0; no endorsement implied."
 }
