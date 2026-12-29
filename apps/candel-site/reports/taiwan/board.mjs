@@ -19,7 +19,13 @@ const digits = s => typeof s === 'string' && /^(?:0|[1-9]\d{0,19})$/.test(s) && 
 const price = s => typeof s === 'string' && /^(?:0|[1-9]\d{0,15})(?:\.\d{1,8})?$/.test(s) &&
   /[1-9]/.test(s);
 const scal = s => {const [h,t='']=s.split('.');return BigInt(h)*100000000n+BigInt(t.padEnd(8,'0'));};
-export function readBoard(doc, now=Date.now(), exchange='twse') {
+export function selectBoardEdition(exchange, params) {
+  if(exchange!=='tpex')return {scope:'four',file:editions.twse.file};
+  const query=params.get('q')||'',explicit=params.get('scope');
+  const all=explicit==='all'||(explicit!=='four' && /^[a-z\d][a-z\d._-]{0,31}$/i.test(query) && !/^[1-9]\d{3}$/.test(query));
+  return {scope:all?'all':'four',file:all?'tpex-all-issues.json':editions.tpex.file};
+}
+export function readBoard(doc, now=Date.now(), exchange='twse', scope='four') {
   const edition=editions[exchange];requireThat(edition && (exchange==='twse'||exchange==='tpex'),'Unknown edition.');
   requireThat(doc?.schema_version === 1 && doc?.dataset_url === edition.dataset && doc.resource_url === edition.resource &&
     doc.license_url === LICENSE && plain(doc.attribution,800) && /Open Government Data Licen[cs]e.{0,12}1\.0/i.test(doc.attribution) &&
@@ -30,7 +36,12 @@ export function readBoard(doc, now=Date.now(), exchange='twse') {
     date<=received+8*3600000 && typeof doc.source_sha256==='string' && /^[a-f0-9]{64}$/.test(doc.source_sha256) &&
     Number.isSafeInteger(doc.source_bytes) && doc.source_bytes>0 && doc.source_bytes<=LIMIT,'Unverified publication date or source fingerprint.');
   requireThat(Array.isArray(doc.rows) && doc.rows.length>0 && doc.rows.length<=20000 && doc.row_count===doc.rows.length,'Invalid published row count.');
-  if(exchange==='tpex')requireThat(Number.isSafeInteger(doc.source_row_count)&&doc.source_row_count>=doc.rows.length && /^[a-f0-9]{64}$/.test(doc.twse_source_sha256) && doc.rows.every(r=>Array.isArray(r)&&/^[1-9]\d{3}$/.test(r[0])),'Unverified Taipei Exchange scope or comparison edition.');
+  if(exchange==='tpex') {
+    const complete=scope==='all', subset=scope==='four';
+    requireThat((complete||subset) && Number.isSafeInteger(doc.source_row_count) && /^[a-f0-9]{64}$/.test(doc.twse_source_sha256) &&
+      (complete ? doc.source_row_count===doc.rows.length : doc.source_row_count>=doc.rows.length && doc.rows.every(r=>Array.isArray(r)&&/^[1-9]\d{3}$/.test(r[0]))),
+      'Unverified Taipei Exchange scope or comparison edition.');
+  }
   const codes=new Set();let closes=0;
   for(const row of doc.rows) {
     requireThat(Array.isArray(row) && row.length===FIELDS.length && typeof row[0]==='string' && /^[a-z\d][a-z\d._-]{0,31}$/i.test(row[0]) &&
@@ -59,13 +70,19 @@ async function start(){
   try{
     const exchange=document.documentElement.dataset.exchange || 'twse';
     if(!['twse','tpex'].includes(exchange))throw Error('Unknown exchange.');
-    const res=await fetch('../../open-data/'+editions[exchange].file,{mode:'same-origin',credentials:'omit',cache:'no-cache',redirect:'error',referrerPolicy:'no-referrer',signal:c.signal});
+    const params=new URL(location.href).searchParams;
+    const {scope,file}=selectBoardEdition(exchange,params);
+    const res=await fetch('../../open-data/'+file,{mode:'same-origin',credentials:'omit',cache:'no-cache',redirect:'error',referrerPolicy:'no-referrer',signal:c.signal});
     if(!res.ok||!/^application\/json(?:;|$)/i.test(res.headers.get('Content-Type')||''))throw Error('The saved publication is unavailable.');
     const {readBoundedText}=await import('../../js/market.mjs');
-    const doc=readBoard(JSON.parse(await readBoundedText(res,LIMIT)),Date.now(),exchange);
+    const doc=readBoard(JSON.parse(await readBoundedText(res,LIMIT)),Date.now(),exchange,scope);
     $('edition').textContent=doc.session_date;
     $('coverage').textContent=doc.row_count.toLocaleString('en')+' published rows · '+doc.reported_closes.toLocaleString('en')+' reported closes · '+(doc.row_count-doc.reported_closes).toLocaleString('en')+' without a close.';
-    if(exchange==='tpex')$('coverage').textContent+=' Scope: all four-digit codes beginning 1 to 9, from '+doc.source_row_count.toLocaleString('en')+' instruments in the source file; other codes are not included.';
+    if(exchange==='tpex'){
+      const all=scope==='all';
+      $('scope-'+scope).setAttribute('aria-current','page');
+      $('coverage').textContent+=all?' Scope: the complete published edition, including funds, warrants and other issues. Not a list of common shares.':' Scope: all four-digit codes beginning 1 to 9, from '+doc.source_row_count.toLocaleString('en')+' instruments in the source file; other codes are available in the complete edition.';
+    }
     $('credit').textContent=doc.attribution;
     $('retrieval').textContent='Retrieved '+doc.retrieved_at+' · Original CSV SHA-256: '+doc.source_sha256;
     let page=0, items=doc.rows;
@@ -92,8 +109,12 @@ async function start(){
     $('query').addEventListener('input',search);$('filter').addEventListener('change',search);
     $('prev').addEventListener('click',()=>{page--;paint();});$('next').addEventListener('click',()=>{page++;paint();});
     $('jump').addEventListener('submit',e=>{e.preventDefault();const p=$('page-input').valueAsNumber;if(Number.isSafeInteger(p)&&p>=1&&p<=Math.ceil(items.length/PAGE)){page=p-1;paint();}});
-    const supplied=new URL(location.href).searchParams.get('q');
-    if(exchange==='tpex' && /^[1-9]\d{3}$/.test(supplied||'')){$('query').value=supplied;search();}else paint();
+    const supplied=params.get('q');
+    if(exchange==='tpex' && plain(supplied,160)){
+      $('query').value=supplied;
+      const exact=doc.rows.find(r=>r[0]===supplied);
+      if(exact){items=[exact];page=0;paint();}else search();
+    }else paint();
   }catch{ $('edition').textContent='Not available';$('state').textContent='This report could not be verified or loaded. No market values are shown.'; }
   finally{clearTimeout(timer);}
 }

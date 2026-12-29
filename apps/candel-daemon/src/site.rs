@@ -111,6 +111,20 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
             ),
         )
         .route(
+            "/open-data/tpex-complete-codes.json",
+            file!(
+                "open-data/tpex-complete-codes.json",
+                "application/json; charset=utf-8"
+            ),
+        )
+        .route(
+            "/open-data/tpex-all-issues.json",
+            file!(
+                "open-data/tpex-all-issues.json",
+                "application/json; charset=utf-8"
+            ),
+        )
+        .route(
             "/reports/taiwan",
             get(|| async { axum::response::Redirect::permanent("/reports/taiwan/") }),
         )
