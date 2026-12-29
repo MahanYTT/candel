@@ -24,10 +24,11 @@ export const dottedStockSpelling=s=>validTicker(s)&&!s.includes(' ')&&/^.+\.[A-Z
 const dottedNote='No exact source ticker matches this dotted spelling. For an unrecognized exchange suffix, use MIC:TICKER or search by company name.';
 const nzxNote="NZX: the instrument type is the provider's label, not a verified equity classification. Check the original code on the NZX Main Board https://www.nzx.com/markets/NZSX and Debt Market https://www.nzx.com/markets/NZDX before treating it as a stock. No exchange membership or price access is implied.";
 const tpSource='https://data.gov.tw/en/datasets/11370';
-const commercialTaiwan=(i)=>i?.mic==='XTAI' && (i.provider==='twelve'||i.referenceOrigin==='twelve') && /^[1-9]\d{3}$/.test(i.symbol);
+const commercialTaiwan=(i)=>i?.mic==='XTAI' && (i.provider==='twelve'||i.referenceOrigin==='twelve') && /^[A-Z0-9]{1,24}$/i.test(i.symbol);
 function tpexNote(items,q) {
-  const local=q&&['ROCO','TPEX','XTAI','TWSE'].includes(q.venue)&&/^[1-9]\d{3}$/.test(q.term);
+  const local=q&&['ROCO','TPEX','XTAI','TWSE'].includes(q.venue)&&/^[A-Z0-9]{1,24}$/i.test(q.term);
   if(local&&['ROCO','TPEX'].includes(q.venue))return 'Check ROCO:'+q.term+' in the separate dated Taipei Exchange report. A commercial-provider XTAI:'+q.term+' is not confirmation of this listing. No live price or security class is inferred. Official dataset: '+tpSource;
+  if(local&&!items.length)return 'This provider did not confirm XTAI:'+q.term+'. A missing commercial record is not proof that the instrument does not exist. Check the original code against the separate dated Taipei Exchange report: '+tpSource;
   if(items.some(commercialTaiwan))return 'A provider-reported XTAI venue is not proof of a Taiwan Stock Exchange listing. Some codes trade instead on Taipei Exchange (ROCO). Check the separate dated official report before using the listing: '+tpSource;
   return '';
 }

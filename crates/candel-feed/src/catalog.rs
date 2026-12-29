@@ -348,23 +348,37 @@ fn tpex_note(notes: &mut Vec<String>, q: Option<&Query>, conflicts_on_page: bool
     let code = q.and_then(|query| {
         let venue = query.exchange.as_deref()?;
         (matches!(venue, "ROCO" | "TPEX" | "XTAI" | "TWSE")
-            && query.text.len() == 4
-            && query.text.bytes().all(|c| c.is_ascii_digit()))
+            && (1..=24).contains(&query.text.len())
+            && query.text.bytes().all(|c| c.is_ascii_alphanumeric()))
         .then_some((venue, query.text.as_str()))
     });
-    if let Some((venue, ticker)) = code {
+    if let Some((venue, literal)) = code {
+        let spelling = literal.to_ascii_uppercase();
+        let ticker = spelling.as_str();
         if matches!(venue, "ROCO" | "TPEX") {
             if let (Some(row), Some(date)) =
                 (crate::tpex_published_row(ticker), crate::tpex_report_date())
             {
                 notes.push(format!("Taipei Exchange ({date}) published ROCO:{ticker}, {}. Open /reports/tpex/?q={ticker} for that dated row. A commercial-provider XTAI:{ticker} is not that listing. No live price or security class is inferred. Official dataset: {TPEX_DATASET}", row.name));
+            } else if crate::tpex_complete_code(ticker) {
+                notes.push(format!("The complete dated Taipei Exchange source includes ROCO:{ticker}. Open /reports/tpex/?scope=all&q={ticker} for its original published row. An XTAI vendor result is not this listing. No live price, quote currency or security class is inferred. Official dataset: {TPEX_DATASET}"));
             } else {
-                notes.push(format!("No ROCO:{ticker} row is confirmed by the bundled Taipei Exchange edition. Check the original code against {TPEX_DATASET}; absence is not evidence that the listing does not exist."));
+                notes.push(format!("No ROCO:{ticker} code is confirmed by the bundled Taipei Exchange edition. Check the original code against {TPEX_DATASET}; absence is not evidence that the listing does not exist."));
             }
             return;
         }
         if crate::tpex_venue_conflict(venue, ticker) {
-            notes.push(format!("Venue conflict: the commercial provider reports XTAI:{ticker}, but the separate dated Taipei Exchange report includes ROCO:{ticker}, not a TWSE listing. This provider row is reference only. For the dated observation open /reports/tpex/?q={ticker}. Official dataset: {TPEX_DATASET}"));
+            let scope = if crate::tpex_published_row(ticker).is_some() {
+                ""
+            } else {
+                "scope=all&"
+            };
+            let status = if conflicts_on_page {
+                "The visible XTAI vendor row conflicts and is reference only."
+            } else {
+                "No XTAI vendor listing is established by this search."
+            };
+            notes.push(format!("Venue conflict: the separate dated Taipei Exchange report includes ROCO:{ticker}, not a same-session TWSE listing. {status} For the original observation open /reports/tpex/?{scope}q={ticker}. Official dataset: {TPEX_DATASET}"));
             return;
         }
     }
@@ -1082,6 +1096,29 @@ mod tests {
         }
         let clear = find(&records, "XTAI:2330");
         assert_eq!(clear.hits[0].market_provider_id(), Some("twelve"));
+    }
+
+    #[test]
+    fn full_tpex_codes_preserve_raw_vendor_units_and_do_not_assert_a_nonexistent_vendor_row() {
+        let c = stock("00679B;Fund as supplied;TWD;TWSE;XTAI;Taiwan;ETF\n");
+        let records = [&c];
+        for q in ["00679B.TWO", "ROCO:006201", "00687B@ROCO", "ROCO:8349a"] {
+            let dated = find(&records, q);
+            assert!(dated.hits.is_empty());
+            assert!(dated
+                .warning
+                .unwrap()
+                .contains("/reports/tpex/?scope=all&q="));
+        }
+        let visible = find(&records, "XTAI:00679B");
+        assert_eq!(visible.hits[0].currency.as_deref(), Some("TWD"));
+        assert_eq!(visible.hits[0].market_provider_id(), Some("reference"));
+        let missing = find(&records, "XTAI:8349A");
+        assert!(missing.hits.is_empty());
+        assert!(missing
+            .warning
+            .unwrap()
+            .contains("No XTAI vendor listing is established"));
     }
 
     #[test]

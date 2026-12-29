@@ -56,6 +56,13 @@ impl SearchHit {
                 "{} · venue conflict: provider XTAI, Taipei Exchange report ROCO; reference only",
                 self.kind
             )
+        } else if self.reference_provider == Some(ReferenceProvider::TwelveData)
+            && crate::guard_taiwan_venue(&self.symbol.exchange, &self.symbol.ticker).is_err()
+        {
+            format!(
+                "{} · Taiwan venue not independently verified; reference only",
+                self.kind
+            )
         } else {
             self.kind.clone()
         }
@@ -66,7 +73,8 @@ impl SearchHit {
     pub fn market_provider_id(&self) -> Option<&'static str> {
         match self.reference_provider? {
             ReferenceProvider::TwelveData
-                if crate::tpex_venue_conflict(&self.symbol.exchange, &self.symbol.ticker) =>
+                if crate::guard_taiwan_venue(&self.symbol.exchange, &self.symbol.ticker)
+                    .is_err() =>
             {
                 Some("reference")
             }

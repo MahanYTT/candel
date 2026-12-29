@@ -87,6 +87,9 @@ function clearChart(message){
   $('chart-notice').hidden=false;say('chart-notice',message);table(true);
 }
 function link(label,href){const a=el('a',null,label);a.href=href;a.rel='noreferrer';return a;}
+// Directory verification must not replace the only copy of a user's local chart
+// or imported source files, even when the report cannot load.
+function directoryVerificationLink(label,href){const a=link(label,href);a.target='_blank';a.rel='noopener noreferrer';a.setAttribute('aria-label',label+' (opens in a new tab)');return a;}
 function seriesCredit(data){const box=$('source-credit');box.replaceChildren();if(data?.observationMode==='published'){
   const r=data.sourceReport;box.append(document.createTextNode(r.attribution+' '),link('Official exchange dataset',r.dataset),document.createTextNode(' · '),link('Open data license',r.license),
   document.createTextNode(' · Listing identity: '),link('OpenFIGI',r.reference),document.createTextNode(' · '),link('Identity usage',r.referenceUse),document.createTextNode(' · '),link('Issuer register',r.issuerDataset));}
@@ -238,9 +241,20 @@ $('csv-file').addEventListener('change',async e=>{
     say('csv-state',previous!==g?'Another chart was selected before the import completed.':(err.message||'Cannot read this file.')+' No chart was changed.');
   }finally{if(activeImport===job)activeImport=null;}
 });
+// Compare only the visible raw XTAI claims against Candel's two same-date
+// licensed files. No provider lookup, pricing, or mutation of the original item.
+function qualifyDirectoryTaiwan(mounted){
+  const wanted=mounted.filter(([i])=>i.mic==='XTAI'&&(i.provider==='twelve'||i.referenceOrigin==='twelve')&&/^[A-Z0-9]{1,24}$/i.test(i.symbol));
+  if(!wanted.length)return;
+  void loadTaiwanVenueEvidence(location.origin).then(index=>{
+    for(const [i,b] of wanted){if(!b.isConnected)continue;const code=i.symbol.toUpperCase();
+      if(index.tpex.has(code)){const why=index.twse.has(code)?'ambiguous on both dated exchange reports':'conflicts with dated Taipei Exchange (ROCO) report';b.querySelector('.market').textContent='Provider venue: XTAI · '+why+'; reference only';}
+    }
+  }).catch(()=>{for(const [,b] of wanted)if(b.isConnected)b.querySelector('.market').textContent='Provider venue: XTAI · venue evidence unavailable; reference only';});
+}
 function resultView(items,total,pageNo,source,hasMore=false,alreadyPaged=false,notes=''){
-  const credit=$('directory-credit');credit.replaceChildren();if(source.includes('Twelve Data')||source.includes('reference directory')||source.includes('Stock and ETF'))credit.append(document.createTextNode('Commercial-provider metadata: '),link('Twelve Data','https://twelvedata.com/'));if(notes.includes('https://www.nzx.com/markets/NZSX'))credit.append(document.createTextNode(' Verify the code: '),link('NZX Main Board','https://www.nzx.com/markets/NZSX'),document.createTextNode(' / '),link('NZX Debt Market','https://www.nzx.com/markets/NZDX'));if(notes.includes('https://data.gov.tw/en/datasets/11370')){const q=$('query').value.trim(),code=/^(?:ROCO|TPEX|XTAI|TWSE):([1-9]\d{3})$/i.exec(q)?.[1]||/^([1-9]\d{3})(?:\.(?:TWO|TW)|@(?:ROCO|TPEX|XTAI|TWSE))$/i.exec(q)?.[1]||'';credit.append(document.createTextNode(' Verify venue: '),link(code?'Taipei Exchange report: '+code:'Taipei Exchange report','/reports/tpex/'+(code?'?q='+code:'')),document.createTextNode(' / '),link('Official TPEx dataset','https://data.gov.tw/en/datasets/11370'));}const box=$('results');box.replaceChildren();const size=30,visible=alreadyPaged?items:items.slice(pageNo*size,(pageNo+1)*size);
-  for(const i of visible)box.append(makeResult(i));if(!visible.length)box.append(el('p','micro','No matches in this source.'));
+  const credit=$('directory-credit');credit.replaceChildren();if(source.includes('Twelve Data')||source.includes('reference directory')||source.includes('Stock and ETF'))credit.append(document.createTextNode('Commercial-provider metadata: '),link('Twelve Data','https://twelvedata.com/'));if(notes.includes('https://www.nzx.com/markets/NZSX'))credit.append(document.createTextNode(' Verify the code: '),directoryVerificationLink('NZX Main Board','https://www.nzx.com/markets/NZSX'),document.createTextNode(' / '),directoryVerificationLink('NZX Debt Market','https://www.nzx.com/markets/NZDX'));if(notes.includes('https://data.gov.tw/en/datasets/11370')){const q=$('query').value.trim(),code=(/^(?:ROCO|TPEX|XTAI|TWSE):([A-Z0-9]{1,24})$/i.exec(q)?.[1]||/^([A-Z0-9]{1,24})(?:\.(?:TWO|TW)|@(?:ROCO|TPEX|XTAI|TWSE))$/i.exec(q)?.[1]||'').toUpperCase();credit.append(document.createTextNode(' Verify venue: '),directoryVerificationLink(code?'Taipei Exchange report: '+code:'Taipei Exchange report','/reports/tpex/'+(code?(/^[1-9]\d{3}$/.test(code)?'?q=':'?scope=all&q=')+code:'')),document.createTextNode(' / '),directoryVerificationLink('Official TPEx dataset','https://data.gov.tw/en/datasets/11370'));}const box=$('results');box.replaceChildren();const size=30,visible=alreadyPaged?items:items.slice(pageNo*size,(pageNo+1)*size);
+  const mounted=visible.map(i=>[i,makeResult(i)]);for(const [,b] of mounted)box.append(b);qualifyDirectoryTaiwan(mounted);if(!visible.length)box.append(el('p','micro','No matches in this source.'));
   totalPages=Math.max(1,Math.ceil(total/size));$('pager').hidden=!(total>size);$('jump').hidden=totalPages<=5;$('goto-page').max=String(totalPages);$('prev-page').disabled=pageNo<=0;$('next-page').disabled=(pageNo+1)*size>=total;
   say('page-count','Page '+(pageNo+1)+' of '+Math.max(1,Math.ceil(total/size)));say('search-status',source+' · '+total+' match'+(total===1?'':'es')+(hasMore?' in the provider’s capped suggestions. Use the full directory for broader results.':'.')+(notes?' '+notes:''));
 }

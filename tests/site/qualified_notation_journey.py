@@ -80,7 +80,8 @@ def run(browser, url, surface, root, us_files):
         text=query('AIR.NZ','XNZE','AIR')
         assert 'Provider label:' in text and 'not NZX-verified' in text
         for board in ('NZSX','NZDX'):
-            assert page.locator('#directory-credit a[href="https://www.nzx.com/markets/'+board+'"]').count()==1
+            nz=page.locator('#directory-credit a[href="https://www.nzx.com/markets/'+board+'"]')
+            assert nz.count()==1 and nz.get_attribute('target')=='_blank' and 'noopener' in nz.get_attribute('rel')
         # A made-up test query verifies the empty-state copy/links; no request is
         # sent to NZX and this is not evidence that an actual instrument exists.
         page.locator('#query').fill('NO-SUCH-QA-CODE.NZ')
@@ -93,6 +94,36 @@ def run(browser, url, surface, root, us_files):
                 ref=page.locator('#directory-credit a[href="/reports/tpex/?q='+code+'"]')
                 page.wait_for_function("([code])=>document.querySelector('#search-status')?.textContent.includes('Check ROCO:'+code) && !document.querySelector('#results button')", arg=[code])
                 assert ref.count()==1
+        for code in ('006201','00679B','00687B','8349A'):
+            query('XTAI:'+code,'XTAI',code)
+            page.wait_for_function("document.querySelector('#results .market')?.textContent.includes('reference only')")
+            for term in (code+'.TWO','ROCO:'+code):
+                page.locator('#query').fill(term)
+                full=page.locator('#directory-credit a[href="/reports/tpex/?scope=all&q='+code+'"]')
+                page.wait_for_function("([code])=>document.querySelector('#search-status')?.textContent.includes('Check ROCO:'+code) && !document.querySelector('#results button')", arg=[code])
+                assert full.count()==1 and full.get_attribute('target')=='_blank'
+        page.locator('#query').fill('8299.TWO')
+        page.locator('#directory-credit a[href="/reports/tpex/?q=8299"]').wait_for()
+        # Import genuinely published sessions. A failed report on another page
+        # must not replace a private, memory-only chart (including while offline).
+        pub=Path(__file__).resolve().parents[2]/'apps/candel-site/open-data/twse-observations.json'
+        sessions=json.loads(pub.read_bytes())['listings'][0]['sessions']
+        fields=['date','open','high','low','close','volume']
+        csv_bytes=(','.join(fields)+'\n'+'\n'.join(','.join(str(r[c]) for c in fields) for r in sessions)+'\n').encode()
+        page.locator('#csv-file').set_input_files({'name':'observed-sessions.csv','mimeType':'text/csv','buffer':csv_bytes})
+        page.wait_for_function("document.querySelector('#csv-state').textContent.includes('Opened') && document.querySelector('#csv-state').textContent.includes('observed-sessions.csv')")
+        source_state=page.locator('#csv-state').text_content(); current_desk=page.url
+        anchor=page.locator('#directory-credit a[href="/reports/tpex/?q=8299"]')
+        for check in [anchor,page.locator('#directory-credit a[href="https://data.gov.tw/en/datasets/11370"]')]:
+            assert check.get_attribute('target')=='_blank' and 'noopener' in check.get_attribute('rel') and 'new tab' in check.get_attribute('aria-label')
+        if surface=='mobile':ctx.set_offline(True)
+        with page.expect_popup() as opened: anchor.click()
+        report=opened.value
+        if surface=='app':
+            report.wait_for_function("document.querySelector('#query')?.value==='8299' && document.querySelector('#rows th')?.textContent==='8299'")
+        assert page.url==current_desk and page.locator('#csv-state').text_content()==source_state
+        report.close()
+        if surface=='mobile':ctx.set_offline(False)
         us_cases,unconfirmed,ambiguous=us_observations(docs,us_files)
         for mic,ticker in unconfirmed:
             query('AIR.NZ','XNZE','AIR')

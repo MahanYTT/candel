@@ -67,3 +67,10 @@ test('Taipei Exchange input exposes its separate published report, not a substit
  }
  assert.equal(reportedVenue({provider:'twse',mic:'XTAI',symbol:'2330'}),'XTAI'); // exchange publisher identity stays separate
 });
+
+test('full Taiwan source lookups include leading zeros and letters, without calling a missing commercial issue a match',()=>{
+ const v=prepareDirectory([unpackDirectory(h+'00679B;Source Fund;TWD;TWSE;XTAI;TW;ETF\n','stocks')]);
+ const own=searchDirectory(v,'XTAI:00679B');assert.equal(own.items[0].symbol,'00679B');assert.match(reportedVenue(own.items[0]),/Provider venue/);
+ for(const q of ['00679B.TWO','ROCO:00687B','8349A@ROCO']){const r=searchDirectory(v,q);assert.equal(r.total,0);assert.match(r.warning,/ROCO:[0-9]+[AB]/);}
+ const missing=searchDirectory(v,'XTAI:8349A');assert.equal(missing.total,0);assert.match(missing.warning,/did not confirm XTAI:8349A/);
+});
