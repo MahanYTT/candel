@@ -422,6 +422,19 @@ fn provider_error(error: candel_feed::FeedError) -> (StatusCode, String) {
     (code, msg)
 }
 
+// Typeahead may fold case for discovery, but once selected a stock's vendor
+// ticker is an identifier. In particular 1AAPLm and 1AAPLM are not aliases.
+// Retain legacy lowercase-input support for the two fixed crypto adapters.
+fn compatibility_symbol(exchange: &str, ticker: &str) -> Symbol {
+    let exchange = exchange.trim().to_ascii_uppercase();
+    let ticker = ticker.trim();
+    if matches!(exchange.as_str(), "COINBASE" | "BINANCE") {
+        Symbol::new(exchange, ticker.to_ascii_uppercase())
+    } else {
+        Symbol::new(exchange, ticker)
+    }
+}
+
 async fn fetch_provider(
     state: &AppState,
     symbol: &Symbol,
@@ -477,10 +490,7 @@ async fn get_candles(
 ) -> Result<Response, (StatusCode, String)> {
     let tf =
         parse_timeframe(&q.tf).ok_or((StatusCode::BAD_REQUEST, "unsupported timeframe".into()))?;
-    let symbol = Symbol::new(
-        q.exchange.trim().to_uppercase(),
-        q.ticker.trim().to_uppercase(),
-    );
+    let symbol = compatibility_symbol(&q.exchange, &q.ticker);
     if !(1..=2000).contains(&q.limit) {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -498,6 +508,14 @@ async fn get_candles(
             )
         }
         "cache" => {
+            // LOCAL names belong to user imports. Even if a caller previously
+            // stored a matching candle file, it is not verified provider data.
+            if symbol.exchange == "LOCAL" {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "local files are not provider history; reopen the selected file".into(),
+                ));
+            }
             if candel_feed::classify_symbol(&symbol).is_equity() {
                 return Err((
                     StatusCode::BAD_REQUEST,
@@ -628,7 +646,7 @@ async fn ai_analyze(
             format!("unsupported tf: {}", req.tf),
         )
     })?;
-    let symbol = Symbol::new(req.exchange.to_uppercase(), req.ticker.to_uppercase());
+    let symbol = compatibility_symbol(&req.exchange, &req.ticker);
     let limit = req.limit.clamp(30, 1000);
     let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
 
@@ -705,7 +723,7 @@ async fn run_script(
             format!("unsupported tf: {}", req.tf),
         )
     })?;
-    let symbol = Symbol::new(req.exchange.to_uppercase(), req.ticker.to_uppercase());
+    let symbol = compatibility_symbol(&req.exchange, &req.ticker);
     let limit = req.limit.clamp(20, 2000);
     let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
     let engine = ScriptEngine::new(req.limits);
@@ -725,7 +743,7 @@ async fn run_backtest(
             format!("unsupported tf: {}", req.tf),
         )
     })?;
-    let symbol = Symbol::new(req.exchange.to_uppercase(), req.ticker.to_uppercase());
+    let symbol = compatibility_symbol(&req.exchange, &req.ticker);
     let limit = req.limit.clamp(30, 2000);
     let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
     let report = BacktestEngine::run_script(&candles, &req.source, req.limits, &req.config)
@@ -755,7 +773,7 @@ async fn ai_council(
             format!("unsupported tf: {}", req.tf),
         )
     })?;
-    let symbol = Symbol::new(req.exchange.to_uppercase(), req.ticker.to_uppercase());
+    let symbol = compatibility_symbol(&req.exchange, &req.ticker);
     let limit = req.limit.clamp(40, 1000);
     let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
     let chart_state = ChartState {
@@ -788,7 +806,7 @@ async fn ai_strategy_lab(
             format!("unsupported tf: {}", req.tf),
         )
     })?;
-    let symbol = Symbol::new(req.exchange.to_uppercase(), req.ticker.to_uppercase());
+    let symbol = compatibility_symbol(&req.exchange, &req.ticker);
     let limit = req.limit.clamp(60, 2000);
     let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
     Ok(Json(StrategyLab::evolve(&candles, &req.config)))
@@ -875,7 +893,7 @@ async fn mcp_handler(
                     let Some(tf) = parse_timeframe(tf_str) else {
                         return Json(mcp::McpResponse::err(id, -32602, "invalid timeframe"));
                     };
-                    let symbol = Symbol::new(exchange.to_uppercase(), ticker.to_uppercase());
+                    let symbol = compatibility_symbol(exchange, ticker);
                     match fetch_or_load_candles(&state, &symbol, tf, 150).await {
                         Ok(candles) => {
                             let ctx = build_market_context(
@@ -912,7 +930,7 @@ async fn mcp_handler(
                     let Some(tf) = parse_timeframe(tf_str) else {
                         return Json(mcp::McpResponse::err(id, -32602, "invalid timeframe"));
                     };
-                    let symbol = Symbol::new(exchange.to_uppercase(), ticker.to_uppercase());
+                    let symbol = compatibility_symbol(exchange, ticker);
                     match fetch_or_load_candles(&state, &symbol, tf, limit.clamp(60, 1500)).await {
                         Ok(candles) => {
                             let rep = StrategyLab::evolve(&candles, &StrategyLabConfig::default());
@@ -939,7 +957,7 @@ async fn mcp_handler(
                     let Some(tf) = parse_timeframe(tf_str) else {
                         return Json(mcp::McpResponse::err(id, -32602, "invalid timeframe"));
                     };
-                    let symbol = Symbol::new(exchange.to_uppercase(), ticker.to_uppercase());
+                    let symbol = compatibility_symbol(exchange, ticker);
                     match fetch_or_load_candles(&state, &symbol, tf, 300).await {
                         Ok(candles) => match BacktestEngine::run_script(
                             &candles,
@@ -1348,4 +1366,28 @@ async fn daemon_stream_webgl2_pack(
 
 async fn serve_docs_html() -> Response {
     site::document(DOCS_HTML)
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+    #[test]
+    fn stock_ticker_spelling_is_exact_but_known_spot_venues_keep_their_legacy_input() {
+        assert_eq!(
+            compatibility_symbol(" bCxE ", " 1AAPLm "),
+            Symbol::new("BCXE", "1AAPLm")
+        );
+        assert_ne!(
+            compatibility_symbol("BCXE", "1AAPLM"),
+            compatibility_symbol("BCXE", "1AAPLm")
+        );
+        assert_eq!(
+            compatibility_symbol("coinbase", "btc-usd"),
+            Symbol::new("COINBASE", "BTC-USD")
+        );
+        assert_eq!(
+            compatibility_symbol("binance", "btcusdt"),
+            Symbol::new("BINANCE", "BTCUSDT")
+        );
+    }
 }

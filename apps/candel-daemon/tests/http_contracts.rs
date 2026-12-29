@@ -1080,3 +1080,48 @@ async fn account_pin_preview_merge_conflict_restart_and_two_real_isolated_accoun
     assert_eq!(fs::read(&file).unwrap(), b"{\"schema_version\":99}");
     assert_eq!(ok(next.get(path).bearer_auth(&bt)).await["exists"], false);
 }
+
+#[tokio::test]
+async fn compatibility_cache_never_calls_local_imports_provider_history() {
+    // Fixture observations in a disposable store, not a quoted or live price.
+    use candel_core::{Candle, Price, Quantity, Symbol, Timeframe};
+    let d = Scratch::new();
+    let store = candel_store::LocalCandleStore::new(&d.0).unwrap();
+    let sample = Candle {
+        timestamp_ns: 1_700_000_000_000_000_000,
+        open: Price(100_000_000),
+        high: Price(100_000_000),
+        low: Price(100_000_000),
+        close: Price(100_000_000),
+        volume: Quantity(0),
+    };
+    for sym in [
+        Symbol::new("LOCAL", "MYFILE"),
+        Symbol::new("COINBASE", "BTC-USD"),
+    ] {
+        store
+            .upsert(&sym, Timeframe::Days(1), std::slice::from_ref(&sample))
+            .unwrap();
+    }
+    for _ in 0..2 {
+        let n = Node::start(&d.0, false).await;
+        let local = expect(
+            n.get("/api/v1/candles?exchange=local&ticker=MYFILE&tf=1D&source=cache"),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        assert!(local.headers().get("x-candel-source").is_none());
+        assert!(local
+            .text()
+            .await
+            .unwrap()
+            .contains("reopen the selected file"));
+        let spot = expect(
+            n.get("/api/v1/candles?exchange=coinbase&ticker=btc-usd&tf=1D&source=cache"),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(spot.headers()["x-candel-cache"], "offline");
+        assert_eq!(spot.json::<Vec<Candle>>().await.unwrap(), vec![sample]);
+    }
+}

@@ -28,6 +28,8 @@ URL-encode each parameter. `limit` is 1 through 2000, not a promise that the pro
 
 Normal requests ask the provider; they **never** silently fall back to older values. For a deliberately saved history, repeat the same query with `source=cache`. A successful cache response says `source: local_cache` and returns both `saved_at_ms` and the actual last-bar timestamp `as_of_ms`. Case-sensitive quote units, e.g. `GBP` vs `GBp`, are distinct. At most 2000 distinct observations per listing/unit/interval are retained. The absence of `saved_at_ms` on a provider response means no durable cache write was confirmed. A missing cache yields 404; an unreadable one yields 503 and is not reset.
 
+Compatibility clients of `/api/v1/candles`, scripts, backtests, AI and MCP must send the provider ticker exactly as published, including any lowercase share-class suffix. Only the named Binance and Coinbase spot adapters normalize their product codes. Legacy cached spot responses remain available via `source=cache`; a local CSV cannot be retrieved or relabelled as verified provider history through this endpoint.
+
 ### Official TWSE last published close (no data key)
 
 For numerically identified Taiwan Stock Exchange TWD common stocks and ETFs, an explicitly chosen *separate* source provides a published **session close**, not intraday prices, change, quotes, history, horizons, or another data provider's entitlements:
