@@ -38,7 +38,7 @@ Normal requests ask the provider; they **never** silently fall back to older val
 
 Compatibility clients of `/api/v1/candles`, scripts, backtests, AI and MCP must send the provider ticker exactly as published, including any lowercase share-class suffix. Only the named Binance and Coinbase spot adapters normalize their product codes. Legacy cached spot responses remain available via `source=cache`; a local CSV cannot be retrieved or relabelled as verified provider history through this endpoint.
 
-Analysis requests do not silently substitute a different number of bars. For an explicit `limit`, the permitted ranges are: scripts 20�2000, backtests 30�2000, AI analysis 30�1000, council 40�1000 and HTTP strategy lab 60�2000. The MCP strategy lab accepts an integer from 60 through 1500. Omit a setting for its documented default. Invalid windows, malformed MCP timeframes, and empty script/backtest sources are rejected before contacting a data provider.
+Analysis requests do not silently substitute a different number of bars. For an explicit `limit`, the permitted ranges are: scripts 20-2000, backtests 30-2000, AI analysis 30-1000, council 40-1000 and HTTP strategy lab 60-2000. The MCP strategy lab accepts an integer from 60 through 1500. Omit a setting for its documented default. Invalid windows, malformed MCP timeframes, and empty script/backtest sources are rejected before contacting a data provider.
 
 ### Official TWSE last published close (no data key)
 
