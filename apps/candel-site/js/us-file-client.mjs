@@ -1,11 +1,12 @@
 /* Candel. A local worker import is opt-in. No file name, bytes or ticker are transmitted. */
+import {createLocalWorker} from './local-worker-entry.mjs';
 export class LocalDirectoryClient {
   #worker=null;#id=0;#pending=new Map();#type;
   constructor(type='us'){if(type!=='us'&&type!=='twse')throw Error('Unknown local reference file type.');this.#type=type;}
   async call(type,args,signal) {
     if(signal?.aborted)throw Object.assign(Error('Search cancelled.'),{code:'cancelled'});
     if(!this.#worker){
-      this.#worker=new Worker(this.#type==='twse'?new URL('./twse-file-worker.mjs',import.meta.url):new URL('./us-file-worker.mjs',import.meta.url),{type:'module'});
+      this.#worker=createLocalWorker(this.#type);
       this.#worker.onmessage=({data})=>{const action=this.#pending.get(data.id);if(!action)return;
         if(data.type==='error')action.reject(Error(data.message));else action.resolve(data);};
       this.#worker.onerror=()=>this.forget('The local reference worker stopped. Reopen your file.');

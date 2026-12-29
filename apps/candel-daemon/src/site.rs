@@ -52,6 +52,22 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
             "/app/",
             get(|| async { document(include_str!("../../candel-site/app/index.html")) }),
         )
+        .route(
+            "/app/file-worker.mjs",
+            file!("app/file-worker.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/mobile/file-worker.mjs",
+            file!("mobile/file-worker.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/js/local-worker-entry.mjs",
+            file!("js/local-worker-entry.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/js/price-file-worker.mjs",
+            file!("js/price-file-worker.mjs", "text/javascript; charset=utf-8"),
+        )
         .route("/js/twse-file-controls.mjs",file!("js/twse-file-controls.mjs","text/javascript; charset=utf-8"))
         .route("/js/twse-file-worker.mjs",file!("js/twse-file-worker.mjs","text/javascript; charset=utf-8"))
         .route("/js/twse-issuer-file.mjs",file!("js/twse-issuer-file.mjs","text/javascript; charset=utf-8"))

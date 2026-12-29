@@ -1,6 +1,7 @@
 /* Candel - Copyright (C) 2026 MahanYTT. AGPL-3.0-or-later; see LICENSE and NOTICE. */
 import {MarketError,validateBar,sortBars,dateUtc,marketTimeLimit} from './market.mjs';
 import {visitRows} from './catalog.mjs';
+import {createLocalWorker} from './local-worker-entry.mjs';
 const bad=m=>new MarketError('csv',m);
 const MAX_BYTES=5*1024*1024,MAX_ROWS=50000;
 const SCALE={timestamp_s:1000000000n,timestamp_ms:1000000n,timestamp_us:1000n,timestamp_ns:1n};
@@ -64,6 +65,49 @@ export function parseLocal(text,filename='Local CSV'){
     if(bars.some((b,i)=>i>0&&b.timestampNs===bars[i-1].timestampNs))throw bad('The file contains duplicate exact observation times.');
   }
   return {bars,dateOnly,currency:'',source:'Local file: '+filename,timezone:dateOnly?'date as supplied':'UTC',timestampPrecision:precise?'ns':'ms',fetchedAt:now};
+}
+// Small files stay inexpensive. For larger sources, keep parsing, sorting and validation
+// off the rendering thread; the visible series changes only after every batch arrives.
+export async function readLocalFile(file,signal){
+  const cancel=()=>new MarketError('cancelled','Local import cancelled.');
+  if(signal?.aborted)throw cancel();
+  if(!file?.size||file.size>MAX_BYTES)throw bad('Choose a nonempty CSV no larger than 5 MiB.');
+  if(file.size<128*1024||typeof Worker!=='function'){
+    const text=await file.text();if(signal?.aborted)throw cancel();
+    return parseLocal(text,file.name);
+  }
+  let worker;
+  try{worker=createLocalWorker('price');}
+  catch{throw bad('The local CSV worker is unavailable. Reopen online or use the native app for this file.');}
+  const job=await new Promise((resolve,reject)=>{
+    let array=null,meta=null,count=0,finished=false;
+    const finish=(err,result)=>{
+      if(finished)return;finished=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);
+      worker.terminate();if(err)reject(err);else resolve(result);
+    };
+    const abort=()=>finish(cancel()),timer=setTimeout(()=>finish(bad('The local CSV reader timed out. Try opening the file again.')),60000);
+    signal?.addEventListener('abort',abort,{once:true});
+    worker.onerror=()=>finish(bad('The local CSV worker stopped. Reopen the file or use the native app.'));
+    worker.onmessageerror=()=>finish(bad('The browser could not read this local price file.'));
+    worker.onmessage=({data})=>{
+      try{
+        if(data?.type==='error')throw bad(data.message||'Cannot open the local CSV.');
+        if(data?.type==='meta'&&array===null&&Number.isInteger(data.total)&&data.total>0&&data.total<=MAX_ROWS){
+          meta=data.meta;array=new Array(data.total);
+        }else if(data?.type==='rows'&&array&&Array.isArray(data.rows)&&data.rows.length>0&&data.rows.length<=1024&&count+data.rows.length<=array.length){
+          for(const [t,ns,o,h,l,c,v] of data.rows){
+            const bar={t,o:Number(o),h:Number(h),l:Number(l),c:Number(c),v:v===null?null:Number(v),raw:{o,h,l,c,v}};
+            if(ns!==null)bar.timestampNs=ns;array[count++]=bar;
+          }
+        }else if(data?.type==='done'&&array&&count===array.length){
+          finish(null,{...meta,bars:array});return;
+        }else throw bad('The local CSV transfer was incomplete.');
+        worker.postMessage({type:'next'});
+      }catch(e){finish(e);}
+    };
+    try{if(signal?.aborted){abort();return;}worker.postMessage({type:'read',file});}catch{finish(bad('The browser could not pass this file to its local reader.'));}
+  });
+  return job;
 }
 export function csvOf(series){
   const cell=n=>n==null?'':String(n),ns=!series.dateOnly&&series.timestampPrecision==='ns';
