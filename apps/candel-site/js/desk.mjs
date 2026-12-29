@@ -50,12 +50,12 @@ $('pin').addEventListener('click',()=>{if(!selected||selected.provider==='csv')r
 function frames(){const box=$('frames');box.replaceChildren();if(!selected||selected.provider==='csv'){box.textContent='File interval';return;}if(selected.provider==='open_twse'){box.textContent='Published daily sessions';return;}if(selected.provider==='reference'||selected.provider==='twse'){box.textContent='No chart interval';return;}
   for(const [k,v] of Object.entries(TF)){if(!canFrame(selected,k))continue;const b=btn(v.label,()=>{if(frame!==k){frame=k;frames();load(false);}});b.dataset.interval=k;b.setAttribute('aria-pressed',String(frame===k));box.append(b);}
 }
-function ohlc(b){return b&&series?[stamp(series,b.t),'O '+observed(b,'o'),'H '+observed(b,'h'),'L '+observed(b,'l'),'C '+observed(b,'c'),'V '+(observed(b,'v')??'Not supplied')].join('  ·  '):'';}
+function ohlc(b){return b&&series?[stamp(series,b),'O '+observed(b,'o'),'H '+observed(b,'h'),'L '+observed(b,'l'),'C '+observed(b,'c'),'V '+(observed(b,'v')??'Not supplied')].join('  ·  '):'';}
 let chart,studies=null;
 const replay=new Replay();
 function report(bar,msg){say('readout',ohlc(bar||series?.bars[replay.count-1]));if(msg!=null){say('tools-message',msg);$('trend').setAttribute('aria-pressed',String(!!chart?.drawing));}}
 chart=new CandleChart($('chart'),report);
-function table(){const node=$('bar-table');node.replaceChildren();for(const b of (series?.bars||[]).slice(Math.max(0,replay.count-30),replay.count).reverse()){const row=el('tr');for(const v of [stamp(series,b.t),...['o','h','l','c','v'].map(k=>observed(b,k))])row.append(el('td',null,typeof v==='string'?v:atPrice(v)));node.append(row);}}
+function table(){const node=$('bar-table');node.replaceChildren();for(const b of (series?.bars||[]).slice(Math.max(0,replay.count-30),replay.count).reverse()){const row=el('tr');for(const v of [stamp(series,b),...['o','h','l','c','v'].map(k=>observed(b,k))])row.append(el('td',null,typeof v==='string'?v:atPrice(v)));node.append(row);}}
 const controlIds=['replay','ema','volume','trend','clear-lines','zoom-in','zoom-out','fit','export'];
 function clearChart(message){
   series=null;seriesId='';$('source-credit').replaceChildren();studies=null;replay.reset(0);chart.load(null);$('replay-controls').hidden=true;$('study-reading').textContent='No observations loaded.';$('replay').setAttribute('aria-pressed','false');for(const id of controlIds)$(id).disabled=true;
@@ -71,11 +71,11 @@ function pointInTime(){
   if(!series||!replay.count)return;const data=series,last=data.bars[replay.count-1],prev=data.bars[replay.count-2],s=studies.asOf(replay.count);
   say('price',observed(last,'c')+(data.currency?' '+data.currency:''));
   say('change',prev?changeLabel(observed(last,'c'),observed(prev,'c'))+' vs prior bar':'No prior bar for a comparison');
-  say('observation',(replay.active?'Replay observation: ':data.dateOnly?'Last bar date: ':'Last bar begins: ')+stamp(data,last.t)+(data.dateOnly?' · Session date':''));
+  say('observation',(replay.active?'Replay observation: ':data.dateOnly?'Last bar date: ':'Last bar begins: ')+stamp(data,last)+(data.dateOnly?' · Session date':''));
   say('source-status',data.source+(data.observationMode==='cache'?' · Explicit saved snapshot from '+new Date(data.savedAt).toISOString():'')+
     (replay.active?' · Historical replay, viewing '+replay.count+' of '+data.bars.length+' observations.':' · '+data.bars.length+' source bars.')+
     ' Loaded '+new Date(data.fetchedAt).toISOString().replace('T',' ').slice(0,19)+' UTC. '+(data.observationMode==='published'?'Published exchange sessions. This is a dated archive, not a live quote.':'Historical bars, not a streaming quote.'+(replay.active?'':' The latest bar may be incomplete.')));
-  say('study-reading','As of '+stamp(data,last.t)+': EMA 20: '+(s.ema20==null?'needs 20 bars':atPrice(s.ema20))+' · RSI 14: '+
+  say('study-reading','As of '+stamp(data,last)+': EMA 20: '+(s.ema20==null?'needs 20 bars':atPrice(s.ema20))+' · RSI 14: '+
     (s.rsi14==null?(replay.count<15?'needs 15 closes':'no price movement'):s.rsi14.toFixed(2))+' · ATR 14: '+(s.atr14==null?'needs 14 bars':atPrice(s.atr14))+
     ' · Reported volume: '+s.reportedVolume+'/'+s.bars+' bars. Derived from this source, not a forecast.');
   chart.volumeAvailable=s.reportedVolume>0;$('volume').disabled=!chart.volumeAvailable;$('volume').setAttribute('aria-pressed',String(chart.showVol&&chart.volumeAvailable));

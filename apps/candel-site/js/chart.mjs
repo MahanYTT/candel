@@ -54,6 +54,6 @@ export class CandleChart{
     if(this.showEma){g.beginPath();let started=false;for(let i=first;i<end;i++){const m=this.ema[i];if(m==null)continue;if(!started)g.moveTo(px(i),py(m));else g.lineTo(px(i),py(m));started=true;}g.strokeStyle=accent;g.lineWidth=1.5;g.stroke();g.lineWidth=1;}
     g.save();g.beginPath();g.rect(left,top,right-left,bottom-top);g.clip();g.strokeStyle=accent;for(const line of this.lines){const {a,z,seen}=line;if(seen>this.visibleEnd()||a.index>=this.visibleEnd()||z.index>=this.visibleEnd())continue;g.beginPath();g.moveTo(px(a.index),py(a.v));g.lineTo(px(z.index),py(z.v));g.stroke();}if(this.a){g.fillStyle=accent;g.beginPath();g.arc(px(this.a.index),py(this.a.v),3,0,Math.PI*2);g.fill();}g.restore();
     if(this.hover!=null&&this.hover>=first&&this.hover<end){const x=px(this.hover);g.strokeStyle=fg;g.setLineDash([3,5]);g.beginPath();g.moveTo(x,top);g.lineTo(x,H-22);g.stroke();g.setLineDash([]);}
-    g.fillStyle=fg;g.textAlign='left';g.fillText(stamp(series,b[0].t),left,H-5,Math.min(160,(right-left)*.49));g.textAlign='right';g.fillText(stamp(series,b.at(-1).t),right,H-5,Math.min(160,(right-left)*.49));
+    g.fillStyle=fg;g.textAlign='left';g.fillText(stamp(series,b[0]),left,H-5,Math.min(160,(right-left)*.49));g.textAlign='right';g.fillText(stamp(series,b.at(-1)),right,H-5,Math.min(160,(right-left)*.49));
   }
 }

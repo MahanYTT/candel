@@ -193,5 +193,13 @@ export async function history(i,tf,key='',signal,fetcher){
   const result=parseCB(await fetchSource(u,{signal,fetcher,maxBytes:512*1024}),{granularity,start,end});
   result.currency=p.quote_currency;return result;
 }
-export function stamp(s,t){return s.dateOnly?new Date(t).toISOString().slice(0,10):new Date(t).toISOString().replace('T',' ').slice(0,19)+' UTC';}
+export function stamp(s,value){
+  const t=typeof value==='object'?value.t:value,iso=new Date(t).toISOString();
+  if(s.dateOnly)return iso.slice(0,10);
+  if(s.timestampPrecision==='ns'&&typeof value?.timestampNs==='string'){
+    const ns=BigInt(value.timestampNs),fraction=((ns%1000000000n+1000000000n)%1000000000n).toString().padStart(9,'0');
+    return iso.slice(0,19).replace('T',' ')+'.'+fraction+' UTC';
+  }
+  return iso.slice(0,t%1000?23:19).replace('T',' ')+' UTC';
+}
 export function atPrice(v){return v==null?'Not supplied':Number.isFinite(v)?new Intl.NumberFormat(undefined,{maximumSignificantDigits:9}).format(v):'Unavailable';}
