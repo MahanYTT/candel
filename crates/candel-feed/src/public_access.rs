@@ -4,7 +4,10 @@
 //! A per-venue bound for unauthenticated public market data. The same quota
 //! covers metadata and historical candles across cloned routers; never rotate
 //! hosts, keys or origins after a restriction.
-use crate::{stocks::request_checked, FeedError};
+use crate::{
+    stocks::{request_with_hint, HttpFailure},
+    FeedError,
+};
 use reqwest::RequestBuilder;
 use std::{
     sync::{Arc, Mutex},
@@ -17,9 +20,25 @@ pub(crate) struct PublicAccess {
     provider: &'static str,
     state: Arc<State>,
 }
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Route {
+    General,
+    ExactStock,
+    ExactEtf,
+}
+impl Route {
+    fn index(self) -> usize {
+        match self {
+            Self::General => 0,
+            Self::ExactStock => 1,
+            Self::ExactEtf => 2,
+        }
+    }
+}
+type Holds = [Option<(Instant, Duration)>; 3];
 #[derive(Debug)]
 struct State {
-    pause: Mutex<Option<(Instant, Duration)>>,
+    pause: Mutex<Holds>,
     permits: Semaphore,
 }
 impl PublicAccess {
@@ -27,59 +46,86 @@ impl PublicAccess {
         Self {
             provider,
             state: Arc::new(State {
-                pause: Mutex::new(None),
+                pause: Mutex::new([None; 3]),
                 permits: Semaphore::new(2),
             }),
         }
     }
-    fn check(&self) -> Result<(), FeedError> {
-        let mut pause = self
-            .state
-            .pause
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((start, delay)) = *pause {
-            let left = delay.saturating_sub(start.elapsed());
-            if !left.is_zero() {
-                return Err(FeedError::Cooldown {
-                    provider: self.provider,
-                    seconds: left
-                        .as_secs()
-                        .saturating_add(u64::from(left.subsec_nanos() != 0)),
-                });
-            }
-            *pause = None;
-        }
-        Ok(())
-    }
-    fn hold(&self, delay: Duration) {
+    fn check(&self, route: Route) -> Result<(), FeedError> {
         let mut p = self
             .state
             .pause
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if p.is_none_or(|(t, d)| d.saturating_sub(t.elapsed()) < delay) {
-            *p = Some((Instant::now(), delay));
+        let mut longest = Duration::ZERO;
+        for i in [0, route.index()] {
+            if let Some((t, d)) = p[i] {
+                let left = d.saturating_sub(t.elapsed());
+                if left.is_zero() {
+                    p[i] = None
+                } else {
+                    longest = longest.max(left)
+                }
+            }
+        }
+        if longest.is_zero() {
+            Ok(())
+        } else {
+            Err(FeedError::Cooldown {
+                provider: self.provider,
+                seconds: longest
+                    .as_secs()
+                    .saturating_add(u64::from(longest.subsec_nanos() != 0)),
+            })
+        }
+    }
+    fn hold(&self, route: Route, delay: Duration) {
+        let mut p = self
+            .state
+            .pause
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let target = &mut p[route.index()];
+        if target.is_none_or(|(t, d)| d.saturating_sub(t.elapsed()) < delay) {
+            *target = Some((Instant::now(), delay));
         }
     }
     pub(crate) async fn get(&self, req: RequestBuilder, max: usize) -> Result<Vec<u8>, FeedError> {
-        self.check()?;
+        self.get_decoded(req, max, Route::General, |raw, _| Ok(raw))
+            .await
+    }
+    /// For fixed endpoints that can signal errors inside HTTP-200 responses.
+    /// The decoder preserves Retry-After only on recognized quota or 503 errors.
+    pub(crate) async fn get_decoded<T>(
+        &self,
+        req: RequestBuilder,
+        max: usize,
+        route: Route,
+        decode: impl FnOnce(Vec<u8>, Option<Duration>) -> Result<T, HttpFailure>,
+    ) -> Result<T, FeedError> {
+        self.check(route)?;
         let _admit = self
             .state
             .permits
             .try_acquire()
             .map_err(|_| FeedError::Busy(self.provider))?;
-        match request_checked(req, self.provider, max).await {
-            Ok(raw) => Ok(raw),
-            Err(failure) => {
-                if let Some(d) = failure.retry_after {
-                    self.hold(d.max(Duration::from_secs(1)));
-                } else if matches!(failure.kind, FeedError::RateLimited(_)) {
-                    self.hold(Duration::from_secs(60));
-                }
-                Err(failure.kind)
+        let result = match request_with_hint(req, self.provider, max).await {
+            Ok((raw, hint)) => decode(raw, hint),
+            Err(f) => Err(f),
+        };
+        result.map_err(|f| {
+            if matches!(f.kind, FeedError::RateLimited(_)) {
+                self.hold(
+                    Route::General,
+                    f.retry_after
+                        .unwrap_or(Duration::from_secs(60))
+                        .max(Duration::from_secs(1)),
+                );
+            } else if let Some(wait) = f.retry_after {
+                self.hold(route, wait.max(Duration::from_secs(1)));
             }
-        }
+            f.kind
+        })
     }
 }
 

@@ -227,16 +227,6 @@ impl From<FeedError> for HttpFailure {
         }
     }
 }
-/// Keep raw URLs, request headers and provider error bodies out of the UI/logs.
-pub(crate) async fn request_checked(
-    builder: RequestBuilder,
-    provider: &'static str,
-    max: usize,
-) -> Result<Vec<u8>, HttpFailure> {
-    request_with_hint(builder, provider, max)
-        .await
-        .map(|(body, _)| body)
-}
 /// Successful HTTP responses can still contain a provider-level 429/503
 /// envelope. Retain the hint for callers that validate those envelopes.
 pub(crate) async fn request_with_hint(
@@ -732,8 +722,11 @@ pub(crate) fn same_listing(
         && valid_exchange(exchange)
         && valid_mic(mic)
         && currency_code(currency)
-        && (mic.eq_ignore_ascii_case(&symbol.exchange)
-            || exchange.eq_ignore_ascii_case(&symbol.exchange))
+        && (if venue_parameter(symbol, hit) == "mic_code" {
+            mic.eq_ignore_ascii_case(&symbol.exchange)
+        } else {
+            exchange.eq_ignore_ascii_case(&symbol.exchange)
+        })
         && kind.is_none_or(equity_kind)
         && hit.is_none_or(|h| {
             h.symbol == *symbol
@@ -890,6 +883,18 @@ mod tests {
             ),
             Err(FeedError::IdentityMismatch(_))
         ));
+    }
+    #[test]
+    fn raw_requested_venue_must_match_the_actual_wire_selector_not_the_other_label() {
+        let mut v=sample();
+        v["meta"]["exchange"]=json!("XNAS");v["meta"]["mic_code"]=json!("XTSE");
+        assert!(matches!(parse_history(v,&Symbol::new("XNAS","EXM"),None,Timeframe::Days(1),5),Err(FeedError::IdentityMismatch(_))));
+        let mut v=sample();
+        v["meta"]["exchange"]=json!("NASDAQ");v["meta"]["mic_code"]=json!("NYSE");
+        assert!(matches!(parse_history(v,&Symbol::new("NYSE","EXM"),None,Timeframe::Days(1),5),Err(FeedError::IdentityMismatch(_))));
+        let v=sample();
+        assert!(parse_history(v.clone(),&Symbol::new("NASDAQ","EXM"),None,Timeframe::Days(1),5).is_ok());
+        assert!(parse_history(v,&Symbol::new("XNAS","EXM"),None,Timeframe::Days(1),5).is_ok());
     }
     #[test]
     fn exact_published_ticker_case_is_not_rewritten_by_history_or_quote_wire() {
