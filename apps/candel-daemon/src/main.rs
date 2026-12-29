@@ -223,6 +223,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var("CANDEL_BIND").ok().as_deref(),
         std::env::var("CANDEL_PORT").ok().as_deref(),
     )?;
+    // Register the Unix service-manager termination handler before any client
+    // can observe readiness, not after the first request.
+    let shutdown = shutdown_signal()?;
     let store = Arc::new(LocalCandleStore::new(&data_dir)?);
 
     let (feed_tx, _) = broadcast::channel::<FeedEvent>(1024);
@@ -232,20 +235,19 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| format!("cannot acquire daemon data directory: {e}"))?;
     let relay: Option<Arc<Mutex<DaemonRelayStore>>> =
         persistence::open_component(&data_dir.join("e2ee_relay_v3.json"));
-    let quant_hub: Option<Arc<Mutex<QuantHubRegistry>>> = persistence::open_component::<
-        QuantHubRegistry,
-    >(&data_dir.join("quant_hub_v3.json"))
-    .filter(|m| {
-        let ok = m
-            .lock()
-            .is_ok_and(|r| r.saved_ownership() != candel_sync::HubOwnership::Inconsistent);
-        if !ok {
-            tracing::warn!(
+    let quant_hub: Option<Arc<Mutex<QuantHubRegistry>>> =
+        persistence::open_component::<QuantHubRegistry>(&data_dir.join("quant_hub_v3.json"))
+            .filter(|m| {
+                let ok = m
+                    .lock()
+                    .is_ok_and(|r| r.saved_ownership() != candel_sync::HubOwnership::Inconsistent);
+                if !ok {
+                    tracing::warn!(
                 "package registry ownership is incomplete; original kept, registry disabled"
             );
-        }
-        ok
-    });
+                }
+                ok
+            });
     let accounts = AccountManager::server(data_dir.join("accounts_v1.json"));
     if accounts.check_storage().is_err() {
         tracing::warn!("account database unavailable; other local services remain available");
@@ -366,7 +368,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         data_dir.display()
     );
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown)
         .await?;
     Ok(())
 }
@@ -1049,9 +1051,19 @@ async fn mcp_handler(
     }
 }
 
-async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
-    info!("candel-daemon shutting down cleanly");
+fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = ()>> {
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    Ok(async move {
+        #[cfg(unix)]
+        tokio::select! {
+            _=tokio::signal::ctrl_c()=>{},
+            _=terminate.recv()=>{},
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+        info!("candel-daemon draining active HTTP requests before shutdown");
+    })
 }
 
 #[derive(Deserialize)]

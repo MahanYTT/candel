@@ -143,6 +143,16 @@ async fn ok(req: reqwest::RequestBuilder) -> Value {
 }
 
 async fn smtp_fixture(dir: &Path) -> tokio::task::JoinHandle<String> {
+    smtp_fixture_gated(dir, None).await
+}
+type SmtpGate = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+async fn smtp_fixture_gated(
+    dir: &Path,
+    mut gate: Option<SmtpGate>,
+) -> tokio::task::JoinHandle<String> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     AccountManager::server(dir.join("accounts_v1.json"))
@@ -185,6 +195,13 @@ async fn smtp_fixture(dir: &Path) -> tokio::task::JoinHandle<String> {
             let msg = line.trim_end();
             let reply = if body {
                 if msg == "." {
+                    if let Some((entered, release)) = gate.take() {
+                        entered.send(()).unwrap();
+                        tokio::time::timeout(Duration::from_secs(8), release)
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    }
                     body = false;
                     "250 accepted\r\n"
                 } else {
@@ -1605,4 +1622,68 @@ async fn copied_workspace_restores_through_http_and_newer_private_schemas_stay_u
     .await;
     assert_eq!(fs::read(backup.0.join(&hub)).unwrap(), held);
     assert_eq!(ok(node.get(pins).bearer_auth(&token)).await, before);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_service_stop_drains_inflight_registration_and_reopens_the_acknowledged_state() {
+    let private = Scratch::new();
+    let mut node = Node::start(&private.0, false).await;
+    let (at_end, waiting) = tokio::sync::oneshot::channel();
+    let (release, hold) = tokio::sync::oneshot::channel();
+    let mail = smtp_fixture_gated(&private.0, Some((at_end, hold))).await;
+    let email = "service-stop@example.test";
+    let request = node.post(
+        "/api/v1/auth/register",
+        &json!({"email":email,"password":PASSWORD,"display_name":"Local service fixture"}),
+    );
+    let registration = tokio::spawn(async move { request.send().await.unwrap() });
+    // The local SMTP fixture has the entire message; deliberately hold its
+    // acceptance while systemd/Compose-style SIGTERM reaches this test child.
+    tokio::time::timeout(Duration::from_secs(8), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    let pid = node.child.id().to_string();
+    assert!(Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap()
+        .success());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        node.child.try_wait().unwrap().is_none(),
+        "child abandoned active HTTP registration"
+    );
+    release.send(()).unwrap();
+    let response = registration.await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let account: Value = response.json().await.unwrap();
+    assert_eq!(account["mailcow_sent"], true);
+    let code = mail.await.unwrap();
+    let end = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            if let Some(exit) = node.child.try_wait().unwrap() {
+                break exit;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        end.code(),
+        Some(0),
+        "service killed instead of graceful exit"
+    );
+    drop(node);
+    let restored = Node::start(&private.0, false).await;
+    let verified =
+        ok(restored.post("/api/v1/auth/verify", &json!({"email":email,"code":code}))).await;
+    assert_eq!(verified["profile"]["email_verified"], true);
+    let session = ok(restored
+        .get("/api/v1/auth/session")
+        .bearer_auth(verified["session_token"].as_str().unwrap()))
+    .await;
+    assert_eq!(session["profile"]["email"], email);
 }

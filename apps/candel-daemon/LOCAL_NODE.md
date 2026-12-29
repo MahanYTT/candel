@@ -10,6 +10,8 @@ This is a **single-host, loopback-only service**, not a hosted brokerage, public
 - Open `/app/` or `/mobile/` **on this origin**. The second is a mobile-layout browser experience; it does not make the listener reachable from another device. `GET /health` shows app capabilities and whether account, registry and relay storage are available. An "ok" response is **not** a market-hours, exchange connectivity, account-entitlement, or brokerage check.
 - No exchange feed starts automatically. Leave `CANDEL_UPSTREAM_SYMBOL` unset unless you *intend* to subscribe to a Binance trading pair. Market data and local analytics do not place orders. The account status endpoint has `null` for unknown balances, positions and alerts; it never creates a portfolio.
 
+Stop a foreground node with Ctrl+C; on Unix a normal systemd/Compose SIGTERM also drains current HTTP requests before exit. Wait for the process to finish before copying its data directory or starting another writer.
+
 ### Inspect an offline copy without starting the node
 
 `candel-daemon --help` and `--version` do not start a server, open an account database, or create a data directory. Unknown arguments fail instead of starting the node with unintended defaults.
