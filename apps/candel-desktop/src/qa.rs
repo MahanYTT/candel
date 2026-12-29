@@ -472,6 +472,15 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
         let (stock,session)=app.archive.selection().unwrap();
         assert_eq!((stock.code.as_str(),stock.figi.as_str()),("2330","BBG000BN2JD8"));
         assert_eq!(session.date,stock.sessions.last().unwrap().date);
+        // Independently decode the shipped resource, not a QA-only price table.
+        let raw:serde_json::Value=serde_json::from_slice(include_bytes!("../../candel-site/open-data/twse-observations.json")).unwrap();
+        let latest=raw["listings"].as_array().unwrap().iter().find(|r|r["symbol"]==stock.code).unwrap()["sessions"].as_array().unwrap().last().unwrap();
+        assert_eq!(latest["date"].as_str(),Some(session.date.to_string().as_str()));
+        assert_eq!(latest["close"].as_str(),Some(session.close.decimal.as_str()));
+        assert_eq!(latest["resource_url"].as_str(),Some(session.resource));
+        assert_eq!(latest["retrieved_at"].as_str(),Some(session.retrieved_at.as_str()));
+        assert_eq!(latest["volume"].as_str().and_then(|v|v.parse().ok()),session.shares);
+        assert_eq!(latest["transactions"].as_str().and_then(|v|v.parse().ok()),session.transactions);
         assert!(session.shares.is_some() && session.transactions.is_some() && session.close.value.raw()>0);
         session.date
     }).unwrap();
@@ -1033,7 +1042,7 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
             let c = a.chart.as_ref().unwrap();
             assert_eq!(c.series.candles.len(), 3);
             assert_eq!(c.series.candles[2].close.raw(), 212_345_678);
-            assert!(a.data_error.to_lowercase().contains("volume"));
+            assert!(a.data_error.contains("invalid OHLC price range"), "{}", a.data_error);
         })
         .unwrap();
     std::fs::write(&timed, source.replace("2.12345678,4", "2.12345679,4")).unwrap();
