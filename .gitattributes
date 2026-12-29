@@ -5,3 +5,4 @@
 *.tar.gz binary
 *.png binary
 *.ico binary
+packaging/notices/*-OFL.txt text eol=lf
