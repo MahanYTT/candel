@@ -476,6 +476,12 @@ fn provider_error(error: candel_feed::FeedError) -> (StatusCode, String) {
 // Typeahead may fold case for discovery, but once selected a stock's vendor
 // ticker is an identifier. In particular 1AAPLm and 1AAPLM are not aliases.
 // Retain legacy lowercase-input support for the two fixed crypto adapters.
+fn listed_symbol(exchange: &str, ticker: &str) -> Symbol {
+    // ISO market codes are ASCII identifiers. Security tickers and units are
+    // case-sensitive provider identities and must never be folded with them.
+    Symbol::new(exchange.to_ascii_uppercase(), ticker)
+}
+
 fn compatibility_symbol(exchange: &str, ticker: &str) -> Symbol {
     let exchange = exchange.trim().to_ascii_uppercase();
     let ticker = ticker.trim();

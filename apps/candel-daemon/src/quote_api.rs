@@ -152,7 +152,7 @@ pub(crate) async fn quote(
     State(state): State<AppState>,
     Query(q): Query<QuoteQuery>,
 ) -> Result<Response, ApiError> {
-    let symbol = Symbol::new(q.exchange, q.ticker);
+    let symbol = super::listed_symbol(&q.exchange, &q.ticker);
     let (hit, receipt) = reference(&state, &symbol, Some(&q.currency), Some(&q.kind)).await?;
     let price = state
         .router

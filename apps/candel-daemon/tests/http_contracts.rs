@@ -1758,7 +1758,9 @@ async fn known_taiwan_venue_conflicts_precede_all_prices_and_saved_history() {
     let dir = Scratch::new();
     let stamp = 19_675_i64 * 86_400_000_000_000;
     let mut fixtures = Vec::new();
-    for code in ["6488", "5274", "8299", "2330"] {
+    for code in [
+        "6488", "5274", "8299", "006201", "00679B", "00687B", "8349A", "2330", "0050",
+    ] {
         let path = dir
             .0
             .join("market-history-v2")
@@ -1774,14 +1776,16 @@ async fn known_taiwan_venue_conflicts_precede_all_prices_and_saved_history() {
         fixtures.push((path, data));
     }
     let node = Node::start(&dir.0, false).await;
-    for code in ["6488", "5274", "8299"] {
-        let identity = format!("exchange=XTAI&ticker={code}&currency=TWD&type=Common%20Stock");
+    for code in [
+        "6488", "5274", "8299", "006201", "00679B", "00687B", "8349A",
+    ] {
+        let identity = format!("exchange=xTaI&ticker={code}&currency=TWD&type=Common%20Stock");
         for url in [
             format!("/api/v1/market/quote?{identity}"),
             format!("/api/v1/market/history?{identity}&tf=1D"),
             format!("/api/v1/market/history?{identity}&tf=1D&source=cache"),
-            format!("/api/v1/market/close?provider=twse&mic=XTAI&ticker={code}&currency=TWD&type=Common%20Stock"),
-            format!("/api/v1/market/close?provider=twse&mic=XTAI&ticker={code}&reference=openfigi"),
+            format!("/api/v1/market/close?provider=twse&mic=xtAi&ticker={code}&currency=TWD&type=Common%20Stock"),
+            format!("/api/v1/market/close?provider=twse&mic=xTai&ticker={code}&reference=openfigi"),
             format!("/api/v1/candles?exchange=twse&ticker={code}&tf=1D&source=provider"),
             format!("/api/v1/candles?exchange=XTAI&ticker={code}&tf=1D&source=cache"),
         ] {
@@ -1789,7 +1793,7 @@ async fn known_taiwan_venue_conflicts_precede_all_prices_and_saved_history() {
             assert!(refused.starts_with("Venue conflict:"),"{url}: {refused}");
         }
     }
-    let control = "exchange=XTAI&ticker=2330&currency=TWD&type=Common%20Stock";
+    let control = "exchange=xTaI&ticker=2330&currency=TWD&type=Common%20Stock";
     let provider = expect(
         node.get(&format!("/api/v1/market/quote?{control}")),
         StatusCode::SERVICE_UNAVAILABLE,
@@ -1806,6 +1810,18 @@ async fn known_taiwan_venue_conflicts_precede_all_prices_and_saved_history() {
     assert_eq!(ok_cache["source"], "local_cache");
     assert_eq!(ok_cache["listing"]["symbol"], "2330");
     assert_eq!(ok_cache["bars"][0]["close"], "1.20000001");
+    // A lower-case venue still finds an existing correctly keyed uppercase-MIC
+    // record; a lower-case security suffix is NOT silently rewritten to the
+    // otherwise-conflicting, uppercase official security.
+    let wrong_case="/api/v1/market/history?exchange=xtai&ticker=00679b&currency=TWD&type=ETF&tf=1D&source=cache";
+    expect(node.get(wrong_case), StatusCode::NOT_FOUND).await;
+    let etf_control = "/api/v1/market/quote?exchange=xTaI&ticker=0050&currency=TWD&type=ETF";
+    let etf = expect(node.get(etf_control), StatusCode::SERVICE_UNAVAILABLE)
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(etf.contains("TWELVE_DATA_API_KEY"));
     for (p, b) in fixtures {
         assert_eq!(fs::read(p).unwrap(), b);
     }

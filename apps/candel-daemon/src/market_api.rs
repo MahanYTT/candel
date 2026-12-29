@@ -344,7 +344,7 @@ pub(crate) async fn history(
     }
     let tf =
         parse_timeframe(&q.tf).ok_or((StatusCode::BAD_REQUEST, "unsupported timeframe".into()))?;
-    let symbol = Symbol::new(q.exchange.clone(), q.ticker.clone());
+    let symbol = super::listed_symbol(&q.exchange, &q.ticker);
     if matches!(symbol.exchange.as_str(), "BINANCE" | "COINBASE" | "LOCAL") {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -474,9 +474,12 @@ pub(crate) struct CloseQuery {
 impl CloseQuery {
     fn validate(&self) -> Result<bool, (StatusCode, String)> {
         let bad = |m: &str| (StatusCode::BAD_REQUEST, m.to_owned());
-        if self.provider != "twse" || self.mic != "XTAI" {
+        if self.provider != "twse" || !self.mic.eq_ignore_ascii_case("XTAI") {
             return Err(bad("select the explicit XTAI TWSE published-close source"));
         }
+        // A known contradictory venue is the reason no source can satisfy this
+        // selection, including ETFs that the narrower OpenFIGI route cannot resolve.
+        super::qualify_taiwan_venue(&super::listed_symbol(&self.mic, &self.ticker))?;
         match self.reference.as_deref() {
             None => {
                 if self.currency.as_deref() != Some("TWD")
@@ -516,8 +519,7 @@ pub(crate) async fn published_close(
     Query(q): Query<CloseQuery>,
 ) -> Result<Response, (StatusCode, String)> {
     let use_figi = q.validate()?;
-    let symbol = Symbol::new(q.mic.clone(), q.ticker.clone());
-    super::qualify_taiwan_venue(&symbol)?;
+    let symbol = super::listed_symbol(&q.mic, &q.ticker);
     let (result, extra) = if use_figi {
         let verified = state
             .router
