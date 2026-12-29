@@ -19,6 +19,7 @@ mkdir -p "$app/MacOS" "$app/Resources"
 iconutil -c icns AppIcon.iconset -o "$app/Resources/AppIcon.icns"
 install -m 755 "$root/target/aarch64-apple-darwin/release/candel" "$root/target/aarch64-apple-darwin/release/candel-desktop" "$app/MacOS/"
 install -m 644 "$root/LICENSE" "$root/NOTICE" "$root/README.md" "$app/Resources/"
+install -m 644 "$root/apps/candel-desktop/GPUI-LICENSE-APACHE" "$root/packaging/notices/Inter-OFL.txt" "$root/packaging/notices/JetBrainsMono-OFL.txt" "$app/Resources/"
 for f in candel candel-desktop; do lipo -archs "$app/MacOS/$f" | grep -Fx arm64; done
 "$app/MacOS/candel" --version | grep -Fx "candel $version"
 # Report the actual deployment target encoded into both shipped binary files.

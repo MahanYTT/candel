@@ -43,6 +43,9 @@ Source: "..\..\target\x86_64-pc-windows-msvc\release\candel-desktop.exe"; DestDi
 Source: "..\..\target\x86_64-pc-windows-msvc\release\candel.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\apps\candel-desktop\GPUI-LICENSE-APACHE"; DestDir: "{app}\notices"; Flags: ignoreversion
+Source: "..\..\packaging\notices\Inter-OFL.txt"; DestDir: "{app}\notices"; Flags: ignoreversion
+Source: "..\..\packaging\notices\JetBrainsMono-OFL.txt"; DestDir: "{app}\notices"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

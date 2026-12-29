@@ -16,6 +16,7 @@ install -d "$app/DEBIAN" "$app/usr/bin" "$app/usr/share/applications" \
 install -m 755 "$bin/candel-desktop" "$bin/candel" "$app/usr/bin/"
 install -m 644 "$root/apps/candel-desktop/assets/icon.png" "$app/usr/share/icons/hicolor/512x512/apps/candel.png"
 install -m 644 "$root/LICENSE" "$root/NOTICE" "$root/README.md" "$app/usr/share/doc/candel-desktop/"
+install -m 644 "$root/apps/candel-desktop/GPUI-LICENSE-APACHE" "$root/packaging/notices/Inter-OFL.txt" "$root/packaging/notices/JetBrainsMono-OFL.txt" "$app/usr/share/doc/candel-desktop/"
 cat > debian/control <<'EOF'
 Source: candel
 Section: utils
