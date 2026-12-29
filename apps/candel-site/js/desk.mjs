@@ -227,6 +227,9 @@ function resultView(items,total,pageNo,source,hasMore=false,alreadyPaged=false,n
   say('page-count','Page '+(pageNo+1)+' of '+Math.max(1,Math.ceil(total/size)));say('search-status',source+' · '+total+' match'+(total===1?'':'es')+(hasMore?' in the provider’s capped suggestions. Use the full directory for broader results.':'.')+(notes?' '+notes:''));
 }
 async function runSearch(p=0){
+  // The chosen file/source/page already searches the current input. A pending typed search
+  // must not jump the newly selected directory back to page one half a second later.
+  clearTimeout(qTimer);qTimer=null;
   const query=$('query').value.trim(),n=++searchId;searchCtrl?.abort();searchCtrl=new AbortController();page=p;resultQuery=query;resultHits=[];$('pager').hidden=true;$('jump').hidden=true;$('results').replaceChildren();
   $('dir-filter').hidden=mode!=='list'||!usingDirectory();
   if(mode==='list'&&(usLoading||twseLocal.loading())){say('search-status','Reading the selected files locally.');return;}
@@ -267,7 +270,7 @@ function setMode(m){if(m==='pairs'&&!spotAllowed)return;mode=m;page=0;$('mode-li
 $('mode-list').addEventListener('click',()=>setMode('list'));$('mode-pairs').addEventListener('click',()=>setMode('pairs'));
 $('search-form').addEventListener('submit',e=>{e.preventDefault();clearTimeout(qTimer);runSearch();});
 let composing=false;$('query').addEventListener('compositionstart',()=>{composing=true;clearTimeout(qTimer);});$('query').addEventListener('compositionend',()=>{composing=false;queueSearch();});
-function queueSearch(){clearTimeout(qTimer);if(composing)return;searchId++;searchCtrl?.abort();$('results').replaceChildren();$('pager').hidden=true;say('search-status','Waiting for your query…');qTimer=setTimeout(()=>runSearch(),550);}
+function queueSearch(){clearTimeout(qTimer);if(composing)return;searchId++;searchCtrl?.abort();$('results').replaceChildren();$('pager').hidden=true;$('jump').hidden=true;say('search-status','Waiting for your query…');qTimer=setTimeout(()=>runSearch(),550);}
 $('query').addEventListener('input',queueSearch);
 function dirInfo(d){const loaded=d.loaded||[],errors=d.failed||[];dirReady=loaded.length>0;dirSummary=d;$('dir-filter').hidden=mode!=='list'||!usingDirectory();
   const s=loaded.map(x=>x.kind+': '+x.rows.toLocaleString()+' usable records, fetched '+new Date(x.asOf).toISOString().slice(0,10)+(x.stale?' (stale)':'')+(x.skipped?' ('+x.skipped+' unusable records skipped)':''));
