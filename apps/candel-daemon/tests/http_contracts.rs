@@ -1349,3 +1349,84 @@ async fn workspace_ack_is_revision_safe_and_mobile_status_exposes_only_own_activ
     .await;
     assert_eq!(fs::read(&path).unwrap(), old_bytes);
 }
+
+#[test]
+fn operator_commands_do_not_start_a_listener_create_state_or_disclose_private_values() {
+    use std::ffi::OsStr;
+    let d = Scratch::new();
+    let unused = d.0.join("must-not-be-created");
+    let run = |args: &[&OsStr]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_candel-daemon"));
+        cmd.env_clear();
+        for name in ["SystemRoot", "WINDIR", "TEMP", "TMP", "PATH"] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+        // Starting the service here would be an error, even if an old build
+        // happened to stop by itself. A wrong bind makes a regression bounded.
+        cmd.args(args)
+            .env("CANDEL_BIND", "not-a-socket")
+            .env("CANDEL_DATA_DIR", &unused)
+            .current_dir(&d.0)
+            .stdin(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        cmd.output().unwrap()
+    };
+    for arg in ["--help", "-h", "--version", "-V"] {
+        let output = run(&[OsStr::new(arg)]);
+        assert!(output.status.success());
+        let out = String::from_utf8(output.stdout).unwrap();
+        if matches!(arg, "--version" | "-V") {
+            assert_eq!(
+                out.trim(),
+                format!("candel-daemon {}", env!("CARGO_PKG_VERSION"))
+            );
+        } else {
+            assert!(out.contains("127.0.0.1:8787") && out.contains("--check-core-state"));
+        }
+    }
+    assert!(!run(&[OsStr::new("--port"), OsStr::new("9999")])
+        .status
+        .success());
+    assert!(!run(&[OsStr::new("--check-core-state")]).status.success());
+    let check = |p: &Path| {
+        let out = run(&[OsStr::new("--check-core-state"), p.as_os_str()]);
+        let text = String::from_utf8(out.stdout).unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        for private in [
+            d.0.to_string_lossy().as_ref(),
+            "private-marker",
+            "owner@example.test",
+        ] {
+            assert!(!text.contains(private) && !err.contains(private));
+        }
+        (
+            out.status.success(),
+            serde_json::from_str::<Value>(&text).unwrap(),
+        )
+    };
+    assert_eq!(check(&unused).1["result"], "directory_not_readable");
+    assert!(!unused.exists());
+    let (ok, r) = check(&d.0);
+    assert!(!ok && r["result"] == "no_core_database_files");
+    assert_eq!(fs::read_dir(&d.0).unwrap().count(), 0);
+    let hub = d.0.join("quant_hub_v3.json");
+    fs::write(&hub, br#"{"packages":[],"owners":{}}"#).unwrap();
+    let (ok, r) = check(&d.0);
+    assert!(ok && r["package_registry"] == "readable" && r["accounts"] == "not_present");
+    let accounts = d.0.join("accounts_v1.json");
+    let private = br#"{"private-marker":"owner@example.test"}"#;
+    fs::write(&accounts, private).unwrap();
+    let (ok, r) = check(&d.0);
+    assert!(
+        !ok && r["accounts"] == "unreadable_or_unrecognized" && r["package_registry"] == "readable"
+    );
+    assert_eq!(fs::read(accounts).unwrap(), private);
+    assert_eq!(fs::read_dir(&d.0).unwrap().count(), 2);
+    assert!(!unused.exists());
+}

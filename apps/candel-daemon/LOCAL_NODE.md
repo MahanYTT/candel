@@ -10,6 +10,12 @@ This is a **single-host, loopback-only service**, not a hosted brokerage, public
 - Open `/app/` or `/mobile/` **on this origin**. The second is a mobile-layout browser experience; it does not make the listener reachable from another device. `GET /health` shows app capabilities and whether account, registry and relay storage are available. An "ok" response is **not** a market-hours, exchange connectivity, account-entitlement, or brokerage check.
 - No exchange feed starts automatically. Leave `CANDEL_UPSTREAM_SYMBOL` unset unless you *intend* to subscribe to a Binance trading pair. Market data and local analytics do not place orders. The account status endpoint has `null` for unknown balances, positions and alerts; it never creates a portfolio.
 
+### Inspect an offline copy without starting the node
+
+`candel-daemon --help` and `--version` do not start a server, open an account database, or create a data directory. Unknown arguments fail instead of starting the node with unintended defaults.
+
+Run `candel-daemon --check-core-state "<copied directory>"` against a **stopped node or offline backup**. It prints a small JSON report for accounts, workspace relay and package registry, with no email addresses, tokens, private notes or filesystem paths. Each core file is checked separately. Exit 0 means at least one core file was present, all present core files were readable and no relay ownership inconsistency was found. Other files may legitimately be absent on a new node. A missing directory, all three absent, unreadable/future files, unowned legacy channels or incomplete relay ownership return nonzero. Originals are never repaired, created, or reset. This does **not** check account pins, market caches, credentials, snapshots' private contents or that a backup is complete. Copy the full stopped data directory to preserve all of those files.
+
 ## Find the exact listing, then choose a source
 
 Start with `GET /api/v1/search?q=AAPL&limit=30` (1 through 120 results). Treat the returned provider symbol, exchange/MIC, security type and **case-sensitive currency** as the listing identity. A ticker often refers to more than one issuer, venue or currency. Search results describe the available directory snapshot, not global completeness or Yahoo Finance parity. No issuer name is invented for a nameless listing.

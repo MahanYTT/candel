@@ -3,6 +3,7 @@ mod account_pins;
 mod directory_api;
 mod market_api;
 mod mcp;
+mod operator;
 mod persistence;
 mod public_socket;
 mod quote_api;
@@ -199,8 +200,15 @@ fn default_limit() -> usize {
     250
 }
 
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if operator::handle(std::env::args_os().skip(1))? {
+        return Ok(());
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
