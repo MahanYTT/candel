@@ -150,6 +150,86 @@ fn time_cap(now: i64, day: bool, zone: Option<&str>) -> Result<i64, FeedError> {
         .ok_or_else(fail)
 }
 
+fn date_interval(tf: Timeframe) -> bool {
+    matches!(
+        tf,
+        Timeframe::Days(_) | Timeframe::Weeks(_) | Timeframe::Months(_)
+    )
+}
+
+struct ObservationClock {
+    cap_ns: i64,
+    grid_ns: i64,
+}
+impl ObservationClock {
+    fn new(tf: Timeframe, zone: Option<&str>, observed_by: i64) -> Result<Self, FeedError> {
+        let day = date_interval(tf);
+        Ok(Self {
+            cap_ns: time_cap(observed_by, day, zone)?,
+            grid_ns: if day {
+                86_400_000_000_000
+            } else {
+                60_000_000_000
+            },
+        })
+    }
+    fn check(&self, stamp: i64) -> Result<(), FeedError> {
+        if stamp > self.cap_ns || stamp % self.grid_ns != 0 {
+            Err(malformed("future or off-grid stock bar timestamp"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl StockHistoryIdentity {
+    /// Verify the original listing, interval, observation clocks and OHLC(V)
+    /// shape when reopening a stored provider series. The clock is when the
+    /// observations were saved, not the current day: today's date cannot
+    /// legitimize an observation that was still in the future at receipt.
+    pub fn validate_saved_observations(
+        &self,
+        symbol: &Symbol,
+        tf: Timeframe,
+        bars: &[ObservedStockBar],
+        observed_by: i64,
+    ) -> Result<(), FeedError> {
+        if !same_listing(
+            symbol,
+            None,
+            &self.symbol,
+            &self.exchange,
+            &self.mic_code,
+            &self.currency,
+            Some(&self.instrument_type),
+        ) || self.interval != interval(tf)?
+        {
+            return Err(FeedError::IdentityMismatch("Twelve Data"));
+        }
+        let clock = ObservationClock::new(tf, self.exchange_timezone.as_deref(), observed_by)?;
+        if bars.is_empty()
+            || bars
+                .windows(2)
+                .any(|p| p[0].timestamp_ns >= p[1].timestamp_ns)
+        {
+            return Err(malformed("empty, duplicate or out-of-order saved history"));
+        }
+        for b in bars {
+            clock.check(b.timestamp_ns)?;
+            if b.low.raw() <= 0
+                || b.low > b.open
+                || b.low > b.close
+                || b.high < b.open
+                || b.high < b.close
+                || b.volume.is_some_and(|v| v.0 < 0)
+            {
+                return Err(malformed("invalid saved OHLC range or volume"));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn parse(
     body: serde_json::Value,
     symbol: &Symbol,
@@ -192,17 +272,12 @@ pub(crate) fn parse(
     if values.len() > 5000 || !(1..=5000).contains(&limit) {
         return Err(malformed("invalid history size"));
     }
-    let date_only = matches!(
-        tf,
-        Timeframe::Days(_) | Timeframe::Weeks(_) | Timeframe::Months(_)
-    );
-    let cap = time_cap(now, date_only, meta.exchange_timezone.as_deref())?;
+    let date_only = date_interval(tf);
+    let clock = ObservationClock::new(tf, meta.exchange_timezone.as_deref(), now)?;
     let mut bars = Vec::with_capacity(values.len());
     for r in values {
         let stamp = timestamp_shape(&r.datetime, date_only)?;
-        if stamp > cap || (!date_only && stamp % 60_000_000_000 != 0) {
-            return Err(malformed("future or off-minute stock bar timestamp"));
-        }
+        clock.check(stamp)?;
         let [o, h, l, c] = [
             fixed(&r.open)?,
             fixed(&r.high)?,

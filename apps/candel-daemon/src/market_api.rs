@@ -226,23 +226,6 @@ fn read_saved(
         true,
     )
 }
-fn verified_interval(tf: Timeframe, raw: &str) -> bool {
-    matches!(
-        (tf, raw),
-        (Timeframe::Minutes(1), "1min")
-            | (Timeframe::Minutes(5), "5min")
-            | (Timeframe::Minutes(15), "15min")
-            | (Timeframe::Minutes(30), "30min")
-            | (Timeframe::Minutes(45), "45min")
-            | (Timeframe::Hours(1), "1h")
-            | (Timeframe::Hours(2), "2h")
-            | (Timeframe::Hours(4), "4h")
-            | (Timeframe::Hours(8), "8h")
-            | (Timeframe::Days(1), "1day")
-            | (Timeframe::Weeks(1), "1week")
-            | (Timeframe::Months(1), "1month")
-    )
-}
 fn read_path(
     file: &Path,
     symbol: &Symbol,
@@ -273,28 +256,12 @@ fn read_path(
     if r.version != 1
         || r.tf != tf
         || r.meta.currency != unit
-        || r.meta.symbol != symbol.ticker
-        || !(r.meta.mic_code.eq_ignore_ascii_case(&symbol.exchange)
-            || r.meta.exchange.eq_ignore_ascii_case(&symbol.exchange))
-        || r.bars.is_empty()
         || r.bars.len() > MAX_CACHED_BARS
         || r.saved_at_ms <= 0
-        || r.meta.instrument_type.is_empty()
-        || !verified_interval(tf, &r.meta.interval)
         || r.saved_at_ms as u128 > now.saturating_add(60_000)
-        || r.meta.exchange.is_empty()
-        || r.meta.mic_code.len() != 4
-        || r.bars
-            .windows(2)
-            .any(|p| p[0].timestamp_ns >= p[1].timestamp_ns)
-        || r.bars.iter().any(|b| {
-            b.low.raw() <= 0
-                || b.volume.is_some_and(|v| v.0 < 0)
-                || b.low > b.open
-                || b.low > b.close
-                || b.high < b.open
-                || b.high < b.close
-        })
+        || r.meta
+            .validate_saved_observations(symbol, tf, &r.bars, r.saved_at_ms / 1000)
+            .is_err()
     {
         return Err(invalid());
     }
@@ -642,7 +609,7 @@ mod tests {
     }
     fn bar() -> ObservedStockBar {
         ObservedStockBar {
-            timestamp_ns: 1700000000000000000,
+            timestamp_ns: 1699920000000000000,
             open: Price(120000001),
             high: Price(120000002),
             low: Price(120000000),
@@ -666,7 +633,7 @@ mod tests {
         assert_eq!(json["listing"]["mic_code"], "XTST");
         assert_eq!(json["bars"][0]["volume"], "90071992.54740993");
         assert_eq!(json["bars"][0]["open"], "1.20000001");
-        assert_eq!(json["as_of_ms"], 1700000000000i64);
+        assert_eq!(json["as_of_ms"], 1699920000000i64);
         assert!(json["exchange_timezone"].is_null());
         for (venue, ccy) in [("XBAD", "EUR"), ("XTST", "USD")] {
             assert!(encode(
@@ -767,7 +734,7 @@ mod tests {
         let legacy = cache_path(&d, &sym, "EUR", tf, true).unwrap();
         let old = serde_json::to_vec(&CacheRecord {
             version: 1,
-            saved_at_ms: 17,
+            saved_at_ms: 1_701_000_000_000,
             tf,
             meta: m.clone(),
             bars: vec![bar()],
@@ -784,7 +751,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .saved_at_ms,
-            17
+            1_701_000_000_000
         );
         let mut b = bar();
         b.timestamp_ns += 86_400_000_000_000;

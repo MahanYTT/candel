@@ -1125,3 +1125,63 @@ async fn compatibility_cache_never_calls_local_imports_provider_history() {
         assert_eq!(spot.json::<Vec<Candle>>().await.unwrap(), vec![sample]);
     }
 }
+
+/// The files in this test are manufactured fixtures in private scratch
+/// storage. No provider, external account, or user profile is contacted.
+/// Test the actual versioned path and the process that an existing user runs.
+#[tokio::test]
+async fn stored_stock_history_qualifies_identity_and_session_against_original_save_time() {
+    fn hex(s: &str) -> String {
+        s.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    }
+    let d = Scratch::new();
+    let dir =
+        d.0.join("market-history-v2")
+            .join(hex("BCXE"))
+            .join(hex("1AAPLm"))
+            .join(hex("GBp"));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{}.json", hex("1D")));
+    let n = Node::start(&d.0, false).await;
+    let q="/api/v1/market/history?exchange=BCXE&ticker=1AAPLm&currency=GBp&type=Common%20Stock&tf=1D&source=cache";
+    let day = 86_400_000_000_000_i64;
+    let stamp = 19_675_i64 * day;
+    // The London session YYYY-MM-DD is represented as midnight UTC, not an
+    // intraday quote or a fabricated last trade. The save was one hour later.
+    let record = json!({"version":1,"saved_at_ms":stamp/1_000_000+3_600_000,
+        "meta":{"symbol":"1AAPLm","exchange":"Cboe Europe","mic_code":"BCXE",
+          "currency":"GBp","interval":"1day","type":"Common Stock","exchange_timezone":"Europe/London"},
+        "tf":candel_core::Timeframe::Days(1),
+        "bars":[{"timestamp_ns":stamp,"open":120000001_i64,"high":120000002_i64,"low":120000000_i64,
+           "close":120000001_i64,"volume":null}]});
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let body = ok(n.get(q)).await;
+    assert_eq!(body["listing"]["symbol"], "1AAPLm");
+    assert_eq!(body["listing"]["currency"], "GBp");
+    assert_eq!(body["source"], "local_cache");
+    assert_eq!(body["saved_at_ms"], record["saved_at_ms"]);
+    assert_eq!(body["as_of_ms"], stamp / 1_000_000);
+    assert_eq!(body["bars"][0]["close"], "1.20000001");
+    assert!(body["bars"][0]["volume"].is_null());
+    expect(n.get(&q.replace("1AAPLm", "1AAPLM")), StatusCode::NOT_FOUND).await;
+    expect(n.get(&q.replace("GBp", "GBP")), StatusCode::NOT_FOUND).await;
+    for (field, val) in [
+        ("/bars/0/timestamp_ns", json!(stamp + day)),
+        ("/bars/0/timestamp_ns", json!(stamp + 60_000_000_000_i64)),
+        ("/meta/exchange_timezone", json!("Unknown/Fixture")),
+        ("/meta/type", json!("Warrant")),
+        ("/meta/interval", json!("1month")),
+    ] {
+        let mut bad = record.clone();
+        *bad.pointer_mut(field).unwrap() = val;
+        let bytes = serde_json::to_vec(&bad).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let err = expect(n.get(q), StatusCode::SERVICE_UNAVAILABLE).await;
+        assert!(err
+            .text()
+            .await
+            .unwrap()
+            .contains("saved history is unreadable"));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
