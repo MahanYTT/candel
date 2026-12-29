@@ -490,7 +490,9 @@ fn compatibility_symbol(exchange: &str, ticker: &str) -> Symbol {
 /// Refuse before touching an old cache, credentials, or an external provider.
 fn qualify_taiwan_venue(symbol: &Symbol) -> Result<(), (StatusCode, String)> {
     candel_feed::guard_taiwan_venue(&symbol.exchange, &symbol.ticker).map_err(|error| match error {
-        candel_feed::FeedError::InvalidQuery(detail) => (StatusCode::BAD_REQUEST, detail),
+        candel_feed::FeedError::InvalidQuery(detail) => {
+            (StatusCode::BAD_REQUEST, detail.to_owned())
+        }
         other => provider_error(other),
     })
 }
