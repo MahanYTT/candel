@@ -21,9 +21,10 @@ const allowedName=s=>s.length>0&&s.length<=512&&!/[\u0000-\u001f\u007f\u202a-\u2
 const wrong=new Set(['warrant','warrants','right','rights','unit','units','note','notes','bond','bonds','debenture','debentures','preferred','preference']);
 function category(etf,name){if(etf==='Y')return ['etf','ETF'];
  const tokens=name.toLowerCase().split(/[^a-z]+/).filter(Boolean);
- if(tokens.some(t=>wrong.has(t)))return ['unclassified','Non-ETF issue'];
  const id=' '+tokens.join(' ')+' ';
- return [' common stock ',' common stocks ',' ordinary share ',' ordinary shares ',' common share ',' common shares ',' american depositary share ',' american depositary shares ',' american depositary receipt ',' american depositary receipts '].some(k=>id.includes(k))?['stock','Stock (security name)']:['unclassified','Non-ETF issue'];
+ if(id.includes(' when issued ')||id.includes(' when distributed '))return ['conditional','Conditional issue (security name)'];
+ if(tokens.some(t=>wrong.has(t)))return ['unclassified','Non-ETF issue'];
+ return [' common stock ',' common stocks ',' ordinary share ',' ordinary shares ',' common share ',' common shares ',' american depositary share ',' american depositary shares ',' american depositary receipt ',' american depositary receipts ',' american depository share ',' american depository shares ',' american depository receipt ',' american depository receipts '].some(k=>id.includes(k))?['stock','Stock (security name)']:['unclassified','Non-ETF issue'];
 }
 export function parseUsReference(input){
  if(typeof input!=='string'||input.length>8388608||new TextEncoder().encode(input).length>8388608)fail('Choose a NasdaqTrader text file up to 8 MiB.');

@@ -280,3 +280,37 @@ async fn sec_import_preserves_other_associations_and_does_not_invent_source_time
     assert!(r.load_sec_directory(&only_conflicts).await.is_err());
     assert_eq!(r.discover("OK").await.unwrap().hits.len(), 1);
 }
+
+#[tokio::test]
+async fn incomplete_venue_and_unrecognized_suffix_are_not_false_positive_or_silent_proof_of_absence(
+) {
+    let (_files, r) = router();
+    let no = r
+        .query_directory("Euronext:UNKNOWN", BrowseKind::All, 0, 100)
+        .await
+        .unwrap();
+    assert_eq!(no.total, 0);
+    assert!(no
+        .warning
+        .as_deref()
+        .is_some_and(|x| x.contains("no verified venue")));
+    let dir = tempfile::tempdir().unwrap();
+    cached(dir.path(),"stocks-v1.cache","symbol;name;currency;exchange;mic_code;country;type\nOTHER;My Air ZZ Holdings;USD;Example;XNYS;US;Common Stock\nEX-QQ;Distinct literal;USD;Example;XNYS;US;Common Stock\nREAL.QQ;A literal class;USD;Example;XNYS;US;Common Stock\n");
+    cached(dir.path(), "etfs-v1.cache", ETFS);
+    let r = MarketRouter {
+        stocks: StocksFeed::with_reference_cache(Some(dir.path().into())),
+        ..Default::default()
+    };
+    for q in ["AIR.ZZ", "EX.QQ"] {
+        let x = r.discover(q).await.unwrap();
+        assert!(x.hits.is_empty() && x.warning.unwrap().contains("MIC:TICKER"));
+    }
+    assert_eq!(
+        r.discover("REAL.QQ").await.unwrap().hits[0].symbol.ticker,
+        "REAL.QQ"
+    );
+    assert_eq!(
+        r.discover("Air ZZ").await.unwrap().hits[0].symbol.ticker,
+        "OTHER"
+    );
+}

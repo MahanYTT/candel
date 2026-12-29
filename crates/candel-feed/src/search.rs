@@ -231,6 +231,10 @@ pub(crate) struct Query {
     pub exchange: Option<String>,
     // Suffix notation needs the actual venue MIC, not a coincidentally similar label.
     suffix_venue: bool,
+    literal_ticker: bool,
+    /// Original compact spelling if a global suffix was recognized. A selected
+    /// US file can explicitly publish that very ACT spelling (e.g. when-issued).
+    pub(crate) local_literal: Option<String>,
     pub text: String,
     folded: String,
     ticker_key: String,
@@ -382,9 +386,19 @@ impl Query {
                 }
             })
         };
+        let literal_ticker = exchange.is_none()
+            && !text.contains(' ')
+            && valid_ticker(text)
+            && text.rsplit_once('.').is_some_and(|(stem, end)| {
+                !stem.is_empty()
+                    && (1..=8).contains(&end.len())
+                    && end.bytes().all(|c| c.is_ascii_alphabetic())
+            });
         Ok(Self {
             segment,
             suffix_venue,
+            literal_ticker,
+            local_literal: suffix_venue.then(|| raw.to_owned()),
             exchange,
             text: text.to_owned(),
             ticker_key: ticker_key(text),
@@ -418,8 +432,14 @@ impl Query {
             .collect()
     }
 
+    pub(crate) fn exact_input(&self) -> bool {
+        self.exchange.is_some() || self.literal_ticker
+    }
+    pub(crate) fn unmatched_literal(&self) -> bool {
+        self.literal_ticker
+    }
     pub fn exact_key(&self) -> Option<&str> {
-        self.exchange.as_ref().map(|_| self.ticker_key.as_str())
+        self.exact_input().then_some(self.ticker_key.as_str())
     }
 
     pub fn matches_exchange(&self, venue: &str, mic: &str) -> bool {
@@ -453,10 +473,13 @@ impl Query {
         if ticker.eq_ignore_ascii_case(&self.text) {
             return Some(0);
         }
+        if self.literal_ticker {
+            return None;
+        }
         if key == self.ticker_key {
             return Some(1);
         }
-        if self.exchange.is_some() {
+        if self.exact_input() {
             // MAJOR:ABC must not select MAJOR:ABCD just because it is the
             // nearest string. Avoid substitution even when only one row exists.
             return None;

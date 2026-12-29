@@ -18,6 +18,11 @@ const nameKey=s=>/[^\x00-\x7f]/.test(s)?canon(s).replace(/[^\p{L}\p{N}]+/gu,''):
 const tickerKey=s=>s.toLowerCase().replaceAll('-','.');
 const validTicker=s=>typeof s==='string' && s===s.trim() && s.length>0 && s.length<=64 &&
   /[A-Za-z0-9]/.test(s) && /^[A-Za-z0-9._^ &@!+/'-]+$/.test(s) && !s.startsWith('/') && !s.endsWith('/') && !s.includes('//');
+// A compact dotted identifier can be a literal share class or unsupported market
+// notation. Never turn its fragments into unrelated fuzzy issuer-name matches.
+export const dottedStockSpelling=s=>validTicker(s)&&!s.includes(' ')&&/^.+\.[A-Za-z]{1,8}$/.test(s);
+const dottedNote='No exact source ticker matches this dotted spelling. For an unrecognized exchange suffix, use MIC:TICKER or search by company name.';
+const noVenueNote='A provider record has this ticker but no verified venue. It cannot confirm this exchange or a price. Check a primary exchange directory separately.';
 const validVenue=s=>typeof s==='string' && s===s.trim() && /^[A-Za-z0-9 ._-]{1,50}$/.test(s) && /[A-Za-z0-9]/.test(s);
 const validText=(s,max=512)=>typeof s==='string' && s.length<=max && !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(s);
 const stockTypes=new Set(['Stock','Common Stock','ETF','Preferred Stock','REIT','American Depositary Receipt','Global Depositary Receipt',
@@ -58,7 +63,7 @@ export function parseQuery(raw){
     }
   }
   const folded=nameKey(term);if(!folded)throw new MarketError('query','Enter a company name or ticker.');
-  return {term,venue,suffix,folded,upper:upperTicker(term),ticker:tickerKey(term),terms:canon(term).split(/[^\p{L}\p{N}]+/gu).filter(s=>s.length>=2)};
+  return {term,venue,suffix,literal:!venue&&dottedStockSpelling(term),folded,upper:upperTicker(term),ticker:tickerKey(term),terms:canon(term).split(/[^\p{L}\p{N}]+/gu).filter(s=>s.length>=2)};
 }
 
 // These exact source venues are sometimes the only venue reported even when
@@ -186,8 +191,9 @@ const prepared=groups=>groups?.[tag]?groups:prepareDirectory(groups);
 function rank(row,q){
   if(!sameVenue(row[X],row[M],q.venue,q.suffix))return -1;
   if(row[UP]===q.upper)return 0;
+  if(q.literal)return -1;
   if(row[TK]===q.ticker)return 1;
-  if(q.venue)return -1; // An EXCHANGE:TICKER search cannot resolve to a neighboring ticker.
+  if(q.venue||q.literal)return -1; // An EXCHANGE:TICKER search cannot resolve to a neighboring ticker.
   if(row[NK]===q.folded)return 2;
   if(row[TK].startsWith(q.ticker))return 3;
   if(row[NK].startsWith(q.folded))return 4;
@@ -222,7 +228,7 @@ export function searchDirectory(groups,raw,page=0,pageSize=30,filter='all'){
   if(last?.key!==key){
     const rejected=[...v.unidentified,...v.conflicts];
     let unresolved=0,rows=[],warning=null,literalSeen=false;
-    if(q.venue){
+    if(q.venue||q.literal){
       const pool=qualifiedRows(v,q),bad=rejected.filter(r=>rank(r,q)>=0);
       // A reported literal is not its punctuation alias. Decide across all
       // instrument types before filtering; an ETF tab must not resurrect a
@@ -269,19 +275,22 @@ export function searchDirectory(groups,raw,page=0,pageSize=30,filter='all'){
         warning='These records use the source\'s '+reported+' venue. Its data does not independently confirm the '+label+' segment.';
       }
     }
+    if(q.venue&&v.unidentified.some(r=>r[UP]===q.upper&&!/^[A-Z0-9]{4}$/i.test(r[M])&&(!r[X]||r[X].toUpperCase()===q.venue)&&keepKind(r,filter)))warning=[warning,noVenueNote].filter(Boolean).join(' ');
+    if(q.literal&&!rows.length)warning=[warning,dottedNote].filter(Boolean).join(' ');
     last=v.last={key,rows,unresolved,warning};
   }
   return pageOf(last.rows,page,pageSize,{duplicates:v.duplicates,unresolved:last.unresolved,warning:last.warning});
 }
-function quickRows(data,venue='',exact='',suffix=''){
+function quickRows(data,venue='',exact='',suffix='',literalOnly=false,capped=false){
   if(!Array.isArray(data?.data))throw new MarketError('format','The listing source did not return results.');
+  const literal=!!exact&&data.data.some(o=>o&&typeof o.symbol==='string'&&upperTicker(o.symbol)===upperTicker(exact)&&stockTypes.has(o.instrument_type||o.type)&&sameVenue(o.exchange||'',o.mic_code||'',venue,suffix));
   const rows=[];let rejected=0;let eligible=0;
   for(const o of data.data){
     if(!o||typeof o!=='object'){rejected++;continue;}
     const kind=o.instrument_type||o.type;
     if(!kind){rejected++;continue;}if(!stockTypes.has(kind))continue;
     if(venue&&!sameVenue(o.exchange||'',o.mic_code||'',venue,suffix))continue;
-    if(exact&&(typeof o.symbol!=='string'||tickerKey(o.symbol)!==tickerKey(exact)))continue;
+    if(exact&&(typeof o.symbol!=='string'||((literalOnly||literal)?upperTicker(o.symbol)!==upperTicker(exact):tickerKey(o.symbol)!==tickerKey(exact))))continue;
     eligible++;const row=rowOf(o.symbol,o.instrument_name??o.name??'',o.currency,o.exchange,o.mic_code,o.country??'',kind);
     if(row)rows.push(row);else rejected++;
   }
@@ -291,14 +300,18 @@ function quickRows(data,venue='',exact='',suffix=''){
   // separately for deterministic browsing; duplicates cannot reorder suggestions.
   const allowed=new Set(view.all);const items=rows.filter(r=>allowed.has(r)).map(packedToItem);
   if(items.some(i=>i==null))throw new MarketError('integrity','A listing identifier could not be represented safely.');
-  return {items,unresolved:rejected+view.conflicts.length};
+  const unresolved=rejected+view.conflicts.length;
+  if(exact&&!literal&&items.length&&(unresolved||capped||new Set(items.map(i=>i.symbol)).size!==1)){
+    return {items:[],unresolved,warning:'These suggestions cannot confirm a unique ticker spelling. Search the full directory or enter the exact source spelling.'};
+  }
+  return {items,unresolved};
 }
 export function parseSuggestions(data,venue=''){return quickRows(data,venue.toUpperCase()).items;}
 export async function suggestions(raw,{signal,fetcher}={}){
-  const {term,venue,suffix}=parseQuery(raw),u=new URL('symbol_search',TD);
+  const {term,venue,suffix,literal}=parseQuery(raw),u=new URL('symbol_search',TD);
   u.searchParams.set('symbol',term);u.searchParams.set('outputsize','120');
   const data=await fetchSource(u,{signal,fetcher});
-  const found=quickRows(data,venue,venue?term:'',suffix);let warning=null;
+  const found=quickRows(data,venue,(venue||literal)?term:'',suffix,literal,data?.data?.length>=120);let warning=found.warning??(literal&&!found.items.length?dottedNote:null);
   const segment=segments[suffix];
   if(segment){
     const [label,reported,narrower]=segment;
@@ -308,13 +321,14 @@ export async function suggestions(raw,{signal,fetcher}={}){
       warning='These records use the reported '+reported+' venue; the '+label+' segment is not independently confirmed.';
   }
   if(!warning&&hkSig(term,venue)&&!found.items.length)warning='Quick suggestions did not confirm this HKEX spelling. Load the full directory to compare zero-padded codes.';
+  if(venue&&data.data.some(o=>o&&typeof o.symbol==='string'&&upperTicker(o.symbol)===upperTicker(term)&&!o.mic_code&&(!o.exchange||String(o.exchange).toUpperCase()===venue)&&stockTypes.has(o.instrument_type||o.type)))warning=[warning,noVenueNote].filter(Boolean).join(' ');
   return {...found,warning,capped:data.data.length>=120};
 }
 export async function exactStocks(raw,{signal,fetcher}={}){
-  const {term,venue,suffix}=parseQuery(raw),u=new URL('stocks',TD);
+  const {term,venue,suffix,literal}=parseQuery(raw),u=new URL('stocks',TD);
   if(!validTicker(term))throw new MarketError('query','Enter a ticker for an exact stock lookup.');
   u.searchParams.set('symbol',term);
-  const data=await fetchSource(u,{signal,fetcher});return quickRows(data,venue,term,suffix).items;
+  const data=await fetchSource(u,{signal,fetcher});return quickRows(data,venue,term,suffix,literal).items;
 }
 export function parsePairs(raw){
   if(!Array.isArray(raw))throw new MarketError('format','Coinbase returned an invalid product list.');

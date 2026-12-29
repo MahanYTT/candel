@@ -35,3 +35,10 @@ test('ACT and CQS case distinguish two independent securities, including consecu
  assert.equal(i.page('XNAS:QPZ').total,0);
  assert.throws(()=>i.page('XNYS:QſZ'),/EXCHANGE:TICKER/);
 });
+
+test('a selected US file keeps a literal global-looking suffix; reported conditional issues are not plain stocks',()=>{
+ const i=new LocalUsDirectory();i.import([[b,'QA.V|One Company Common Stock When-Issued|N|QAw|N|100|N|QA#','DP|Other Company American Depository Shares|N|DP|N|100|N|DP',footer].join('\n')]);
+ assert.deepEqual(i.page('QA.V').items.map(o=>[o.symbol,o.type]),[['QA.V','Conditional issue (security name)']]);
+ assert.equal(i.page('QA.V','stocks').total,0);assert.equal(i.page('XNYS:QA#','stocks').total,0);
+ assert.deepEqual(i.page('','stocks').items.map(o=>o.symbol),['DP']);
+});

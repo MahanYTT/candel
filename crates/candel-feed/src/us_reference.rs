@@ -71,6 +71,7 @@ impl LocalDirectory {
 enum Class {
     Stock,
     Etf,
+    Conditional,
     Unclassified,
 }
 impl Class {
@@ -81,6 +82,7 @@ impl Class {
             _ => return None,
         }
         let mut words = String::from(" ");
+        let mut compound = false;
         for token in name
             .split(|c: char| !c.is_ascii_alphabetic())
             .filter(|s| !s.is_empty())
@@ -103,10 +105,16 @@ impl Class {
                     | "preferred"
                     | "preference"
             ) {
-                return Some(Self::Unclassified);
+                compound = true;
             }
             words.push_str(&s);
             words.push(' ');
+        }
+        if words.contains(" when issued ") || words.contains(" when distributed ") {
+            return Some(Self::Conditional);
+        }
+        if compound {
+            return Some(Self::Unclassified);
         }
         let plain = [
             " common stock ",
@@ -119,6 +127,10 @@ impl Class {
             " american depositary shares ",
             " american depositary receipt ",
             " american depositary receipts ",
+            " american depository share ",
+            " american depository shares ",
+            " american depository receipt ",
+            " american depository receipts ",
         ]
         .iter()
         .any(|s| words.contains(s));
@@ -132,6 +144,7 @@ impl Class {
         match self {
             Self::Stock => "Stock (security name)",
             Self::Etf => "ETF",
+            Self::Conditional => "Conditional issue (security name)",
             Self::Unclassified => "Non-ETF issue",
         }
     }
@@ -403,14 +416,23 @@ impl UsDirectory {
     fn matches<'a>(&'a self, q: &Query, k: BrowseKind) -> (Vec<(u8, &'a SearchHit)>, bool) {
         let mut rows = Vec::new();
         let mut by_venue: BTreeMap<&str, Vec<(u8, &Row)>> = BTreeMap::new();
-        if let Some(group) = self.spellings.get(&q.text.to_ascii_uppercase()) {
+        // A selected domestic source file is its own namespace. Preserve its
+        // actual ACT literal before interpreting a global suffix like ".V".
+        let literal = q
+            .local_literal
+            .as_deref()
+            .filter(|s| self.spellings.contains_key(&s.to_ascii_uppercase()));
+        let term = literal.unwrap_or(&q.text);
+        if let Some(group) = self.spellings.get(&term.to_ascii_uppercase()) {
             for ix in group {
                 let r = &self.rows[*ix];
-                if q.matches_exchange(&r.hit.exchange_name, &r.hit.symbol.exchange) {
+                if literal.is_some()
+                    || q.matches_exchange(&r.hit.exchange_name, &r.hit.symbol.exchange)
+                {
                     by_venue
                         .entry(&r.hit.symbol.exchange)
                         .or_default()
-                        .push((r.spelling_priority(&q.text), r));
+                        .push((r.spelling_priority(term), r));
                 }
             }
         }
@@ -431,7 +453,7 @@ impl UsDirectory {
                     }
                 }
             }
-        } else if q.exchange.is_none() {
+        } else if !q.exact_input() {
             // Free-text discovery still searches company names and ticker prefixes.
             // A qualified lookup never invents punctuation not present in the file.
             rows.extend(
@@ -648,6 +670,26 @@ mod tests {
                 .hits
                 .is_empty(),
             "no unpublished punctuation alias"
+        );
+    }
+    #[test]
+    fn us_file_literal_precedes_global_suffix_and_conditional_is_not_plain_stock() {
+        let s=format!("{OTHER}\nQA.V|One Company Common Stock When-Issued|N|QAw|N|100|N|QA#\nDP|Other Company American Depository Shares|N|DP|N|100|N|DP\nFile Creation Time: 1201202610:00|||||||\n");
+        let d = LocalDirectory::parse(s.as_bytes()).unwrap();
+        let qual = Query::parse("QA.V").unwrap();
+        let r = d.search(&qual);
+        assert_eq!(r.hits.len(), 1);
+        assert_eq!(r.hits[0].symbol.to_string(), "XNYS:QA.V");
+        assert_eq!(r.hits[0].kind, "Conditional issue (security name)");
+        assert!(d
+            .browse(Some(&qual), BrowseKind::Stocks, 0, 50)
+            .hits
+            .is_empty());
+        assert_eq!(
+            d.browse(None, BrowseKind::Stocks, 0, 50).hits[0]
+                .symbol
+                .ticker,
+            "DP"
         );
     }
     #[test]

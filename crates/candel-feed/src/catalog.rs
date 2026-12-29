@@ -291,6 +291,14 @@ impl Catalog {
         }
         self.unidentified_matches(query)
     }
+    fn missing_venue_spelling(&self, q: &Query) -> bool {
+        q.exchange.is_some()
+            && self.unidentified.iter().any(|r| {
+                r.symbol.eq_ignore_ascii_case(&q.text)
+                    && !valid_mic(&r.mic)
+                    && (r.venue.is_empty() || q.matches_exchange(&r.venue, ""))
+            })
+    }
     fn unidentified_matches(&self, query: &Query) -> usize {
         self.unidentified
             .iter()
@@ -340,7 +348,7 @@ fn search_catalogs(
             .sum::<usize>();
         // An explicitly requested literal always wins over a punctuation
         // alias, even when that literal itself is unsafe to select.
-        if q.exchange.is_some() && found.iter().any(|m| m.rank == 0) {
+        if q.exact_input() && found.iter().any(|m| m.rank == 0) {
             found.retain(|m| m.rank == 0);
         }
         if !conflicts.is_empty() {
@@ -355,7 +363,7 @@ fn search_catalogs(
         (found, hidden)
     };
     let (mut hits, mut unknown) = collect(query);
-    if query.exchange.is_some() && !hits.is_empty() && hits.iter().all(|m| m.rank == 1) {
+    if query.exact_input() && !hits.is_empty() && hits.iter().all(|m| m.rank == 1) {
         let spelling = hits[0].ticker;
         if unknown != 0 || hits.iter().any(|m| m.ticker != spelling) {
             hits.clear();
@@ -400,6 +408,12 @@ fn search_catalogs(
         } else if !narrower && !hits.is_empty() {
             warnings.push(format!("These records use the source's {reported} venue. Its data does not independently confirm the {segment} segment."));
         }
+    }
+    if books.iter().any(|b| b.missing_venue_spelling(query)) {
+        warnings.push("A provider record has this ticker but no verified venue. It cannot confirm this exchange or a price. Check a primary exchange directory separately.".into());
+    }
+    if hits.is_empty() && query.unmatched_literal() {
+        warnings.push("No exact source ticker matches this dotted spelling. For an unrecognized exchange suffix, use MIC:TICKER or search by company name.".into());
     }
     // Keep distinct cross-listings. If a provider ever supplies incompatible
     // currency/name/type for one exact MIC+ticker, don't pick the first one.
@@ -629,7 +643,7 @@ impl BrowseIndex {
             return v.clone();
         }
         let mut output = QueryOrder::default();
-        if query.exchange.is_some() {
+        if query.exact_input() {
             // The interval lookup is logarithmic for a qualified symbol.
             let books = self
                 .books
@@ -693,7 +707,7 @@ impl BrowseIndex {
         output
     }
     pub fn search(&self, query: &Query, mut notices: Vec<String>) -> SearchResults {
-        if query.exchange.is_some() {
+        if query.exact_input() {
             let books = self
                 .books
                 .iter()

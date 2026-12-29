@@ -32,3 +32,20 @@ test('a type filter, invalid literal or punctuation neighbor never resolves to a
  assert.deepEqual(searchDirectory(v,'XNYS:A.A').items.map(x=>x.symbol),['A.A']);
  const bad=searchDirectory(v,'XNYS:BAD-A');assert.equal(bad.total,0);assert.equal(bad.unresolved,1);
 });
+
+test('unknown dotted input, missing venue and direct quick-search punctuation do not manufacture another issuer',async()=>{
+ const v=prepareDirectory([unpackDirectory(h+'ELSE;Really Air ZZ Holdings;USD;Example;XNYS;US;Common Stock\nEX-QQ;Different literal;USD;Example;XNYS;US;Common Stock\nREAL.QQ;Literal class;USD;Example;XNYS;US;Common Stock\n','stocks'),unpackDirectory(e+'CHECK;Unlocated source fund;USD;;;US\nOTHER;Located fund;USD;Example;XNYS;US\n','etf')]);
+ for(const q of ['AIR.ZZ','EX.QQ']){const r=searchDirectory(v,q);assert.equal(r.total,0);assert.match(r.warning,/MIC:TICKER/);}
+ assert.deepEqual(searchDirectory(v,'REAL.QQ').items.map(o=>o.symbol),['REAL.QQ']);
+ assert.equal(searchDirectory(v,'Really Air').items[0].symbol,'ELSE');
+ const missing=searchDirectory(v,'TXSE:CHECK');assert.equal(missing.total,0);assert.match(missing.warning,/no verified venue/);
+ assert.equal(searchDirectory(v,'TXSE:OTHER').warning,null);
+ const fixture=[{symbol:'GO-P',name:'Literal dash',exchange:'Example',mic_code:'XNYS',currency:'USD',type:'Common Stock'},
+   {symbol:'GO.P',name:'Literal dot',exchange:'Example',mic_code:'XNYS',currency:'USD',type:'ETF'},
+   {symbol:'ELSE',name:'Really Air ZZ Holdings',exchange:'Example',mic_code:'XNYS',currency:'USD',type:'Common Stock'},
+   {symbol:'CHECK',name:'Unlocated source fund',exchange:'',mic_code:'',currency:'USD',type:'ETF'}];
+ const f=async()=>new Response(JSON.stringify({data:fixture}));
+ for(const getter of [suggestions,exactStocks]){const r=await getter('XNYS:GO-P',{fetcher:f});assert.deepEqual((r.items??r).map(x=>x.symbol),['GO-P']);}
+ assert.equal((await suggestions('AIR.ZZ',{fetcher:f})).items.length,0);
+ assert.match((await suggestions('TXSE:CHECK',{fetcher:f})).warning,/no verified venue/);
+});

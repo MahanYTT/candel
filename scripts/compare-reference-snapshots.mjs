@@ -28,7 +28,7 @@ const report={method:'Exact, case-insensitive official symbol AND segment/MIC/cu
 const plainName=/(?:^|[\s,-])(?:common stocks?|common shares?|ordinary shares?|american depositary (?:shares?|receipts?)|american depository (?:shares?|receipts?))\b/i;
 // A warrant/unit name may mention the common stock inside it. Exclude derivative,
  // preference and fixed-income descriptions, rather than overstating a plain-equity gap.
-const compound=/\b(?:warrants?|rights?|units?|notes?|bonds?|debentures?|preferred|preference|when issued)\b/i;
+const compound=/\b(?:warrants?|rights?|units?|notes?|bonds?|debentures?|preferred|preference|when[ -](?:issued|distributed))\b/i;
 const instrumentKind=r=>r.ETF==='Y'?'etf':r.ETF==='N'&&plainName.test(r['Security Name']||'')&&!compound.test(r['Security Name']||'')?'stock':null;
 function compare(which,entries){
  const bins={exact:0,aggregate_only:0,wrong_type_or_currency:0,other_segment:0,no_same_venue_symbol:0},examples={};let n=0;

@@ -1,5 +1,5 @@
 /* Candel. AGPL-3.0-or-later. Indexes owner-selected reference documents, not price feeds. */
-import {canon} from './catalog.mjs';
+import {canon,dottedStockSpelling} from './catalog.mjs';
 import {parseUsReference,usFileSpelling as identifier} from './us-reference.mjs';
 const id=x=>x.mic+'\u001f'+x.symbol.toUpperCase();
 const cmp=(a,b)=>a<b?-1:a>b?1:0;
@@ -50,7 +50,7 @@ export class LocalUsDirectory {
           }else if(inKind(this.#items[winners[0][1]]))match.push(winners[0][1]);
         }
         match.sort((a,b)=>a-b);
-      }else if(explicit)match=[];
+      }else if(explicit||dottedStockSpelling(code))match=[];
       else{
         const test=canon(code),indexes=[[],[]];
         for(let n=0;n<this.#items.length;n++){const x=this.#items[n];if(!inKind(x))continue;
