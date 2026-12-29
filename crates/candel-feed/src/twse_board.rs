@@ -13,6 +13,8 @@ pub struct TwseBoard {
     pub attribution: String,
     pub source_sha256: String,
     pub(crate) compared_twse_sha256: Option<String>,
+    pub(crate) source_row_count: Option<usize>,
+    pub(crate) source_bytes: usize,
     pub reported_closes: usize,
     pub rows: Vec<BoardRow>,
 }
@@ -211,6 +213,8 @@ fn parse_publication(bytes: &[u8], now_s: i64, tpex: bool) -> Result<TwseBoard, 
         attribution: b.attribution,
         source_sha256: b.source_sha256,
         compared_twse_sha256: b.twse_source_sha256,
+        source_row_count: b.source_row_count,
+        source_bytes: b.source_bytes,
         reported_closes: reported,
         rows,
     })

@@ -18,7 +18,7 @@ pub mod stocks;
 mod tpex_venue;
 mod twse;
 pub use tpex_venue::{
-    guard_taiwan_venue, tpex_publication, tpex_published_row, tpex_report_date,
+    guard_taiwan_venue, tpex_complete_code, tpex_publication, tpex_published_row, tpex_report_date,
     tpex_venue_conflict, TPEX_DATASET_URL, TPEX_RESOURCE_URL,
 };
 pub mod twse_archive;
