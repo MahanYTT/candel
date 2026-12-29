@@ -111,6 +111,12 @@ def run(browser, url, surface, width, height, folder, cli, native_export):
             before=inspect(cli,native_export);opened(pg,native_export.read_bytes(),'qa-produced-by-native.csv')
             base.wait_text(pg,'#csv-state','qa-produced-by-native.csv');again,_=save(pg,folder,surface+'-native-roundtrip')
             after=inspect(cli,again);assert before==after,(before,after)
+            # Summary agreement alone can miss changed highs/lows/volume in the middle.
+            # Compare the native CSV's source times and all five numeric fields, every row.
+            def canonical(path):
+                with path.open(encoding='utf-8-sig',newline='') as f:header,*rows=list(csv.reader(f))
+                return [name.strip().lower() for name in header],[(row[0],*[None if x=='' else Decimal(x) for x in row[1:]]) for row in rows]
+            assert canonical(native_export)==canonical(again),('Native source rows changed on browser roundtrip',surface)
         # Simultaneous reads: first picked finishes first, but the newer choice must win.
         opened(pg,full,'race-old.csv');pg.wait_for_function("qaReadWait.has('race-old.csv')")
         opened(pg,raw,'race-latest.csv');pg.wait_for_function("qaReadWait.has('race-latest.csv')")

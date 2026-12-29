@@ -18,7 +18,7 @@ def annotation_samples(p,sessions):
       const W=c.clientWidth,H=c.clientHeight,scale=c.width/W,top=17,bottom=H-24-Math.min(53,H*.17),left=8,right=Math.max(30,W-(W<520?62:86));
       const lo=Math.min(...s.map(x=>+x.low)),hi=Math.max(...s.map(x=>+x.high)),pad=Math.max((hi-lo)*.09,Math.abs(hi)*.00001,1e-12);
       const py=v=>top+(hi+pad-v)*(bottom-top)/(hi-lo+2*pad),ctx=c.getContext('2d'),out=[];
-      for(let j=1;j<=10;j++){const t=j/11,x=(left+(right-left)*(.25+.5*t))*scale,y=(py(+s[0].low)*(1-t)+py(+s[1].high)*t)*scale;
+      for(let j=1;j<=10;j++){const t=j/11,x=(left+(right-left)*(.5+(s.length-1)*t)/s.length)*scale,y=(py(+s[0].low)*(1-t)+py(+s.at(-1).high)*t)*scale;
         const d=ctx.getImageData(Math.round(x)-1,Math.round(y)-1,3,3).data;let max=0;for(let i=3;i<d.length;i+=4)max=Math.max(max,d[i]);out.push(max);}
       return out;
     }""",sessions)
