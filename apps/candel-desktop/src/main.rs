@@ -11,6 +11,7 @@ mod editor;
 mod glyphs;
 mod inference;
 mod market_browse;
+mod market_board;
 mod market_ui;
 mod observation_export;
 mod plot;
@@ -99,6 +100,7 @@ struct Terminal {
     router: Arc<MarketRouter>,
     market_ui: market_ui::MarketUi,
     archive: archive::OpenArchive,
+    board: market_board::Board,
     layout_ui: chart_layout::LayoutUi,
     export_ui: observation_export::ExportUi,
     appearance: appearance::AppearanceUi,
@@ -162,6 +164,7 @@ impl Terminal {
             router: Arc::new(MarketRouter::new()),
             market_ui: market_ui::MarketUi::new(cx),
             archive: archive::OpenArchive::new(),
+            board: market_board::Board::new(cx),
             layout_ui: chart_layout::LayoutUi::default(),
             export_ui: observation_export::ExportUi::default(),
             appearance: appearance::AppearanceUi::default(),
@@ -373,6 +376,7 @@ impl Terminal {
         format!("This directory record identifies {} ({}; currency {}). Its source does not verify a priced chart. No price request was sent. Open a matching market-data listing to check history.{}",hit.symbol,if hit.kind.is_empty(){"classification not supplied"}else{&hit.kind},currency,extra)
     }
     fn open_listing(&mut self, hit: SearchHit, cx: &mut Context<Self>) {
+        self.board.active=false;
         if self.listing.as_ref() != Some(&hit) {
             self.market_ui.clear_quote();
         }
@@ -430,6 +434,7 @@ impl Terminal {
                 }
                 match outcome {
                     Ok((basis, view)) => {
+                        this.board.active=false;
                         this.invalidate();
                         this.directory.stop();
                         this.results_open = false;
@@ -458,7 +463,7 @@ impl Terminal {
                             && kind == HistoryRequest::Refresh
                         {
                             this.data_error = format!("CSV refresh failed: {err}");
-                        } else if this.chart.is_some() || this.price_history.is_some() || this.archive_selected() {
+                        } else if this.chart.is_some() || this.price_history.is_some() || this.archive_selected() || this.board_selected() {
                             this.desk.notice(format!("CSV not opened: {err}"));
                         } else {
                             this.data_error = format!("CSV not opened: {err}");

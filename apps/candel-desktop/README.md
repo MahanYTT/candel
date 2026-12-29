@@ -6,6 +6,8 @@ The native terminal is Rust + GPUI. It does not launch a website, a WebView, a b
 
 The native desktop opens the same [attributed Taiwan archive](../candel-site/open-data/README.md) as the browser. Switch separately verified XTAI common stocks, then inspect each published session in TWD, with its original price, shares, transaction count, date and source edition. These stored observations never make an upstream request, use a credential, imply a previous-day close or fill the gap between dates. Missing fields are shown as not reported. The archive is not the paid history, local CSV, live price, quote, paper-trading or backtest input.
 
+**Browse full exchange report** (or Ctrl+Shift+B with the workspace focused) opens every security in the bundled daily TWSE edition. Search by published code or name, including leading zeros and suffixes; retain blank prices and counts exactly. Use Enter to apply the search, arrows to select a row, Page Up/Down to browse, F to cycle between all, priced and unpriced rows, Ctrl+F to search again, and Esc to return. This distinct board does not infer a trading currency or instrument class, add any pins, or call a provider. The row detail includes the reported prices and quantities. Data and license links open only when explicitly selected.
+
 Use Left/Right for sessions or Up/Down for stocks with the workspace focused. Clicking a mark selects the published session. After opening your own listing or price CSV, **Data > Published Taiwan sessions** explicitly returns to the archive.
 
 ## Find the right listing

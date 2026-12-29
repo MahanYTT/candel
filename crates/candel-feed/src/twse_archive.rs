@@ -1,6 +1,8 @@
 // Copyright (C) 2026 MahanYTT, AGPL-3.0-or-later.
 //! Validate Candel's bundled, independently sourced archive. Decoding a private
 //! copy is not authority for any paid lookup, live quote or broker instrument.
+#[path = "twse_board.rs"]
+pub mod board;
 use crate::{
     validated::{fixed, malformed},
     FeedError, OPENFIGI_REFERENCE_URL, OPENFIGI_USE_URL, TWSE_DATASET_URL, TWSE_ISSUER_CSV_URL,

@@ -198,7 +198,7 @@ fn paint_archive(b: gpui::Bounds<gpui::Pixels>, a: &OpenArchive, candles: bool, 
 }
 impl Terminal {
     pub(super) fn archive_selected(&self) -> bool {
-        self.listing.is_none()
+        !self.board.active && self.listing.is_none()
             && self.local_path.is_none()
             && self.chart.is_none()
             && self.price_history.is_none()
@@ -206,6 +206,7 @@ impl Terminal {
             && self.archive.selection().is_some()
     }
     pub(super) fn return_archive(&mut self, cx: &mut Context<Self>) {
+        self.board.active=false;
         self.fetch.stop();
         self.directory.stop();
         self.results_open = false;
@@ -248,6 +249,8 @@ impl Terminal {
         col().id("open-stock-archive").flex_1().min_h_0().overflow_y_scroll().p_3().gap_2()
             .child(row().gap_2().flex_wrap().child(bold("Published sessions").text_size(px(17.)))
                 .child(muted("Taiwan Stock Exchange / bundled archive")))
+            .child(row().gap_2().flex_wrap().child(button("archive-full-board","Browse full exchange report",false)
+                .on_click(cx.listener(|t,_,w,cx|t.open_board(w,cx)))).child(muted("All codes in the bundled daily edition")))
             .child(row().gap_2().flex_wrap().children(report.listings.iter().enumerate().map(|(i,l)|
                 button(("open-archive-stock",i),format!("{}  {}",l.short_name_en,l.code),self.archive.stock==i)
                     .aria_label(format!("{} {}{}",l.short_name_en,l.code,if self.archive.stock==i{", selected"}else{""}))

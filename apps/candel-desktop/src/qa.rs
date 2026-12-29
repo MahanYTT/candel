@@ -497,6 +497,7 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
     capture(handle,cx,"flow-01b-selected-tewc");
     key(handle,cx,"up");key(handle,cx,"end");
     assert!(handle.update(cx,|a,_,_|a.archive.selection().is_some_and(|(x,s)|x.code=="2330" && s.date==latest)).unwrap());
+    crate::market_board::qa(handle,cx);
     key(handle, cx, "ctrl-o");
     until(
         handle,

@@ -681,7 +681,10 @@ impl Terminal {
             .child(muted("Select a dated session to inspect the published prices. Open a market listing or your own price file to use chart tools and Copilot."))
             .child(button("copilot-archive-file","Open price CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
             .child(button("copilot-archive-find","Find a listing",false).on_click(cx.listener(|s,_,w,cx|s.show_search(w,cx))))))
-          .when(self.turns.is_empty()&&self.chart.is_none()&&self.price_history.is_none()&&!self.archive_selected()&&!self.setup,|e|e.child(col().gap_3().flex_shrink_0().pt_3()
+          .when(self.turns.is_empty()&&self.board_selected()&&!self.setup,|e|e.child(col().gap_3()
+                .child(bold("Read the publication"))
+                .child(muted("Search the exact exchange code or name. A missing close stays missing, and a board entry alone does not establish a trading currency or access to vendor prices."))))
+          .when(self.turns.is_empty()&&self.chart.is_none()&&self.price_history.is_none()&&!self.archive_selected()&&!self.board_selected()&&!self.setup,|e|e.child(col().gap_3().flex_shrink_0().pt_3()
             .child(bold("A workspace for your chart").text_size(px(17.)))
             .child(muted("Open a listing or a price CSV. Copilot can summarize reported observations and, on complete OHLCV, mark price levels and draw moving averages."))
             .child(button("copilot-open","Open price CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
@@ -779,7 +782,8 @@ impl Terminal {
             .focus_handle(cx)
             .is_focused(w);
         let price_focused = self.price_jump.read(cx).focus_handle(cx).is_focused(w);
-        let typing = price_focused
+        let board_focused = self.board_selected() && self.board.query.read(cx).focus_handle(cx).is_focused(w);
+        let typing = board_focused || price_focused
             || self.composer.read(cx).focus_handle(cx).is_focused(w)
             || self.search.read(cx).focus_handle(cx).is_focused(w)
             || jump_focused
@@ -840,6 +844,7 @@ impl Terminal {
             || (issuer_focused && self.browse.issuer_query.read(cx).marked_range.is_some())
             || (jump_focused && self.browse.jump.read(cx).marked_range.is_some())
             || (price_focused && self.price_jump.read(cx).marked_range.is_some())
+            || (board_focused && self.board.query.read(cx).marked_range.is_some())
         {
             return;
         }
@@ -852,6 +857,8 @@ impl Terminal {
         if key == "escape" {
             if self.results_open {
                 self.dismiss_search(w, cx);
+            } else if self.board_selected() && self.desk.drawer.is_none() {
+                self.return_archive(cx);
             } else if self.export_ui.dismiss() {
                 // No prepared CSV or optional source note is saved on Escape.
             } else if self.layout_ui.dismiss() {
@@ -876,6 +883,8 @@ impl Terminal {
         } else if m.control || m.platform {
             match key {
                 "k" => self.show_search(w, cx),
+                "b" if m.shift && !self.results_open && !typing =>self.open_board(w,cx),
+                "f" if self.board_selected() && !self.results_open=>self.board.query.read(cx).focus_handle(cx).focus(w,cx),
                 "m" if m.shift => self.open_market_access(w, cx),
                 "j" => self.toggle_chat(w, cx),
                 "o" if m.shift && !self.results_open && !typing => self.choose_layout(false, w, cx),
@@ -925,7 +934,9 @@ impl Terminal {
             self.focus_issuer_result(w, cx);
             cx.stop_propagation();
         } else if key == "enter" {
-            if price_focused && !self.results_open {
+            if board_focused && !self.results_open {
+                self.filter_board(w,cx);
+            } else if price_focused && !self.results_open {
                 if self.price_jump.read(cx).marked_range.is_none() {
                     self.jump_observation(cx);
                 }
@@ -966,6 +977,9 @@ impl Terminal {
                 "left" if m.alt && m.shift => self.change_dock_width(-24, cx),
                 "right" if m.alt && m.shift => self.change_dock_width(24, cx),
                 "/" => self.presentation(Panel::Indicators, w, cx),
+                "up"|"down"|"home"|"end"|"pageup"|"pagedown"|"f"
+                    if self.board_selected() && self.desk.drawer.is_none() && self.root_focus.is_focused(w) && !m.alt && !m.shift =>
+                { self.board.nav(key);cx.stop_propagation(); }
                 "left" | "right" | "up" | "down" | "home" | "end"
                     if self.archive_selected() && self.desk.drawer.is_none() && self.root_focus.is_focused(w) && !m.alt && !m.shift =>
                 {
@@ -1093,6 +1107,7 @@ impl Terminal {
             })
             .or_else(|| self.listing.as_ref().map(|s| s.symbol.ticker.clone()))
             .or_else(|| self.archive_selected().then(|| self.archive.selection().unwrap().0.code.clone()))
+            .or_else(||self.board_selected().then(||"TWSE board".into()))
             .unwrap_or_else(|| "Search".into());
         let archive = self.archive_selected();
         let category = self
@@ -1104,7 +1119,7 @@ impl Terminal {
                     .as_ref()
                     .filter(|p| p.local_basis().is_some())
                     .map(|_| "CSV")
-            }).or_else(|| archive.then_some("ARCHIVE"));
+            }).or_else(|| archive.then_some("ARCHIVE")).or_else(|| self.board_selected().then_some("REPORT"));
         let local = self.local_path.is_some();
         let source = self
             .listing
@@ -1179,12 +1194,13 @@ impl Terminal {
                     .p(px(2.))
                     .rounded(px(9.))
                     .when(archive,|e|e.child(muted("Published sessions").px_2()))
+                    .when(self.board_selected(),|e|e.child(muted("Daily report").px_2()))
                     .when(local,|e|e.child(muted(self.chart.as_ref().map(Chart::interval_label).or_else(||self.price_history.as_ref().map(|p|p.interval_label())).unwrap_or_else(||"File observations".into())).px_2()))
                     .children(
                         choices
                             .into_iter()
                             .enumerate()
-                            .filter(|_|!local && !archive)
+                            .filter(|_|!local && !archive && !self.board_selected())
                             .filter(|(_, tf)| {
                                 mid || matches!(
                                     tf,
@@ -2147,6 +2163,7 @@ impl Terminal {
             .gap_2();
         if key == Drawer::Data {
             content=content.child(row().gap_2().flex_wrap().child(button("data-csv","Open price CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
+                .child(button("data-open-board","Full Taiwan daily report",self.board_selected()).on_click(cx.listener(|s,_,w,cx|s.open_board(w,cx))))
                 .when(self.archive.report.is_ok(),|e|e.child(button("data-open-archive","Published Taiwan sessions",self.archive_selected()).on_click(cx.listener(|s,_,_,cx|s.return_archive(cx)))))
                 .child(button("data-sec","Import listing files",false).on_click(cx.listener(|s,_,_,cx|s.open_directory_file(cx))))
                 .when(self.listing.as_ref().is_some_and(Self::history_allowed)||self.local_path.is_some(),|e|e.child(button("data-reload","Reload history",false).on_click(cx.listener(|s,_,_,cx|s.load(s.timeframe,cx)))))
@@ -2898,8 +2915,9 @@ impl Render for Terminal {
                 .when_some(self.price_history.as_ref(), |e, p| {
                     e.child(self.price_history_surface(p, w, cx))
                 })
+                .when(self.board_selected(),|e|e.child(self.board_surface(w,cx)))
                 .when(self.archive_selected(),|e|e.child(self.archive_surface(cx)))
-                .when(self.chart.is_none() && self.price_history.is_none() && !self.archive_selected(), |e| {
+                .when(self.chart.is_none() && self.price_history.is_none() && !self.board_selected() && !self.archive_selected(), |e| {
                     e.child(self.welcome(cx))
                 })
                 .when(
