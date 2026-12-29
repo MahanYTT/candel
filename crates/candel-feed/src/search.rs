@@ -42,6 +42,17 @@ pub struct SearchHit {
 }
 
 impl SearchHit {
+    /// Keep the raw provider value for exact transport identity, but never show
+    /// an unchecked NZX provider label as if the exchange classified it.
+    pub fn class_caption(&self) -> String {
+        if self.reference_provider == Some(ReferenceProvider::TwelveData)
+            && self.symbol.exchange == "XNZE"
+        {
+            format!("Provider label: {} (not NZX-verified)", self.kind)
+        } else {
+            self.kind.clone()
+        }
+    }
     /// A price source that *may* support the exact listing, not evidence of
     /// entitlement, current tradability, or available prices. "reference"
     /// means discovery only. A requester must still revalidate all fields.

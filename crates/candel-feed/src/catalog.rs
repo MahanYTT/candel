@@ -327,6 +327,16 @@ struct Match<'a> {
 // names cannot silently restore a quarantined instrument.
 type Conflicts = HashMap<String, HashSet<String>>;
 
+const NZX_CLASS_NOTE: &str = "NZX: the instrument type is the provider's label, not a verified equity classification. Check the original code on the NZX Main Board https://www.nzx.com/markets/NZSX and Debt Market https://www.nzx.com/markets/NZDX before treating it as a stock. No exchange membership or price access is implied.";
+fn nzx_note(notes: &mut Vec<String>) {
+    if !notes
+        .iter()
+        .any(|n| n.contains("https://www.nzx.com/markets/NZSX"))
+    {
+        notes.push(NZX_CLASS_NOTE.to_owned());
+    }
+}
+
 fn search_catalogs(
     books: &[&Catalog],
     query: &Query,
@@ -414,6 +424,20 @@ fn search_catalogs(
     }
     if hits.is_empty() && query.unmatched_literal() {
         warnings.push("No exact source ticker matches this dotted spelling. For an unrecognized exchange suffix, use MIC:TICKER or search by company name.".into());
+    }
+    if query
+        .exchange
+        .as_deref()
+        .is_some_and(|x| matches!(x, "XNZE" | "NZX"))
+        || hits.iter().any(|r| r.market.mic == "XNZE")
+    {
+        if hits.is_empty() {
+            warnings.push(format!(
+                "This provider did not confirm XNZE:{}; that is not proof the listing is absent.",
+                query.text
+            ));
+        }
+        nzx_note(&mut warnings);
     }
     // Keep distinct cross-listings. If a provider ever supplies incompatible
     // currency/name/type for one exact MIC+ticker, don't pick the first one.
@@ -720,10 +744,14 @@ impl BrowseIndex {
         }
         let order = self.query_order(query);
         notices.extend(order.notices.iter().cloned());
+        let hits = self.hits_for(&order.all[..order.all.len().min(MAX_MATCHES)]);
+        if hits.iter().any(|h| h.symbol.exchange == "XNZE") {
+            nzx_note(&mut notices);
+        }
         SearchResults {
             indexed: self.all.len(),
             source_rows: self.books.iter().map(|b| b.received).sum(),
-            hits: self.hits_for(&order.all[..order.all.len().min(MAX_MATCHES)]),
+            hits,
             scope: self.sources_scope(),
             truncated: order.all.len() > MAX_MATCHES,
             warning: (!notices.is_empty()).then(|| notices.join(" ")),
@@ -857,6 +885,9 @@ impl BrowseIndex {
             }
             out
         };
+        if hits.iter().any(|h| h.symbol.exchange == "XNZE") {
+            nzx_note(&mut notes);
+        }
         DirectoryPage {
             hits,
             total,
@@ -879,6 +910,11 @@ impl Match<'_> {
         } else {
             format!(" · {}", v.country)
         };
+        let class_note = if v.mic == "XNZE" {
+            "; instrument type is the provider label, not verified by NZX"
+        } else {
+            ""
+        };
         SearchHit {
             reference_provider: Some(crate::ReferenceProvider::TwelveData),
             symbol: Symbol::new(&v.mic, self.ticker),
@@ -887,7 +923,7 @@ impl Match<'_> {
             kind: v.kind.clone(),
             currency: Some(v.currency.clone()),
             source: format!(
-                "{} · {}{country} · retrieved {date}",
+                "{} · {}{country} · retrieved {date}{class_note}",
                 self.catalog.book.label(),
                 v.venue
             ),

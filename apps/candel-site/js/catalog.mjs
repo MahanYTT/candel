@@ -22,6 +22,7 @@ const validTicker=s=>typeof s==='string' && s===s.trim() && s.length>0 && s.leng
 // notation. Never turn its fragments into unrelated fuzzy issuer-name matches.
 export const dottedStockSpelling=s=>validTicker(s)&&!s.includes(' ')&&/^.+\.[A-Za-z]{1,8}$/.test(s);
 const dottedNote='No exact source ticker matches this dotted spelling. For an unrecognized exchange suffix, use MIC:TICKER or search by company name.';
+const nzxNote="NZX: the instrument type is the provider's label, not a verified equity classification. Check the original code on the NZX Main Board https://www.nzx.com/markets/NZSX and Debt Market https://www.nzx.com/markets/NZDX before treating it as a stock. No exchange membership or price access is implied.";
 const noVenueNote='A provider record has this ticker but no verified venue. It cannot confirm this exchange or a price. Check a primary exchange directory separately.';
 const validVenue=s=>typeof s==='string' && s===s.trim() && /^[A-Za-z0-9 ._-]{1,50}$/.test(s) && /[A-Za-z0-9]/.test(s);
 const validText=(s,max=512)=>typeof s==='string' && s.length<=max && !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(s);
@@ -219,7 +220,8 @@ function pageOf(rows,page,pageSize,extra){
 }
 export function browseDirectory(groups,filter='all',page=0,pageSize=30){
   const v=prepared(groups);filter=validFilter(filter);
-  return pageOf(v[filter],page,pageSize,{duplicates:v.duplicates,unresolved:[...v.unidentified,...v.conflicts].filter(r=>keepKind(r,filter)).length});
+  const result=pageOf(v[filter],page,pageSize,{duplicates:v.duplicates,unresolved:[...v.unidentified,...v.conflicts].filter(r=>keepKind(r,filter)).length});
+  if(result.items.some(x=>x.mic==='XNZE'))result.warning=nzxNote;return result;
 }
 export function searchDirectory(groups,raw,page=0,pageSize=30,filter='all'){
   const v=prepared(groups),q=parseQuery(raw);filter=validFilter(filter);
@@ -277,9 +279,11 @@ export function searchDirectory(groups,raw,page=0,pageSize=30,filter='all'){
     }
     if(q.venue&&v.unidentified.some(r=>r[UP]===q.upper&&!/^[A-Z0-9]{4}$/i.test(r[M])&&(!r[X]||r[X].toUpperCase()===q.venue)&&keepKind(r,filter)))warning=[warning,noVenueNote].filter(Boolean).join(' ');
     if(q.literal&&!rows.length)warning=[warning,dottedNote].filter(Boolean).join(' ');
+    if(['XNZE','NZX'].includes(q.venue)){if(!rows.length)warning=[warning,'This provider did not confirm XNZE:'+q.term+'; that is not proof the listing is absent.'].filter(Boolean).join(' ');warning=[warning,nzxNote].filter(Boolean).join(' ');}
     last=v.last={key,rows,unresolved,warning};
   }
-  return pageOf(last.rows,page,pageSize,{duplicates:v.duplicates,unresolved:last.unresolved,warning:last.warning});
+  const result=pageOf(last.rows,page,pageSize,{duplicates:v.duplicates,unresolved:last.unresolved,warning:last.warning});
+  if(result.items.some(x=>x.mic==='XNZE')&&!result.warning?.includes('https://www.nzx.com/markets/NZSX'))result.warning=[result.warning,nzxNote].filter(Boolean).join(' ');return result;
 }
 function quickRows(data,venue='',exact='',suffix='',literalOnly=false,capped=false){
   if(!Array.isArray(data?.data))throw new MarketError('format','The listing source did not return results.');
@@ -322,6 +326,7 @@ export async function suggestions(raw,{signal,fetcher}={}){
   }
   if(!warning&&hkSig(term,venue)&&!found.items.length)warning='Quick suggestions did not confirm this HKEX spelling. Load the full directory to compare zero-padded codes.';
   if(venue&&data.data.some(o=>o&&typeof o.symbol==='string'&&upperTicker(o.symbol)===upperTicker(term)&&!o.mic_code&&(!o.exchange||String(o.exchange).toUpperCase()===venue)&&stockTypes.has(o.instrument_type||o.type)))warning=[warning,noVenueNote].filter(Boolean).join(' ');
+  if(['XNZE','NZX'].includes(venue)||found.items.some(x=>x.mic==='XNZE')){if(!found.items.length)warning=[warning,'This provider did not confirm XNZE:'+term+'; that is not proof the listing is absent.'].filter(Boolean).join(' ');warning=[warning,nzxNote].filter(Boolean).join(' ');}
   return {...found,warning,capped:data.data.length>=120};
 }
 export async function exactStocks(raw,{signal,fetcher}={}){

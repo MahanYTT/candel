@@ -51,3 +51,9 @@ In the 2026-12-29 vendor snapshot there were four US ETF records with both venue
 
 
 For a compiled daemon, `python scripts/qa-qualified-node.py --daemon PATH --cache-dir DIR` checks the real loopback listing endpoint using a fresh disposable data directory. Optionally add `--unresolved-venues MIC:TICKER ...` using absences independently confirmed for the same source edition, not assumed permanent. `tests/site/qualified_notation_journey.py` opens both shipping interfaces in an isolated browser, using a local replay of the two real reference downloads and actual local file inputs; it is not evidence that a remote public website was deployed or that providers allow production redistribution.
+
+### Provider classes are not an exchange security master
+
+An independent private reading of the [NZX Main Board](https://www.nzx.com/markets/NZSX) on 2026-12-29 at 22:12 UTC found 177 instrument links; 160 had an exact XNZE ticker in the 21:52 vendor snapshot. The remaining 17 are mixed instrument types, not 17 proven missing ordinary shares. The [Debt Market](https://www.nzx.com/markets/NZDX) had 136 different instrument codes; 115 were labeled Common Stock by the vendor. NZX itself identifies [ABB100](https://www.nzx.com/instruments/ABB100) as a corporate bond. The raw provider record is preserved, **not certified as equity**. Check both boards before using it. To reproduce privately, compare distinct instrument-link codes on the two official market pages to exact `mic == XNZE` and symbol in the timestamped local oracle. Count the raw reported type separately. Do not copy board records, prices or a static correction list into the product.
+
+Reproduce without a network request: `python scripts/qa-nzx-reference-files.py authorized-main-board.html authorized-debt-board.html DIR/identity-oracle.tsv`. The output contains aggregate counts and input fingerprints, not a redistributable universe.

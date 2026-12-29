@@ -77,6 +77,15 @@ def run(browser, url, surface, root, us_files):
             return results.first.inner_text()
         for q,venue,symbol in [('AIR.NZ','XNZE','AIR'),('BBCA.JK','XIDX','BBCA'),('PTT.BK','XBKK','PTT'),('MTN.JO','XJSE','MTN'),('WALMEX.MX','XMEX','WALMEX')]:
             actual[q]=query(q,venue,symbol)
+        text=query('AIR.NZ','XNZE','AIR')
+        assert 'Provider label:' in text and 'not NZX-verified' in text
+        for board in ('NZSX','NZDX'):
+            assert page.locator('#directory-credit a[href="https://www.nzx.com/markets/'+board+'"]').count()==1
+        # A made-up test query verifies the empty-state copy/links; no request is
+        # sent to NZX and this is not evidence that an actual instrument exists.
+        page.locator('#query').fill('NO-SUCH-QA-CODE.NZ')
+        page.wait_for_function("document.querySelector('#search-status')?.textContent.includes('did not confirm XNZE:NO-SUCH-QA-CODE')")
+        assert page.locator('#results button').count()==0
         us_cases,unconfirmed,ambiguous=us_observations(docs,us_files)
         for mic,ticker in unconfirmed:
             query('AIR.NZ','XNZE','AIR')

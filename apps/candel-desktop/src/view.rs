@@ -397,7 +397,7 @@ impl Terminal {
                                                         .text_color(rgb(ACCENT))
                                                         .truncate(),
                                                 )
-                                                .child(muted(hit.kind.clone()).truncate())
+                                                .child(muted(hit.class_caption()).truncate())
                                                 .child(
                                                     muted(hit.currency.clone().unwrap_or_else(
                                                         || "Currency not supplied".into(),
@@ -1955,6 +1955,9 @@ impl Terminal {
         class: &str,
         verified: Option<&SearchHit>,
     ) -> Stateful<Div> {
+        let class = verified
+            .map(SearchHit::class_caption)
+            .unwrap_or_else(|| class.to_owned());
         let matching = verified.zip(self.listing.as_ref()).is_some_and(|(a, b)| {
             crate::watchlist::same_listing(a, b)
                 && a.reference_provider == b.reference_provider

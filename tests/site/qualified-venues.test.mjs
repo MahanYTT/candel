@@ -49,3 +49,11 @@ test('unknown dotted input, missing venue and direct quick-search punctuation do
  assert.equal((await suggestions('AIR.ZZ',{fetcher:f})).items.length,0);
  assert.match((await suggestions('TXSE:CHECK',{fetcher:f})).warning,/no verified venue/);
 });
+
+test('NZX classes are clearly source-reported on exact and free-text matches; a missing code points to official boards, not a guessed issue',()=>{
+ const v=prepareDirectory([unpackDirectory(h+'QA010;Bank example;NZD;NZX;XNZE;NZ;Common Stock\n','stocks')]);
+ for(const q of ['QA010.NZ','Bank example','XNZE:NOTFOUND']){
+   const r=searchDirectory(v,q);assert.ok(r.warning.includes('not a verified equity classification'));assert.ok(r.warning.includes('https://www.nzx.com/markets/NZDX'));
+   if(q.endsWith('NOTFOUND')){assert.equal(r.total,0);assert.match(r.warning,/did not confirm XNZE:NOTFOUND/);}
+ }
+});
