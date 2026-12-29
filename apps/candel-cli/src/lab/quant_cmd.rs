@@ -189,9 +189,10 @@ pub fn run_headless_backtest(opts: &BacktestCliOptions) -> Result<BacktestCliRep
 
 pub fn format_backtest_text(rep: &BacktestCliReport) -> String {
     let m = &rep.metrics;
+    let ratio = |n: Option<f64>| n.map(|v| format!("{v:.2}")).unwrap_or_else(|| "N/A".into());
     let mc = &rep.monte_carlo;
     format!(
-        "Candel Zero-Lookahead Backtest — {} ({} bars, source: {})\n  Equity & Return : ${:.2} -> ${:.2} ({:+.2}%) | Fees: ${:.2}\n  Risk Ratios     : Sharpe {:.2} | Sortino {:.2} | Calmar {:.2} | Max DD {:.2}%\n  Trade Stats     : {} trades | Win Rate {:.1}% | Profit Factor {:.2} | Expectancy ${:.2}\n  Monte Carlo ({}x): P5 ${:.2} | P50 ${:.2} | P95 ${:.2} | P95 DD {:.2}% | PoP {:.1}%",
+        "Candel Zero-Lookahead Backtest — {} ({} bars, source: {})\n  Equity & Return : ${:.2} -> ${:.2} ({:+.2}%) | Fees: ${:.2}\n  Risk Ratios     : Sharpe {} | Sortino {} | Calmar {} | Max DD {:.2}%\n  Trade Stats     : {} trades | Win Rate {}% | Profit Factor {} | Expectancy {}\n  Monte Carlo ({}x): P5 ${:.2} | P50 ${:.2} | P95 ${:.2} | P95 DD {:.2}% | PoP {:.1}%",
         rep.symbol,
         rep.bars,
         rep.script_origin,
@@ -199,14 +200,14 @@ pub fn format_backtest_text(rep: &BacktestCliReport) -> String {
         m.final_equity,
         m.total_return_pct,
         m.total_fees,
-        m.sharpe_ratio,
-        m.sortino_ratio,
-        m.calmar_ratio,
+        ratio(m.sharpe_ratio),
+        ratio(m.sortino_ratio),
+        ratio(m.calmar_ratio),
         m.max_drawdown_pct,
         m.total_trades,
-        m.win_rate_pct,
-        m.profit_factor,
-        m.expectancy,
+        ratio(m.win_rate_pct),
+        ratio(m.profit_factor),
+        ratio(m.expectancy),
         mc.runs,
         mc.p5_final_equity,
         mc.p50_final_equity,

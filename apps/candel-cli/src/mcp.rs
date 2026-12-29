@@ -23,6 +23,7 @@ struct Backtest {
     pine_v5: Option<String>,
     initial_capital: Option<f64>,
     monte_carlo_runs: Option<usize>,
+    periods_per_year: Option<f64>,
 }
 fn schema(test: bool) -> Value {
     let mut fields = json!({
@@ -34,6 +35,7 @@ fn schema(test: bool) -> Value {
         fields["pine_v5"] = json!({"type":"string","minLength":1,"maxLength":dataset::MAX_SCRIPT,"description":"Supported Pine v5 subset. Mutually exclusive with script."});
         fields["initial_capital"] =
             json!({"type":"number","exclusiveMinimum":0,"maximum":1e15,"default":10000.0});
+        fields["periods_per_year"] = json!({"type":"number","minimum":1,"maximum":31557600,"description":"Explicit observation frequency for annualizing; omitted by default."});
         fields["monte_carlo_runs"] =
             json!({"type":"integer","minimum":0,"maximum":1000,"default":500});
     }
@@ -60,8 +62,11 @@ fn call(tool: &str, args: Value) -> Result<Value, String> {
                 dataset::label(a.symbol.as_deref())?,
                 a.script.as_deref(),
                 a.pine_v5.as_deref(),
-                a.initial_capital.unwrap_or(10000.0),
-                a.monte_carlo_runs.unwrap_or(500),
+                analysis::Assumptions {
+                    capital: a.initial_capital.unwrap_or(10000.0),
+                    runs: a.monte_carlo_runs.unwrap_or(500),
+                    periods_per_year: a.periods_per_year,
+                },
             )
         }
         _ => Err("Unknown tool.".into()),

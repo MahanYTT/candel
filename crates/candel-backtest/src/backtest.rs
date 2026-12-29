@@ -43,6 +43,9 @@ pub struct BacktestConfig {
     /// Number of seeded Monte Carlo bootstrap permutations (0 disables).
     pub monte_carlo_runs: usize,
     pub seed: u64,
+    /// A caller-supplied annual frequency, never inferred from a candle count or ticker.
+    #[serde(default)]
+    pub periods_per_year: Option<f64>,
 }
 
 impl Default for BacktestConfig {
@@ -58,6 +61,7 @@ impl Default for BacktestConfig {
             take_profit_pct: None,
             monte_carlo_runs: 500,
             seed: 20_260_501,
+            periods_per_year: None,
         }
     }
 }
@@ -74,6 +78,8 @@ pub struct ClosedTrade {
     pub quantity: f64,
     pub gross_pnl: f64,
     pub fees: f64,
+    pub entry_fee: f64,
+    pub exit_fee: f64,
     pub net_pnl: f64,
     pub return_pct: f64,
     pub exit_reason: String,
@@ -94,22 +100,27 @@ pub struct PerformanceMetrics {
     pub net_profit: f64,
     pub total_return_pct: f64,
     pub max_drawdown_pct: f64,
-    pub sharpe_ratio: f64,
-    pub sortino_ratio: f64,
-    pub calmar_ratio: f64,
-    pub profit_factor: f64,
-    pub win_rate_pct: f64,
+    pub periods_per_year: Option<f64>,
+    pub sharpe_per_observation: Option<f64>,
+    pub sortino_per_observation: Option<f64>,
+    pub return_over_max_drawdown: Option<f64>,
+    pub sharpe_ratio: Option<f64>,
+    pub sortino_ratio: Option<f64>,
+    pub calmar_ratio: Option<f64>,
+    pub profit_factor: Option<f64>,
+    pub win_rate_pct: Option<f64>,
     pub total_trades: usize,
     pub winning_trades: usize,
     pub losing_trades: usize,
-    pub avg_win: f64,
-    pub avg_loss: f64,
-    pub expectancy: f64,
+    pub breakeven_trades: usize,
+    pub avg_win: Option<f64>,
+    pub avg_loss: Option<f64>,
+    pub expectancy: Option<f64>,
     pub max_consecutive_losses: usize,
     pub total_fees: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MonteCarloSummary {
     pub runs: usize,
     pub p5_final_equity: f64,
@@ -122,6 +133,7 @@ pub struct MonteCarloSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BacktestReport {
     pub metrics: PerformanceMetrics,
+    #[serde(default, skip_serializing_if = "bootstrap_unavailable")]
     pub monte_carlo: MonteCarloSummary,
     pub trades: Vec<ClosedTrade>,
     pub equity_curve: Vec<EquityPoint>,
@@ -136,6 +148,10 @@ struct OpenPosition {
     entry_price: f64,
     quantity: f64,
     entry_fee: f64,
+}
+
+fn bootstrap_unavailable(value: &MonteCarloSummary) -> bool {
+    value.runs == 0
 }
 
 pub struct BacktestEngine;
@@ -167,18 +183,52 @@ impl BacktestEngine {
         if candles.len() < 2 {
             return Err(BacktestError::InsufficientData);
         }
-        if config.initial_capital <= 0.0 || !(0.0..=1.0).contains(&config.position_size_pct) {
-            return Err(BacktestError::InvalidConfig(
-                "initial_capital must be > 0 and position_size_pct in 0..=1".into(),
-            ));
+        if !config.initial_capital.is_finite()
+            || !(0.0..=1e15).contains(&config.initial_capital)
+            || config.initial_capital == 0.0
+            || !(0.0..=1.0).contains(&config.position_size_pct)
+            || !(0.0..=10_000.0).contains(&config.commission_bps)
+            || !config.slippage_bps.is_finite()
+            || !config.spread_bps.is_finite()
+            || config.slippage_bps < 0.
+            || config.spread_bps < 0.
+            || config.slippage_bps + config.spread_bps >= 10_000.
+            || [config.stop_loss_pct, config.take_profit_pct]
+                .into_iter()
+                .flatten()
+                .any(|x| !(0.0..1.0).contains(&x) || x == 0.0)
+            || config
+                .periods_per_year
+                .is_some_and(|x| !(1.0..=31_557_600.).contains(&x))
+            || config.monte_carlo_runs > 1000
+        {
+            return Err(BacktestError::InvalidConfig("Use valid capital, position fraction, costs, exits and optional annual frequency; bootstrap is limited to 1,000 runs.".into()));
         }
-
+        if candles.len() > 50_000
+            || candles
+                .windows(2)
+                .any(|p| p[0].timestamp_ns >= p[1].timestamp_ns)
+            || candles.iter().any(|c| {
+                c.low.0 <= 0
+                    || c.volume.0 < 0
+                    || c.low > c.open.min(c.close)
+                    || c.high < c.open.max(c.close)
+            })
+        {
+            return Err(BacktestError::InvalidConfig("Expected no more than 50,000 chronological, distinct observed OHLCV rows with valid prices and quantities.".into()));
+        }
         // Index signals by bar_index (keep last signal per bar if multiple fire on same bar)
         let mut signal_by_bar: Vec<Option<&TradeSignal>> = vec![None; candles.len()];
         for sig in signals {
-            if sig.bar_index < candles.len() {
-                signal_by_bar[sig.bar_index] = Some(sig);
+            if candles
+                .get(sig.bar_index)
+                .is_none_or(|bar| bar.timestamp_ns != sig.timestamp_ns)
+            {
+                return Err(BacktestError::InvalidConfig(
+                    "Signal index and timestamp must identify the same supplied candle.".into(),
+                ));
             }
+            signal_by_bar[sig.bar_index] = Some(sig);
         }
 
         let adverse_bps = (config.slippage_bps + config.spread_bps) / 10_000.0;
@@ -212,7 +262,7 @@ impl BacktestEngine {
                                 fee_rate,
                                 "Signal Exit",
                             );
-                            cash += trade.net_pnl + trade.entry_fee_refund();
+                            cash += trade.gross_pnl - trade.exit_fee;
                             total_fees += trade.fees;
                             trades.push(trade);
                         }
@@ -230,7 +280,7 @@ impl BacktestEngine {
                                     fee_rate,
                                     "Reverse to Long",
                                 );
-                                cash += trade.net_pnl + trade.entry_fee_refund();
+                                cash += trade.gross_pnl - trade.exit_fee;
                                 total_fees += trade.fees;
                                 trades.push(trade);
                             }
@@ -238,8 +288,9 @@ impl BacktestEngine {
                         if position.is_none() && cash > 0.0 {
                             let fill = open_px * (1.0 + adverse_bps);
                             let notional = cash * config.position_size_pct;
-                            let entry_fee = notional * fee_rate;
-                            let qty = (notional - entry_fee).max(0.0) / fill;
+                            let traded_notional = notional / (1.0 + fee_rate);
+                            let entry_fee = traded_notional * fee_rate;
+                            let qty = traded_notional / fill;
                             if qty > 0.0 {
                                 cash -= entry_fee;
                                 position = Some(OpenPosition {
@@ -266,7 +317,7 @@ impl BacktestEngine {
                                     fee_rate,
                                     "Reverse to Short",
                                 );
-                                cash += trade.net_pnl + trade.entry_fee_refund();
+                                cash += trade.gross_pnl - trade.exit_fee;
                                 total_fees += trade.fees;
                                 trades.push(trade);
                             }
@@ -274,8 +325,9 @@ impl BacktestEngine {
                         if position.is_none() && cash > 0.0 {
                             let fill = open_px * (1.0 - adverse_bps);
                             let notional = cash * config.position_size_pct;
-                            let entry_fee = notional * fee_rate;
-                            let qty = (notional - entry_fee).max(0.0) / fill;
+                            let traded_notional = notional / (1.0 + fee_rate);
+                            let entry_fee = traded_notional * fee_rate;
+                            let qty = traded_notional / fill;
                             if qty > 0.0 {
                                 cash -= entry_fee;
                                 position = Some(OpenPosition {
@@ -301,13 +353,15 @@ impl BacktestEngine {
                         PositionSide::Long => {
                             let stop_px = pos.entry_price * (1.0 - sl_pct);
                             if low_px <= stop_px {
-                                triggered = Some((stop_px * (1.0 - adverse_bps), "Stop Loss"));
+                                triggered =
+                                    Some((stop_px.min(open_px) * (1.0 - adverse_bps), "Stop Loss"));
                             }
                         }
                         PositionSide::Short => {
                             let stop_px = pos.entry_price * (1.0 + sl_pct);
                             if high_px >= stop_px {
-                                triggered = Some((stop_px * (1.0 + adverse_bps), "Stop Loss"));
+                                triggered =
+                                    Some((stop_px.max(open_px) * (1.0 + adverse_bps), "Stop Loss"));
                             }
                         }
                     }
@@ -333,7 +387,7 @@ impl BacktestEngine {
                 if let Some((fill, reason)) = triggered {
                     let pos = position.take().unwrap();
                     let trade = Self::close_trade(pos, i, bar.timestamp_ns, fill, fee_rate, reason);
-                    cash += trade.net_pnl + trade.entry_fee_refund();
+                    cash += trade.gross_pnl - trade.exit_fee;
                     total_fees += trade.fees;
                     trades.push(trade);
                 }
@@ -347,7 +401,7 @@ impl BacktestEngine {
                     PositionSide::Short => (p.entry_price - close_px) * p.quantity,
                 })
                 .unwrap_or(0.0);
-            let equity = (cash + unrealized).max(0.0);
+            let equity = cash + unrealized;
             if equity > peak_equity {
                 peak_equity = equity;
             }
@@ -382,16 +436,33 @@ impl BacktestEngine {
                 fee_rate,
                 "End of Test",
             );
-            cash += trade.net_pnl + trade.entry_fee_refund();
+            cash += trade.gross_pnl - trade.exit_fee;
             total_fees += trade.fees;
             trades.push(trade);
             if let Some(ep) = equity_curve.last_mut() {
-                ep.equity = cash.max(0.0);
+                ep.equity = cash;
             }
         }
 
-        let metrics =
-            Self::compute_metrics(config.initial_capital, &equity_curve, &trades, total_fees);
+        // The last liquidation includes its actual exit fee. Drawdowns must describe
+        // the equity points returned to the caller, including a possible short-side deficit.
+        let mut peak = config.initial_capital;
+        for point in &mut equity_curve {
+            if !point.equity.is_finite() {
+                return Err(BacktestError::InvalidConfig(
+                    "Simulation produced a nonfinite equity value".into(),
+                ));
+            }
+            peak = peak.max(point.equity);
+            point.drawdown_pct = 100.0 * (peak - point.equity) / peak;
+        }
+        let metrics = Self::compute_metrics(
+            config.initial_capital,
+            &equity_curve,
+            &trades,
+            total_fees,
+            config.periods_per_year,
+        );
         let monte_carlo = Self::run_monte_carlo(
             config.initial_capital,
             &trades,
@@ -447,6 +518,8 @@ impl BacktestEngine {
             quantity: pos.quantity,
             gross_pnl,
             fees: total_fee,
+            entry_fee: pos.entry_fee,
+            exit_fee,
             net_pnl,
             return_pct,
             exit_reason: reason.to_string(),
@@ -458,6 +531,7 @@ impl BacktestEngine {
         equity_curve: &[EquityPoint],
         trades: &[ClosedTrade],
         total_fees: f64,
+        periods_per_year: Option<f64>,
     ) -> PerformanceMetrics {
         let final_equity = equity_curve
             .last()
@@ -470,49 +544,20 @@ impl BacktestEngine {
             .map(|e| e.drawdown_pct)
             .fold(0.0_f64, f64::max);
 
-        // Bar-to-bar returns for Sharpe & Sortino
-        let mut bar_rets = Vec::with_capacity(equity_curve.len());
-        for w in equity_curve.windows(2) {
-            if w[0].equity > 0.0 {
-                bar_rets.push((w[1].equity - w[0].equity) / w[0].equity);
-            }
-        }
-        let mean_ret = if bar_rets.is_empty() {
-            0.0
-        } else {
-            bar_rets.iter().sum::<f64>() / bar_rets.len() as f64
-        };
-        let variance = if bar_rets.len() > 1 {
-            bar_rets.iter().map(|r| (r - mean_ret).powi(2)).sum::<f64>()
-                / (bar_rets.len() - 1) as f64
-        } else {
-            0.0
-        };
-        let std_dev = variance.sqrt();
-        let ann_factor = 252.0_f64.sqrt();
-        let sharpe_ratio = if std_dev > 1e-12 {
-            (mean_ret / std_dev) * ann_factor
-        } else {
-            0.0
-        };
-
-        let downside_var = if bar_rets.len() > 1 {
-            bar_rets.iter().map(|r| r.min(0.0).powi(2)).sum::<f64>() / (bar_rets.len() - 1) as f64
-        } else {
-            0.0
-        };
-        let downside_dev = downside_var.sqrt();
-        let sortino_ratio = if downside_dev > 1e-12 {
-            (mean_ret / downside_dev) * ann_factor
-        } else {
-            0.0
-        };
-
-        let calmar_ratio = if max_drawdown_pct > 1e-6 {
-            total_return_pct / max_drawdown_pct
-        } else {
-            0.0
-        };
+        let levels: Vec<f64> = equity_curve.iter().map(|p| p.equity).collect();
+        let (sharpe_per_observation, sortino_per_observation) =
+            crate::portfolio::risk_from_equity(&levels);
+        let annual = periods_per_year.map(f64::sqrt);
+        let sharpe_ratio = sharpe_per_observation.zip(annual).map(|(r, a)| r * a);
+        let sortino_ratio = sortino_per_observation.zip(annual).map(|(r, a)| r * a);
+        let return_over_max_drawdown = crate::portfolio::ratio(total_return_pct, max_drawdown_pct);
+        let annual_return = periods_per_year
+            .filter(|_| final_equity > 0.0 && levels.len() > 1 && levels.iter().all(|v| *v > 0.0))
+            .map(|p| {
+                ((final_equity / initial_capital).powf(p / (levels.len() - 1) as f64) - 1.0) * 100.0
+            })
+            .filter(|x| x.is_finite());
+        let calmar_ratio = annual_return.and_then(|r| crate::portfolio::ratio(r, max_drawdown_pct));
 
         let total_trades = trades.len();
         let mut winning_trades = 0usize;
@@ -527,41 +572,26 @@ impl BacktestEngine {
                 winning_trades += 1;
                 gross_wins += t.net_pnl;
                 cur_loss_streak = 0;
-            } else {
+            } else if t.net_pnl < 0.0 {
                 losing_trades += 1;
                 gross_losses += t.net_pnl.abs();
                 cur_loss_streak += 1;
                 max_consecutive_losses = max_consecutive_losses.max(cur_loss_streak);
+            } else {
+                cur_loss_streak = 0;
             }
         }
 
-        let profit_factor = if gross_losses > 1e-9 {
-            gross_wins / gross_losses
-        } else if gross_wins > 0.0 {
-            99.0
-        } else {
-            0.0
-        };
-        let win_rate_pct = if total_trades > 0 {
-            (winning_trades as f64 / total_trades as f64) * 100.0
-        } else {
-            0.0
-        };
-        let avg_win = if winning_trades > 0 {
-            gross_wins / winning_trades as f64
-        } else {
-            0.0
-        };
-        let avg_loss = if losing_trades > 0 {
-            gross_losses / losing_trades as f64
-        } else {
-            0.0
-        };
-        let expectancy = if total_trades > 0 {
-            trades.iter().map(|t| t.net_pnl).sum::<f64>() / total_trades as f64
-        } else {
-            0.0
-        };
+        let profit_factor = crate::portfolio::ratio(gross_wins, gross_losses);
+        let win_rate_pct =
+            crate::portfolio::ratio(winning_trades as f64 * 100.0, total_trades as f64);
+        let avg_win = crate::portfolio::ratio(gross_wins, winning_trades as f64);
+        let avg_loss = crate::portfolio::ratio(gross_losses, losing_trades as f64);
+        let expectancy = crate::portfolio::ratio(
+            trades.iter().map(|t| t.net_pnl).sum::<f64>(),
+            total_trades as f64,
+        );
+        let breakeven_trades = total_trades - winning_trades - losing_trades;
 
         PerformanceMetrics {
             initial_capital,
@@ -569,6 +599,10 @@ impl BacktestEngine {
             net_profit,
             total_return_pct,
             max_drawdown_pct,
+            periods_per_year,
+            sharpe_per_observation,
+            sortino_per_observation,
+            return_over_max_drawdown,
             sharpe_ratio,
             sortino_ratio,
             calmar_ratio,
@@ -577,6 +611,7 @@ impl BacktestEngine {
             total_trades,
             winning_trades,
             losing_trades,
+            breakeven_trades,
             avg_win,
             avg_loss,
             expectancy,
@@ -602,7 +637,20 @@ impl BacktestEngine {
             };
         }
 
-        let returns: Vec<f64> = trades.iter().map(|t| t.return_pct / 100.0).collect();
+        // A 10%-sized position cannot compound as though it used 100% of the account.
+        // Resample measured, net closed-trade changes relative to the equity actually at risk.
+        let mut balance = initial_capital;
+        let mut returns = Vec::with_capacity(trades.len());
+        for t in trades {
+            let Some(r) = crate::portfolio::ratio(t.net_pnl, balance) else {
+                return MonteCarloSummary::default();
+            };
+            balance += t.net_pnl;
+            if !balance.is_finite() || balance <= 0.0 {
+                return MonteCarloSummary::default();
+            }
+            returns.push(r);
+        }
         let n = returns.len();
         let mut rng = SplitMix64::new(seed);
         let mut finals = Vec::with_capacity(runs);
@@ -615,7 +663,10 @@ impl BacktestEngine {
             let mut max_dd = 0.0_f64;
             for _ in 0..n {
                 let idx = (rng.next_u64() as usize) % n;
-                eq = (eq * (1.0 + returns[idx])).max(0.0);
+                eq *= 1.0 + returns[idx];
+                if !eq.is_finite() {
+                    return MonteCarloSummary::default();
+                }
                 if eq > peak {
                     peak = eq;
                 }
@@ -646,24 +697,6 @@ impl BacktestEngine {
             p95_final_equity: pct(&finals, 0.95),
             p95_max_drawdown_pct: pct(&max_dds, 0.95),
             probability_of_profit_pct: (profitable as f64 / runs as f64) * 100.0,
-        }
-    }
-}
-
-impl ClosedTrade {
-    /// Since `entry_fee` was already deducted from `cash` on entry, refund it when adding `net_pnl`
-    /// (which already includes both entry and exit fees).
-    fn entry_fee_refund(&self) -> f64 {
-        let total_pnl_delta = self.gross_pnl - self.net_pnl;
-        // entry_fee + exit_fee == total_pnl_delta; entry_fee was subtracted at open
-        // We compute entry_fee symmetrically via ratio of entry vs exit notional:
-        let entry_n = self.entry_price * self.quantity;
-        let exit_n = self.exit_price * self.quantity;
-        let denom = entry_n + exit_n;
-        if denom > 0.0 {
-            total_pnl_delta * (entry_n / denom)
-        } else {
-            0.0
         }
     }
 }
@@ -733,6 +766,165 @@ mod tests {
         assert!(r1.monte_carlo.p50_final_equity <= r1.monte_carlo.p95_final_equity);
     }
 
+    fn flat_prices(px: &[f64]) -> Vec<Candle> {
+        px.iter()
+            .enumerate()
+            .map(|(i, &px)| {
+                let p = Price::from_f64(px);
+                Candle {
+                    timestamp_ns: i as i64 * 1_000_000_000,
+                    open: p,
+                    high: p,
+                    low: p,
+                    close: p,
+                    volume: Quantity::from_f64(100.),
+                }
+            })
+            .collect()
+    }
+    fn signal(i: usize, side: SignalSide, bars: &[Candle]) -> TradeSignal {
+        TradeSignal {
+            bar_index: i,
+            timestamp_ns: bars[i].timestamp_ns,
+            side,
+            reason: "isolated regression".into(),
+        }
+    }
+    fn exact_config() -> BacktestConfig {
+        BacktestConfig {
+            initial_capital: 1000.,
+            position_size_pct: 0.5,
+            commission_bps: 100.,
+            slippage_bps: 0.,
+            spread_bps: 0.,
+            monte_carlo_runs: 20,
+            ..BacktestConfig::default()
+        }
+    }
+    fn near(a: f64, b: f64) {
+        assert!((a - b).abs() < 1e-8, "{a} != {b}");
+    }
+    #[test]
+    fn exact_fractions_fees_and_bootstrap_reconcile_to_account_equity() {
+        let bars = flat_prices(&[100., 100., 110.]);
+        let cfg = exact_config();
+        let r = BacktestEngine::run_signals(&bars, &[signal(0, SignalSide::Long, &bars)], &cfg)
+            .unwrap();
+        let q = (500. / 1.01) / 100.;
+        let ef = q * 100. * 0.01;
+        let xf = q * 110. * 0.01;
+        let net = q * 10. - ef - xf;
+        let t = &r.trades[0];
+        near(t.entry_fee, ef);
+        near(t.exit_fee, xf);
+        near(t.net_pnl, net);
+        near(r.metrics.total_fees, ef + xf);
+        near(r.metrics.final_equity, 1000. + net);
+        near(r.monte_carlo.p50_final_equity, 1000. + net);
+        near(r.monte_carlo.p5_final_equity, 1000. + net);
+        assert!(r.metrics.profit_factor.is_none() && r.metrics.avg_loss.is_none());
+        assert!(r.metrics.sharpe_per_observation.is_some() && r.metrics.sharpe_ratio.is_none());
+        let annual = BacktestEngine::run_signals(
+            &bars,
+            &[signal(0, SignalSide::Long, &bars)],
+            &BacktestConfig {
+                periods_per_year: Some(4.),
+                ..cfg
+            },
+        )
+        .unwrap();
+        near(
+            annual.metrics.sharpe_ratio.unwrap(),
+            r.metrics.sharpe_per_observation.unwrap() * 2.,
+        );
+    }
+    #[test]
+    fn flat_no_trades_and_breakeven_are_distinct_from_missing() {
+        let b = flat_prices(&[100., 100., 100.]);
+        let cf = BacktestConfig {
+            commission_bps: 0.,
+            ..exact_config()
+        };
+        let r = BacktestEngine::run_signals(&b, &[], &cf).unwrap();
+        assert_eq!(r.metrics.total_trades, 0);
+        assert!(
+            r.metrics.win_rate_pct.is_none()
+                && r.metrics.profit_factor.is_none()
+                && r.metrics.sharpe_per_observation.is_none()
+        );
+        assert_eq!(r.monte_carlo.runs, 0);
+        let r = BacktestEngine::run_signals(&b, &[signal(0, SignalSide::Long, &b)], &cf).unwrap();
+        assert_eq!(
+            (
+                r.metrics.breakeven_trades,
+                r.metrics.losing_trades,
+                r.metrics.winning_trades
+            ),
+            (1, 0, 0)
+        );
+        assert_eq!(r.metrics.win_rate_pct, Some(0.));
+        let r =
+            BacktestEngine::run_signals(&b, &[signal(0, SignalSide::Long, &b)], &exact_config())
+                .unwrap();
+        near(
+            r.equity_curve.last().unwrap().drawdown_pct,
+            r.metrics.max_drawdown_pct,
+        );
+        near(
+            r.metrics.max_drawdown_pct,
+            (1000. - r.metrics.final_equity) / 10.,
+        );
+    }
+    #[test]
+    fn price_gaps_and_unbounded_short_losses_are_not_erased() {
+        let b = flat_prices(&[100., 100., 60.]);
+        let cf = BacktestConfig {
+            commission_bps: 0.,
+            stop_loss_pct: Some(0.1),
+            ..exact_config()
+        };
+        let r = BacktestEngine::run_signals(&b, &[signal(0, SignalSide::Long, &b)], &cf).unwrap();
+        near(r.trades[0].exit_price, 60.);
+        assert_eq!(r.trades[0].exit_reason, "Stop Loss");
+        near(r.metrics.final_equity, 800.);
+        let b = flat_prices(&[100., 100., 300., 300.]);
+        let cf = BacktestConfig {
+            position_size_pct: 1.,
+            commission_bps: 0.,
+            ..exact_config()
+        };
+        let r = BacktestEngine::run_signals(&b, &[signal(0, SignalSide::Short, &b)], &cf).unwrap();
+        near(r.metrics.final_equity, -1000.);
+        near(r.metrics.max_drawdown_pct, 200.);
+        assert!(r.metrics.sharpe_per_observation.is_none());
+        assert_eq!(r.monte_carlo.runs, 0);
+    }
+    #[test]
+    fn invalid_assumptions_observations_and_unmatched_signals_are_rejected() {
+        let b = flat_prices(&[100., 100., 120.]);
+        for cfg in [
+            BacktestConfig {
+                commission_bps: f64::NAN,
+                ..exact_config()
+            },
+            BacktestConfig {
+                periods_per_year: Some(0.),
+                ..exact_config()
+            },
+            BacktestConfig {
+                monte_carlo_runs: 1001,
+                ..exact_config()
+            },
+        ] {
+            assert!(BacktestEngine::run_signals(&b, &[], &cfg).is_err());
+        }
+        let mut dup = b.clone();
+        dup[1].timestamp_ns = dup[0].timestamp_ns;
+        assert!(BacktestEngine::run_signals(&dup, &[], &exact_config()).is_err());
+        let mut sig = signal(0, SignalSide::Long, &b);
+        sig.timestamp_ns += 1;
+        assert!(BacktestEngine::run_signals(&b, &[sig], &exact_config()).is_err());
+    }
     #[test]
     fn signals_execute_on_next_bar_open_without_lookahead() {
         let candles = wave_candles(20);

@@ -17,7 +17,7 @@ Candel | local market-data inspection and historical simulation
 
   candel inspect --csv <file> [--symbol <label>] [--json]
   candel backtest --csv <file> [--symbol <label>] [--script <file> | --pine <file>]
-                  [--capital <amount>] [--monte-carlo-runs <0..1000>] [--json]
+                  [--capital <amount>] [--monte-carlo-runs <0..1000>] [--periods-per-year <frequency>] [--json]
   candel mcp
   candel wasm init <name> [--dir <new-directory>] [--json]
   candel wasm verify <file.wasm> | --builtin [--bars <1..10000>] [--fuel <1..1000000>] [--json]
@@ -116,7 +116,7 @@ fn execute(args: &[String]) -> Result<String, String> {
         "inspect" | "backtest" => {
             if args.len()==2 && matches!(args[1].as_str(),"--help"|"-h") {return Ok(HELP.into());}
             let mut allowed=vec!["--csv", "--symbol"];
-            if command=="backtest" {allowed.extend(["--script","--pine","--capital","--monte-carlo-runs"]);}
+            if command=="backtest" {allowed.extend(["--script","--pine","--capital","--monte-carlo-runs","--periods-per-year"]);}
             let f=Flags::parse(&args[1..],&allowed,&["--json"])?;
             f.exact_positionals(0)?;
             let path=f.get("--csv").ok_or("Supply --csv <file>. Candel does not generate market history for a ticker.")?;
@@ -133,7 +133,7 @@ fn execute(args: &[String]) -> Result<String, String> {
                 let s=f.get("--script").map(|p|dataset::read_text(Path::new(p), dataset::MAX_SCRIPT)).transpose()?;
                 let p=f.get("--pine").map(|p|dataset::read_text(Path::new(p), dataset::MAX_SCRIPT)).transpose()?;
                 let value=analysis::backtest(&data,"local_csv",label,s.as_deref(),p.as_deref(),
-                    f.number("--capital",10000.0)?,f.number("--monte-carlo-runs",500)?)?;
+                    analysis::Assumptions{capital:f.number("--capital",10000.0)?,runs:f.number("--monte-carlo-runs",500)?,periods_per_year:f.get("--periods-per-year").map(|v|v.parse::<f64>().map_err(|_|"Invalid --periods-per-year".to_owned())).transpose()?})?;
                 display(value,|v|format!(
                     "Historical simulation on {} local CSV bars; strategy: {}.\n{} closed trades | Return {:.2}% | Maximum drawdown {:.2}%.\nNo orders placed. Inputs and currency are unverified.",
                     v["data"]["bars"],v["strategy"].as_str().unwrap(),v["metrics"]["closed_trades"],

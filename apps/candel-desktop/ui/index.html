@@ -609,7 +609,7 @@
                   <div class="kpi-card"><div class="kpi-lbl">Net Profit</div><div class="kpi-val mono" id="kpiNetProfit">—</div></div>
                   <div class="kpi-card"><div class="kpi-lbl">Win Rate</div><div class="kpi-val mono" id="kpiWinRate">—</div></div>
                   <div class="kpi-card"><div class="kpi-lbl">Profit Factor</div><div class="kpi-val mono" id="kpiPf">—</div></div>
-                  <div class="kpi-card"><div class="kpi-lbl">Sharpe Ratio</div><div class="kpi-val mono" id="kpiSharpe">—</div></div>
+                  <div class="kpi-card"><div class="kpi-lbl">Sharpe / observation</div><div class="kpi-val mono" id="kpiSharpe">—</div></div>
                   <div class="kpi-card"><div class="kpi-lbl">Max Drawdown</div><div class="kpi-val mono" id="kpiDd">—</div></div>
                   <div class="kpi-card"><div class="kpi-lbl">Monte Carlo Profit Prob</div><div class="kpi-val mono" id="kpiMc">—</div></div>
                 </div>
@@ -653,7 +653,7 @@
                     <input type="text" id="quantWorkerUrlInput" class="text-input mono" style="height:25px;font-size:10.5px;" placeholder="LAN daemon URL (blank = local rayon)" />
                     <div style="display:flex;gap:4px;">
                       <button type="button" class="tb-btn is-expressive" id="runQuantSweepBtn" style="flex:1.2;height:27px;font-size:11px;">Run Sweep</button>
-                      <button type="button" class="tb-btn" id="applySweepWinnerBtn" style="flex:1;height:27px;background:var(--fill);font-size:10.5px;" title="Inject 8-Neighbor Plateau Optimal Script into Editor">Apply ★</button>
+                      <button type="button" class="tb-btn" id="applySweepWinnerBtn" style="flex:1;height:27px;background:var(--fill);font-size:10.5px;" title="Use the highest-ranked in-sample script">Apply ★</button>
                     </div>
                   </div>
 
@@ -702,7 +702,7 @@
                     <div class="heatmap-stage">
                       <canvas id="sweepHeatmapCanvas"></canvas>
                       <div class="heatmap-footer mono" id="sweepCellDetailText">
-                        Click "Run Sweep" to evaluate 100+ parameter combinations across multi-core rayon threads with 8-neighbor plateau scoring, DSR &amp; CPCV.
+                        Run the selected parameter grid on the supplied data. Neighborhood scores are in-sample only; DSR, CPCV and the probability of overfitting are not computed.
                       </div>
                     </div>
                   </div>

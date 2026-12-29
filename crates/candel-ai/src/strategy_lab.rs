@@ -34,8 +34,8 @@ pub struct CandidateEvaluation {
     pub source: String,
     pub in_sample: PerformanceMetrics,
     pub out_of_sample: PerformanceMetrics,
-    /// Out-of-sample return / max(abs(in-sample return), 1.0) — detects curve-fitting.
-    pub walk_forward_ratio: f64,
+    /// Test return divided by absolute training return when defined. Not a probability.
+    pub walk_forward_ratio: Option<f64>,
     pub passed_walk_forward: bool,
     pub composite_score: f64,
 }
@@ -46,6 +46,7 @@ pub struct StrategyLabReport {
     pub candidates: Vec<CandidateEvaluation>,
     pub train_bars: usize,
     pub test_bars: usize,
+    pub selection_basis: String,
 }
 
 /// Self-evolving strategy lab: generates candidate strategies, compiles & backtests
@@ -102,6 +103,8 @@ signal_short(close < lo[1], "20-bar low breakdown")"##,
                 candidates: Vec::new(),
                 train_bars: candles.len(),
                 test_bars: 0,
+                selection_basis:
+                    "Insufficient observations for a separate training and test period".into(),
             };
         }
 
@@ -131,14 +134,16 @@ signal_short(close < lo[1], "20-bar low breakdown")"##,
 
             let is_ret = is_rep.metrics.total_return_pct;
             let oos_ret = oos_rep.metrics.total_return_pct;
-            let wf_ratio = oos_ret / is_ret.abs().max(1.0);
+            let wf_ratio = if is_ret.abs() > 1e-12 {
+                Some(oos_ret / is_ret.abs())
+            } else {
+                None
+            };
             let passed = oos_rep.metrics.total_trades >= config.min_oos_trades
                 && oos_rep.metrics.max_drawdown_pct < 35.0;
 
-            let composite_score = (oos_rep.metrics.sharpe_ratio * 2.0) + (oos_ret * 0.25)
-                - (oos_rep.metrics.max_drawdown_pct * 0.15)
-                + (is_rep.metrics.sharpe_ratio * 0.5);
-
+            // Select on the training data alone; test outcomes cannot change who was selected.
+            let composite_score = is_ret - is_rep.metrics.max_drawdown_pct;
             evaluated.push(CandidateEvaluation {
                 name: name.into(),
                 source: source.into(),
@@ -151,13 +156,17 @@ signal_short(close < lo[1], "20-bar low breakdown")"##,
         }
 
         evaluated.sort_by(|a, b| b.composite_score.total_cmp(&a.composite_score));
-        let winner = evaluated.first().cloned();
+        let winner = evaluated
+            .iter()
+            .find(|c| c.in_sample.total_trades > 0)
+            .cloned();
 
         StrategyLabReport {
             winner,
             candidates: evaluated,
             train_bars: train.len(),
             test_bars: test.len(),
+            selection_basis:"Ranked on the training return percentage minus training peak drawdown percentage; at least one training trade required for a selection. The separate test period was not used for ranking.".into(),
         }
     }
 }
@@ -167,6 +176,40 @@ mod tests {
     use super::*;
     use candel_core::generate_synthetic_candles;
 
+    #[test]
+    fn held_out_prices_cannot_choose_the_training_winner() {
+        let original = generate_synthetic_candles(240, 100., 60);
+        let cfg = StrategyLabConfig::default();
+        let a = StrategyLab::evolve(&original, &cfg);
+        let mut changed = original.clone();
+        for (i, c) in changed[a.train_bars..].iter_mut().enumerate() {
+            let v = candel_core::Price::from_f64(if i % 2 == 0 { 101. } else { 65. });
+            c.high = v;
+            c.low = v;
+            c.open = v;
+            c.close = v;
+        }
+        let b = StrategyLab::evolve(&changed, &cfg);
+        assert_eq!(
+            a.winner.as_ref().unwrap().name,
+            b.winner.as_ref().unwrap().name
+        );
+        assert_eq!(
+            a.candidates
+                .iter()
+                .map(|c| (&c.name, c.composite_score))
+                .collect::<Vec<_>>(),
+            b.candidates
+                .iter()
+                .map(|c| (&c.name, c.composite_score))
+                .collect::<Vec<_>>()
+        );
+        assert!(a
+            .candidates
+            .iter()
+            .zip(&b.candidates)
+            .any(|(x, y)| x.out_of_sample.total_return_pct != y.out_of_sample.total_return_pct));
+    }
     #[test]
     fn strategy_lab_evaluates_and_ranks_candidates_walk_forward() {
         let candles = generate_synthetic_candles(240, 100.0, 60);

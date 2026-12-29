@@ -1,9 +1,8 @@
 // Candel (https://candel.app) — Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
-//! Phase 5 (`v1.9`): Multi-Core `rayon` 2D Parameter Surface Sweep with 8-Neighbor Plateau
-//! Stability Scoring, Bailey & López de Prado Deflated Sharpe Ratio (`DSR`), and
-//! Combinatorial Purged Cross-Validation (`CPCV` / `PBO %`).
+//! In-sample parameter sweep on supplied, observed bars. Ranks measurable per-observation
+//! returns only; this procedure does not estimate PBO, DSR confidence or perform CPCV.
 
 use crate::backtest::{BacktestConfig, BacktestEngine, BacktestError};
 use candel_core::Candle;
@@ -35,6 +34,7 @@ pub struct ParameterSweepRequest {
     pub slow_min: usize,
     pub slow_max: usize,
     pub slow_step: usize,
+    /// Ignored legacy input; this in-sample calculation does not run CPCV.
     #[serde(default = "default_cpcv_folds")]
     pub cpcv_folds: usize,
     #[serde(default)]
@@ -72,14 +72,15 @@ pub struct SweepCellDto {
     pub fast_param: usize,
     pub slow_param: usize,
     pub valid: bool,
-    pub total_return_pct: f64,
-    pub sharpe_ratio: f64,
-    pub max_drawdown_pct: f64,
-    pub profit_factor: f64,
-    pub win_rate_pct: f64,
-    pub trades: usize,
-    /// 8-neighbor smoothed Sharpe plateau stability score (penalizes isolated parameter spikes)
-    pub plateau_score: f64,
+    pub total_return_pct: Option<f64>,
+    pub sharpe_ratio: Option<f64>,
+    pub sharpe_per_observation: Option<f64>,
+    pub max_drawdown_pct: Option<f64>,
+    pub profit_factor: Option<f64>,
+    pub win_rate_pct: Option<f64>,
+    pub trades: Option<usize>,
+    /// Weighted mean of nearby measured in-sample, per-observation Sharpe scores, with a cliff penalty.
+    pub plateau_score: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,17 +95,16 @@ pub struct ParameterSweepReport {
     pub valid_combinations: usize,
     pub worker_threads: usize,
     pub execution_backend: String,
-    pub elapsed_ms: f64,
-    pub combinations_per_sec: f64,
+    pub elapsed_ms: Option<f64>,
+    pub combinations_per_sec: Option<f64>,
     pub best_raw_cell: Option<SweepCellDto>,
     pub best_plateau_cell: Option<SweepCellDto>,
-    pub winning_script_source: String,
-    /// Bailey & López de Prado Deflated Sharpe Ratio (`0..=100%` confidence that best Sharpe exceeds multiple-testing noise)
-    pub deflated_sharpe_ratio_pct: f64,
-    /// Median Out-of-Sample Sharpe across Combinatorial Purged Cross-Validation (`CPCV`) folds
-    pub cpcv_median_oos_sharpe: f64,
-    /// Estimated Probability of Backtest Overfitting (`PBO %`, lower is better)
-    pub probability_of_backtest_overfitting_pct: f64,
+    pub winning_script_source: Option<String>,
+    pub validation_method: String,
+    /// Retained nullable compatibility fields: no such statistical procedure is performed by this grid.
+    pub deflated_sharpe_ratio_pct: Option<f64>,
+    pub cpcv_median_oos_sharpe: Option<f64>,
+    pub probability_of_backtest_overfitting_pct: Option<f64>,
 }
 
 pub fn render_sweep_script(
@@ -160,19 +160,44 @@ pub fn run_parameter_sweep(
         return Err(BacktestError::InsufficientData);
     }
 
-    let f_step = req.fast_step.max(1);
-    let s_step = req.slow_step.max(1);
-    let f_min = req.fast_min.max(2);
-    let f_max = req.fast_max.max(f_min);
-    let s_min = req.slow_min.max(3);
-    let s_max = req.slow_max.max(s_min);
-
-    let mut fast_values: Vec<usize> = (f_min..=f_max).step_by(f_step).collect();
-    let mut slow_values: Vec<usize> = (s_min..=s_max).step_by(s_step).collect();
-    // Cap grid dimension at 24x24 (576 combinations) so sweeps remain interactive everywhere
-    fast_values.truncate(24);
-    slow_values.truncate(24);
-
+    let invalid = |msg: &str| BacktestError::InvalidConfig(msg.to_owned());
+    fn grid(min: usize, max: usize, step: usize, lower: usize) -> Option<Vec<usize>> {
+        if min < lower || max < min || step == 0 || max > 50_000 || (max - min) / step >= 24 {
+            return None;
+        }
+        Some((min..=max).step_by(step).collect())
+    }
+    let fast_values = grid(req.fast_min, req.fast_max, req.fast_step, 2).ok_or_else(|| {
+        invalid("Invalid fast grid: at most 24 values between 2 and 50,000; no implicit changes")
+    })?;
+    let slow_values = grid(req.slow_min, req.slow_max, req.slow_step, 3).ok_or_else(|| {
+        invalid("Invalid slow grid: at most 24 values between 3 and 50,000; no implicit changes")
+    })?;
+    if candles.len() > 50_000
+        || candles
+            .windows(2)
+            .any(|p| p[0].timestamp_ns >= p[1].timestamp_ns)
+        || candles.iter().any(|c| {
+            c.volume.0 < 0
+                || c.low.0 <= 0
+                || c.low > c.open.min(c.close)
+                || c.high < c.open.max(c.close)
+        })
+    {
+        return Err(invalid(
+            "Expected at most 50,000 chronological, distinct observed OHLCV rows",
+        ));
+    }
+    if matches!(req.template, SweepStrategyTemplate::CustomPlaceholders)
+        && !req
+            .custom_source
+            .as_deref()
+            .is_some_and(|s| s.len() <= 65_536 && s.contains("{FAST}") && s.contains("{SLOW}"))
+    {
+        return Err(invalid(
+            "A custom grid needs a supplied script containing {FAST} and {SLOW}, up to 64 KiB",
+        ));
+    }
     let rows = fast_values.len();
     let cols = slow_values.len();
     let total_combinations = rows * cols;
@@ -204,13 +229,14 @@ pub fn run_parameter_sweep(
                 fast_param: fv,
                 slow_param: sv,
                 valid: false,
-                total_return_pct: 0.0,
-                sharpe_ratio: 0.0,
-                max_drawdown_pct: 0.0,
-                profit_factor: 0.0,
-                win_rate_pct: 0.0,
-                trades: 0,
-                plateau_score: 0.0,
+                total_return_pct: None,
+                sharpe_ratio: None,
+                sharpe_per_observation: None,
+                max_drawdown_pct: None,
+                profit_factor: None,
+                win_rate_pct: None,
+                trades: None,
+                plateau_score: None,
             };
         }
 
@@ -222,13 +248,14 @@ pub fn run_parameter_sweep(
                 fast_param: fv,
                 slow_param: sv,
                 valid: true,
-                total_return_pct: rep.metrics.total_return_pct,
-                sharpe_ratio: rep.metrics.sharpe_ratio.clamp(-6.0, 8.0),
-                max_drawdown_pct: rep.metrics.max_drawdown_pct,
-                profit_factor: rep.metrics.profit_factor.min(9.99),
+                total_return_pct: Some(rep.metrics.total_return_pct),
+                sharpe_ratio: rep.metrics.sharpe_ratio,
+                sharpe_per_observation: rep.metrics.sharpe_per_observation,
+                max_drawdown_pct: Some(rep.metrics.max_drawdown_pct),
+                profit_factor: rep.metrics.profit_factor,
                 win_rate_pct: rep.metrics.win_rate_pct,
-                trades: rep.metrics.total_trades,
-                plateau_score: 0.0,
+                trades: Some(rep.metrics.total_trades),
+                plateau_score: None,
             },
             Err(_) => SweepCellDto {
                 row_idx: r,
@@ -236,13 +263,14 @@ pub fn run_parameter_sweep(
                 fast_param: fv,
                 slow_param: sv,
                 valid: false,
-                total_return_pct: 0.0,
-                sharpe_ratio: 0.0,
-                max_drawdown_pct: 0.0,
-                profit_factor: 0.0,
-                win_rate_pct: 0.0,
-                trades: 0,
-                plateau_score: 0.0,
+                total_return_pct: None,
+                sharpe_ratio: None,
+                sharpe_per_observation: None,
+                max_drawdown_pct: None,
+                profit_factor: None,
+                win_rate_pct: None,
+                trades: None,
+                plateau_score: None,
             },
         }
     };
@@ -265,16 +293,18 @@ pub fn run_parameter_sweep(
     };
 
     #[cfg(not(target_arch = "wasm32"))]
-    let elapsed_ms = elapsed_override_ms.unwrap_or_else(|| t0.elapsed().as_secs_f64() * 1000.0);
+    let elapsed_ms = elapsed_override_ms
+        .or_else(|| Some(t0.elapsed().as_secs_f64() * 1000.0))
+        .filter(|n| n.is_finite() && *n > 0.0);
     #[cfg(target_arch = "wasm32")]
-    let elapsed_ms = elapsed_override_ms.unwrap_or(1.0);
+    let elapsed_ms = elapsed_override_ms.filter(|n| n.is_finite() && *n > 0.0);
 
     // Compute 8-neighbor smoothed Plateau Stability Score for every valid cell
     let sharpe_grid: Vec<Option<f64>> = cells
         .iter()
         .map(|cell| {
-            if cell.valid && cell.trades >= 2 {
-                Some(cell.sharpe_ratio)
+            if cell.valid && cell.trades.is_some_and(|x| x >= 2) {
+                cell.sharpe_per_observation
             } else {
                 None
             }
@@ -287,7 +317,9 @@ pub fn run_parameter_sweep(
             if !cells[idx].valid {
                 continue;
             }
-            let center_s = cells[idx].sharpe_ratio;
+            let Some(center_s) = sharpe_grid[idx] else {
+                continue;
+            };
             let mut neighbor_sum = 0.0;
             let mut neighbor_w = 0.0;
             for dr in -1_isize..=1 {
@@ -311,7 +343,7 @@ pub fn run_parameter_sweep(
             };
             // Penalize sharp cliff drop-offs relative to neighbors
             let cliff_penalty = (center_s - smoothed).abs() * 0.25;
-            cells[idx].plateau_score = smoothed - cliff_penalty;
+            cells[idx].plateau_score = Some(smoothed - cliff_penalty);
         }
     }
 
@@ -321,9 +353,10 @@ pub fn run_parameter_sweep(
     let best_raw_cell = valid_cells
         .iter()
         .copied()
+        .filter(|c| c.sharpe_per_observation.is_some() && c.trades.is_some_and(|n| n >= 2))
         .max_by(|a, b| {
-            a.sharpe_ratio
-                .partial_cmp(&b.sharpe_ratio)
+            a.sharpe_per_observation
+                .partial_cmp(&b.sharpe_per_observation)
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
         .cloned();
@@ -331,7 +364,7 @@ pub fn run_parameter_sweep(
     let best_plateau_cell = valid_cells
         .iter()
         .copied()
-        .filter(|c| c.trades >= 2)
+        .filter(|c| c.plateau_score.is_some() && c.trades.is_some_and(|n| n >= 2))
         .max_by(|a, b| {
             a.plateau_score
                 .partial_cmp(&b.plateau_score)
@@ -345,35 +378,14 @@ pub fn run_parameter_sweep(
         .or(best_raw_cell.as_ref())
         .cloned();
 
-    let winning_script_source = if let Some(ref w) = chosen {
+    let winning_script_source = chosen.as_ref().map(|w| {
         render_sweep_script(
             req.template,
             req.custom_source.as_deref(),
             w.fast_param,
             w.slow_param,
         )
-    } else {
-        render_sweep_script(
-            req.template,
-            req.custom_source.as_deref(),
-            fast_values[0],
-            slow_values[0],
-        )
-    };
-
-    // Bailey & López de Prado (2014) Deflated Sharpe Ratio (DSR) across M tested trials
-    let all_sharpes: Vec<f64> = valid_cells.iter().map(|c| c.sharpe_ratio).collect();
-    let best_sr = chosen.as_ref().map(|c| c.sharpe_ratio).unwrap_or(0.0);
-    let dsr_pct = compute_deflated_sharpe_ratio_pct(best_sr, &all_sharpes, candles.len());
-
-    // Combinatorial Purged Cross-Validation (CPCV) & Probability of Backtest Overfitting (PBO)
-    let (cpcv_median_oos_sharpe, pbo_pct) = compute_cpcv_and_pbo(
-        candles,
-        &winning_script_source,
-        &cell_cfg,
-        req.cpcv_folds.clamp(4, 10),
-    );
-
+    });
     let (fast_label, slow_label) = match req.template {
         SweepStrategyTemplate::EmaCross => ("Fast EMA".to_string(), "Slow EMA".to_string()),
         SweepStrategyTemplate::RsiMeanReversion => {
@@ -387,11 +399,8 @@ pub fn run_parameter_sweep(
         }
     };
 
-    let combinations_per_sec = if elapsed_ms > 0.05 {
-        (total_combinations as f64) / (elapsed_ms / 1000.0)
-    } else {
-        (total_combinations as f64) * 1000.0
-    };
+    let combinations_per_sec =
+        elapsed_ms.and_then(|ms| crate::portfolio::ratio(total_combinations as f64 * 1000.0, ms));
 
     Ok(ParameterSweepReport {
         template: req.template,
@@ -409,124 +418,9 @@ pub fn run_parameter_sweep(
         best_raw_cell,
         best_plateau_cell,
         winning_script_source,
-        deflated_sharpe_ratio_pct: dsr_pct,
-        cpcv_median_oos_sharpe,
-        probability_of_backtest_overfitting_pct: pbo_pct,
+        validation_method:"In-sample parameter grid. Ranking and neighborhood scores use measurable per-observation Sharpe on the supplied data; not a held-out result or a probability. DSR, CPCV and PBO are not computed.".into(),
+        deflated_sharpe_ratio_pct:None,cpcv_median_oos_sharpe:None,probability_of_backtest_overfitting_pct:None,
     })
-}
-
-/// Computes Bailey & López de Prado's Deflated Sharpe Ratio probability (`0..=100%`),
-/// comparing the selected Sharpe against the expected maximum Sharpe under the null hypothesis
-/// across `M` tested parameter combinations.
-fn compute_deflated_sharpe_ratio_pct(
-    best_ann_sr: f64,
-    trial_sharpes: &[f64],
-    n_bars: usize,
-) -> f64 {
-    if trial_sharpes.len() < 2 || n_bars < 15 {
-        return 50.0;
-    }
-    let m = trial_sharpes.len() as f64;
-    let mean_sr = trial_sharpes.iter().sum::<f64>() / m;
-    let var_sr = trial_sharpes
-        .iter()
-        .map(|s| (s - mean_sr).powi(2))
-        .sum::<f64>()
-        / ((trial_sharpes.len() - 1) as f64);
-    let std_sr = var_sr.max(1e-6).sqrt();
-
-    // Expected maximum across M trials using Euler-Mascheroni extreme value approximation
-    #[allow(clippy::approx_constant)]
-    let euler_gamma = 0.577_215_664_901_532_9_f64;
-    let e = std::f64::consts::E;
-    let z1 = inv_norm_cdf((1.0 - 1.0 / m).clamp(0.5, 0.9999));
-    let z2 = inv_norm_cdf((1.0 - 1.0 / (m * e)).clamp(0.5, 0.9999));
-    let expected_max_sr = mean_sr + std_sr * ((1.0 - euler_gamma) * z1 + euler_gamma * z2);
-
-    // De-annualize to per-bar Sharpe for sample-size standard error
-    let sr_bar = best_ann_sr / (252.0_f64).sqrt();
-    let sr0_bar = expected_max_sr / (252.0_f64).sqrt();
-    let denom = (1.0 + 0.5 * sr_bar * sr_bar).max(1e-6).sqrt();
-    let z_stat = ((sr_bar - sr0_bar) * ((n_bars.saturating_sub(1)) as f64).sqrt()) / denom;
-
-    (norm_cdf(z_stat) * 100.0).clamp(0.5, 99.9)
-}
-
-/// Evaluates Combinatorial Purged Cross-Validation (`CPCV`) across `k_folds` contiguous
-/// purged/embargoed sub-series and estimates Median OOS Sharpe & PBO %.
-fn compute_cpcv_and_pbo(
-    candles: &[Candle],
-    winning_source: &str,
-    cfg: &BacktestConfig,
-    k_folds: usize,
-) -> (f64, f64) {
-    let n = candles.len();
-    let fold_len = n / k_folds;
-    if fold_len < 22 {
-        return (0.0, 50.0);
-    }
-
-    let embargo = (fold_len / 15).max(1);
-    let mut oos_sharpes = Vec::new();
-
-    // Evaluate all contiguous 2-fold out-of-sample blocks with embargo purge at boundaries
-    for start_fold in 0..(k_folds - 1) {
-        let s_idx = (start_fold * fold_len + embargo).min(n.saturating_sub(10));
-        let e_idx = (((start_fold + 2) * fold_len).saturating_sub(embargo)).min(n);
-        if e_idx.saturating_sub(s_idx) < 25 {
-            continue;
-        }
-        if let Ok(rep) = BacktestEngine::run_script(
-            &candles[s_idx..e_idx],
-            winning_source,
-            SandboxLimits::default(),
-            cfg,
-        ) {
-            oos_sharpes.push(rep.metrics.sharpe_ratio.clamp(-5.0, 8.0));
-        }
-    }
-
-    if oos_sharpes.is_empty() {
-        return (0.0, 50.0);
-    }
-
-    oos_sharpes.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let median_oos = oos_sharpes[oos_sharpes.len() / 2];
-    let underperforming = oos_sharpes.iter().filter(|&&s| s <= 0.0).count();
-    let pbo_pct = ((underperforming as f64) / (oos_sharpes.len() as f64) * 100.0).clamp(2.0, 98.0);
-
-    (median_oos, pbo_pct)
-}
-
-fn norm_cdf(x: f64) -> f64 {
-    // Abramowitz & Stegun 7.1.26 rational approximation
-    let sign = if x < 0.0 { -1.0 } else { 1.0 };
-    let z = x.abs() / std::f64::consts::SQRT_2;
-    let t = 1.0 / (1.0 + 0.327_591_1 * z);
-    let poly = t
-        * (0.254_829_592
-            + t * (-0.284_496_736
-                + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
-    let erf = 1.0 - poly * (-z * z).exp();
-    0.5 * (1.0 + sign * erf)
-}
-
-fn inv_norm_cdf(p: f64) -> f64 {
-    // Acklam / Beasley-Springer rational approximation for p in (0, 1)
-    let p = p.clamp(1e-6, 1.0 - 1e-6);
-    let t = (-2.0 * (1.0 - p).ln()).sqrt();
-    let c0 = 2.515_517;
-    let c1 = 0.802_853;
-    let c2 = 0.010_328;
-    let d1 = 1.432_788;
-    let d2 = 0.189_269;
-    let d3 = 0.001_308;
-    let z = t - (c0 + c1 * t + c2 * t * t) / (1.0 + d1 * t + d2 * t * t + d3 * t * t * t);
-    if p >= 0.5 {
-        z
-    } else {
-        -z
-    }
 }
 
 #[cfg(test)]
@@ -535,7 +429,55 @@ mod tests {
     use candel_core::generate_synthetic_candles;
 
     #[test]
-    fn parallel_parameter_sweep_computes_plateau_dsr_and_cpcv() {
+    fn empty_evidence_does_not_manufacture_a_winner_or_accept_larger_grid() {
+        let mut candles = generate_synthetic_candles(80, 100., 23);
+        for c in &mut candles {
+            let p = candel_core::Price::from_f64(100.);
+            c.open = p;
+            c.high = p;
+            c.low = p;
+            c.close = p;
+        }
+        let req = ParameterSweepRequest {
+            fast_min: 3,
+            fast_max: 4,
+            fast_step: 1,
+            slow_min: 8,
+            slow_max: 9,
+            slow_step: 1,
+            ..Default::default()
+        };
+        let rep = run_parameter_sweep(&candles, &req, None).unwrap();
+        assert_eq!(rep.valid_combinations, 4);
+        assert!(rep.cells.iter().all(|c| c.trades == Some(0)
+            && c.plateau_score.is_none()
+            && c.sharpe_per_observation.is_none()));
+        assert!(
+            rep.best_raw_cell.is_none()
+                && rep.best_plateau_cell.is_none()
+                && rep.winning_script_source.is_none()
+        );
+        assert!(run_parameter_sweep(
+            &candles,
+            &ParameterSweepRequest {
+                fast_max: usize::MAX,
+                ..req.clone()
+            },
+            None
+        )
+        .is_err());
+        assert!(run_parameter_sweep(
+            &candles,
+            &ParameterSweepRequest {
+                fast_max: 27,
+                ..req
+            },
+            None
+        )
+        .is_err());
+    }
+    #[test]
+    fn in_sample_parameter_grid_does_not_claim_held_out_statistics() {
         let candles = generate_synthetic_candles(240, 135.0, 2026_2000);
         let req = ParameterSweepRequest {
             template: SweepStrategyTemplate::EmaCross,
@@ -559,7 +501,15 @@ mod tests {
         assert_eq!(rep.total_combinations, 9);
         assert_eq!(rep.valid_combinations, 9);
         assert!(rep.best_plateau_cell.is_some());
-        assert!(rep.deflated_sharpe_ratio_pct > 0.0 && rep.deflated_sharpe_ratio_pct < 100.0);
-        assert!(rep.winning_script_source.contains("ema(close,"));
+        assert!(
+            rep.deflated_sharpe_ratio_pct.is_none()
+                && rep.cpcv_median_oos_sharpe.is_none()
+                && rep.probability_of_backtest_overfitting_pct.is_none()
+        );
+        assert!(rep
+            .winning_script_source
+            .as_deref()
+            .unwrap()
+            .contains("ema(close,"));
     }
 }

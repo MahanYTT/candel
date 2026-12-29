@@ -4,15 +4,24 @@ use candel_backtest::{BacktestConfig, BacktestEngine};
 use candel_script::{transpile_pine_v5, SandboxLimits, DEFAULT_EMA_CROSS_SCRIPT};
 use serde_json::{json, Value};
 
+pub(crate) struct Assumptions {
+    pub capital: f64,
+    pub runs: usize,
+    pub periods_per_year: Option<f64>,
+}
 pub(crate) fn backtest(
     data: &Dataset,
     origin: &'static str,
     symbol: Option<&str>,
     script: Option<&str>,
     pine: Option<&str>,
-    capital: f64,
-    runs: usize,
+    assumptions: Assumptions,
 ) -> Result<Value, String> {
+    let Assumptions {
+        capital,
+        runs,
+        periods_per_year,
+    } = assumptions;
     if data.bars.len() < 2 {
         return Err("A backtest needs at least two distinct bars.".into());
     }
@@ -48,6 +57,7 @@ pub(crate) fn backtest(
     };
     let config = BacktestConfig {
         initial_capital: capital,
+        periods_per_year,
         monte_carlo_runs: runs,
         ..Default::default()
     };
@@ -67,7 +77,7 @@ pub(crate) fn backtest(
     {
         return Err("The supplied series and settings do not yield finite metrics.".into());
     }
-    let bootstrap = if runs > 0 && !result.trades.is_empty() {
+    let bootstrap = if result.monte_carlo.runs > 0 && !result.trades.is_empty() {
         Some(result.monte_carlo)
     } else {
         None
@@ -77,7 +87,7 @@ pub(crate) fn backtest(
         "data": data.summary(origin, symbol),
         "strategy": strategy,
         "assumptions": {
-            "initial_capital": capital, "position_size_fraction":config.position_size_pct,
+            "initial_capital": capital, "periods_per_year": periods_per_year, "position_size_fraction":config.position_size_pct,
             "commission_bps_per_side":config.commission_bps,
             "slippage_bps_per_side":config.slippage_bps,"spread_bps_per_side":config.spread_bps,
             "shorting_enabled":config.allow_short,
@@ -86,7 +96,10 @@ pub(crate) fn backtest(
         "metrics":{
             "initial_equity":m.initial_capital,"final_equity":m.final_equity,"net_profit":m.net_profit,
             "total_return_pct":m.total_return_pct,"max_drawdown_pct":m.max_drawdown_pct,
-            "closed_trades":m.total_trades,"fees":m.total_fees
+            "closed_trades":m.total_trades,"fees":m.total_fees,"profit_factor":m.profit_factor,"win_rate_pct":m.win_rate_pct,
+            "breakeven_trades":m.breakeven_trades,"sharpe_per_observation":m.sharpe_per_observation,"sortino_per_observation":m.sortino_per_observation,
+            "annualized_sharpe":m.sharpe_ratio,"annualized_sortino":m.sortino_ratio,"calmar_ratio":m.calmar_ratio,
+            "return_over_max_drawdown":m.return_over_max_drawdown
         },
         "trade_bootstrap":bootstrap,
         "note":"Results simulate a strategy on supplied bars. No provider, exchange, broker or hardware was contacted."

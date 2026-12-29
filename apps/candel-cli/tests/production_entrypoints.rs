@@ -201,6 +201,52 @@ fn strategy_uses_supplied_rows_and_discloses_assumptions() {
     assert_eq!(r["strategy"], "built_in_ema_crossover");
     assert_eq!(r["assumptions"]["orders_sent"], false);
     assert_eq!(r["metrics"]["initial_equity"], 1000.0);
+    assert!(r["metrics"]["annualized_sharpe"].is_null());
+    let annual = success(run(&[
+        "backtest",
+        "--csv",
+        as_s(&p),
+        "--periods-per-year",
+        "4",
+        "--json",
+    ]));
+    assert_eq!(annual["assumptions"]["periods_per_year"], 4.0);
+    if let Some(sr) = annual["metrics"]["sharpe_per_observation"].as_f64() {
+        assert!((annual["metrics"]["annualized_sharpe"].as_f64().unwrap() - sr * 2.).abs() < 1e-8);
+    }
+    failed(run(&[
+        "backtest",
+        "--csv",
+        as_s(&p),
+        "--periods-per-year",
+        "0",
+        "--json",
+    ]));
+    failed(run(&[
+        "backtest",
+        "--csv",
+        as_s(&p),
+        "--monte-carlo-runs",
+        "1001",
+        "--json",
+    ]));
+    let flat = dir.file(
+        "flat.csv",
+        "Date,Open,High,Low,Close,Volume\n2024-01-02,10,10,10,10,0\n2024-01-03,10,10,10,10,0\n",
+    );
+    let empty = success(run(&["backtest", "--csv", as_s(&flat), "--json"]));
+    assert_eq!(empty["metrics"]["closed_trades"], 0);
+    assert_eq!(empty["metrics"]["net_profit"], 0.);
+    for metric in [
+        "profit_factor",
+        "win_rate_pct",
+        "annualized_sharpe",
+        "sharpe_per_observation",
+    ] {
+        assert!(empty["metrics"][metric].is_null());
+    }
+    assert!(empty["trade_bootstrap"].is_null());
+
     assert!(r["metrics"]["final_equity"].is_number());
     assert!(r["trade_bootstrap"].is_null());
     for (flag, value) in [

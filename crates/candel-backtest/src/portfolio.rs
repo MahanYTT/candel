@@ -254,7 +254,7 @@ pub fn run_portfolio_backtest(
         .zip(&raw_weights)
         .map(|(v, w)| v * w)
         .sum();
-    let diversification_ratio = (port_vol > 1e-14).then(|| weighted_vol / port_vol);
+    let diversification_ratio = ratio(weighted_vol, port_vol);
     let ann = cfg.periods_per_year.map(f64::sqrt);
     let vol_pos_fraction=match (cfg.target_annual_vol_pct,ann){
        (Some(target),Some(factor)) if port_vol>1e-14=>(target/(port_vol*factor*100.)).min(1.0),
@@ -275,6 +275,7 @@ pub fn run_portfolio_backtest(
             take_profit_pct: None,
             monte_carlo_runs: 0,
             seed: 20_260_900 + (idx as u64),
+            periods_per_year: cfg.periods_per_year,
         };
         let slice = &asset.candles[asset.candles.len() - aligned_len..];
         let rep = BacktestEngine::run_script(slice, script_source, SandboxLimits::default(), &sleeve_cfg)?;
@@ -322,12 +323,7 @@ pub fn run_portfolio_backtest(
         {
             return Err(invalid("a sleeve did not report all actual evaluation timestamps; portfolio result withheld"));
         }
-        let sleeve_returns: Vec<f64> = rep
-            .equity_curve
-            .windows(2)
-            .filter_map(|w| (w[0].equity > 0.).then(|| (w[1].equity - w[0].equity) / w[0].equity))
-            .collect();
-        let (sleeve_sr, _) = risk_per_observation(&sleeve_returns);
+        let sleeve_sr = rep.metrics.sharpe_per_observation;
         for (slot, point) in combined_equity.iter_mut().zip(&rep.equity_curve) {
             *slot += point.equity;
         }
@@ -339,7 +335,7 @@ pub fn run_portfolio_backtest(
             return_pct: rep.metrics.total_return_pct,
             sharpe_ratio: sleeve_sr.zip(ann).map(|(r, a)| r * a),
             max_drawdown_pct: rep.metrics.max_drawdown_pct,
-            win_rate_pct: (rep.metrics.total_trades > 0).then_some(rep.metrics.win_rate_pct),
+            win_rate_pct: rep.metrics.win_rate_pct,
             trades: rep.metrics.total_trades,
             annualized_vol_pct: ann.map(|a| asset_vols[idx] * a * 100.),
         });
@@ -348,7 +344,6 @@ pub fn run_portfolio_backtest(
     let mut peak = cfg.initial_capital;
     let mut max_dd_pct = 0.0_f64;
     let mut equity_curve = Vec::with_capacity(aligned_len);
-    let mut port_bar_rets = Vec::with_capacity(aligned_len.saturating_sub(1));
 
     for bar_i in 0..aligned_len {
         let eq = combined_equity[bar_i];
@@ -363,9 +358,7 @@ pub fn run_portfolio_backtest(
         if dd > max_dd_pct {
             max_dd_pct = dd;
         }
-        if bar_i > 0 && combined_equity[bar_i - 1] > 0.0 {
-            port_bar_rets.push((eq - combined_equity[bar_i - 1]) / combined_equity[bar_i - 1]);
-        }
+
         equity_curve.push(EquityPoint {
             bar_index: bar_i,
             timestamp_ns: ref_timestamps[bar_i],
@@ -378,7 +371,7 @@ pub fn run_portfolio_backtest(
     let net_profit = final_equity - cfg.initial_capital;
     let total_return_pct = (net_profit / cfg.initial_capital) * 100.0;
 
-    let (per_sr, per_sortino) = risk_per_observation(&port_bar_rets);
+    let (per_sr, per_sortino) = risk_from_equity(&combined_equity);
     let sharpe_ratio = per_sr.zip(ann).map(|(r, a)| r * a);
     let sortino_ratio = per_sortino.zip(ann).map(|(r, a)| r * a);
     let hhi: f64 = raw_weights.iter().map(|w| w * w).sum();
@@ -423,6 +416,25 @@ fn sample_std(xs: &[f64]) -> f64 {
     var.max(0.0).sqrt()
 }
 
+pub(crate) fn ratio(n: f64, d: f64) -> Option<f64> {
+    if n.is_finite() && d.is_finite() && d > 0.0 {
+        let r = n / d;
+        if r.is_finite() {
+            return Some(r);
+        }
+    }
+    None
+}
+pub(crate) fn risk_from_equity(levels: &[f64]) -> (Option<f64>, Option<f64>) {
+    let mut values = Vec::with_capacity(levels.len().saturating_sub(1));
+    for pair in levels.windows(2) {
+        let Some(ret) = ratio(pair[1] - pair[0], pair[0]) else {
+            return (None, None);
+        };
+        values.push(ret);
+    }
+    risk_per_observation(&values)
+}
 fn risk_per_observation(r: &[f64]) -> (Option<f64>, Option<f64>) {
     if r.len() < 2 {
         return (None, None);
@@ -431,8 +443,12 @@ fn risk_per_observation(r: &[f64]) -> (Option<f64>, Option<f64>) {
     let sd = sample_std(r);
     let downside = (r.iter().map(|r| r.min(0.).powi(2)).sum::<f64>() / (r.len() as f64)).sqrt();
     (
-        (sd > 1e-14).then(|| mean / sd),
-        (downside > 1e-14).then(|| mean / downside),
+        if sd > 1e-14 { ratio(mean, sd) } else { None },
+        if downside > 1e-14 {
+            ratio(mean, downside)
+        } else {
+            None
+        },
     )
 }
 fn pearson_corr(a: &[f64], b: &[f64]) -> Option<f64> {

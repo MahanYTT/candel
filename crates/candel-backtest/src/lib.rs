@@ -3,7 +3,7 @@
 
 //! Deterministic zero-lookahead backtesting engine, Monte Carlo tear sheets,
 //! cross-sectional multi-asset portfolio engine, multi-core `rayon` parameter sweeps
-//! (`DSR` + `CPCV`), and interactive Bar Replay session manager.
+//! with explicitly in-sample rankings, and interactive Bar Replay session manager.
 
 pub mod backtest;
 pub mod portfolio;
