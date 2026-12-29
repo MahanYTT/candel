@@ -24,6 +24,10 @@ foreach ($mode in $modes) {
     $info.Arguments = if ($watchPhase) { "--verify-native --flow --qa-watch=$phase" } elseif ($Flows) { "--verify-native --flow --$mode" } else { '--verify-native' }
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
+    # A developer-tool PATH can mask missing dependencies on the user's ordinary Windows machine.
+    if ($env:SystemRoot) {
+        $info.EnvironmentVariables['PATH'] = (Join-Path $env:SystemRoot 'System32') + ';' + $env:SystemRoot
+    }
     $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
     $info.RedirectStandardError = $true
     $info.RedirectStandardOutput = $true

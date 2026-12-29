@@ -132,7 +132,7 @@ def qualify(archive, expected_sha, workspace, expected_commit, evidence):
             require((app/name).read_bytes() == (root/path).read_bytes(), "source notice differs: "+name)
         guide = (app/"START-HERE.txt").read_text(encoding="utf-8")
         require(all(s in guide for s in (expected_commit,"Candel-Desktop.exe","127.0.0.1:8787/app/",
-                                         "127.0.0.1:8787/mobile/","unsigned")), "incomplete start instructions")
+                                         "127.0.0.1:8787/mobile/","VCRUNTIME140.dll","latest-supported-vc-redist","unsigned")), "incomplete start instructions")
         for name in sorted(EXES):
             exe = app/name; rec = manifest["executables"][name]
             require(rec["sha256"] == sums[name] and rec["bytes"] == exe.stat().st_size

@@ -26,7 +26,10 @@ def clean(root,ref):
     require(not output(["git","status","--porcelain","--untracked-files=normal"],root),"working tree is not clean")
 def isolated(path):
     keys={'systemroot','windir','systemdrive','comspec','path','pathext','number_of_processors','processor_architecture','programfiles','programfiles(x86)','programw6432'}
-    env={k:v for k,v in os.environ.items() if k.lower() in keys}
+    env={k:v for k,v in os.environ.items() if k.lower() in keys and k.lower()!='path'}
+    if os.name=='nt':
+        windows=Path(os.environ['SystemRoot']);env['PATH']=os.pathsep.join(map(str,(windows/'System32',windows)))
+    else:env['PATH']=os.defpath
     for key,tail in [('CANDEL_DATA_DIR','data'),('TEMP','temp'),('TMP','temp'),('LOCALAPPDATA','local'),('APPDATA','roaming'),('USERPROFILE','profile'),('HOME','profile')]:
         d=path/tail;d.mkdir(exist_ok=True,parents=True);env[key]=str(d)
     env.update(CANDEL_BIND='127.0.0.1:0',RUST_LOG='info',NO_COLOR='1',NO_PROXY='127.0.0.1,localhost,::1',HTTP_PROXY='http://127.0.0.1:1',HTTPS_PROXY='http://127.0.0.1:1',ALL_PROXY='http://127.0.0.1:1')
@@ -119,7 +122,7 @@ def build(a):
         from verify_windows_candidate import LEGAL, qualify
         for name,source in LEGAL.items():shutil.copyfile(root/source,stage/name)
         (stage/'candidate.json').write_text(json.dumps(release,indent=2,ensure_ascii=False)+'\n',encoding='utf-8')
-        (stage/'START-HERE.txt').write_text(f'Candel {version} | Private Windows x64 candidate\n\nDouble-click Candel-Desktop.exe for the native app. No installation or administrator access is required. For the CLI, open PowerShell in this extracted folder and run .\\candel.exe --help.\n\nFor the browser desk or mobile layout on this PC, run .\\candel-daemon.exe in PowerShell, leave that window open, then navigate to http://127.0.0.1:8787/app/ or http://127.0.0.1:8787/mobile/. These URLs assume the default port. Stop your local node with Ctrl+C. A phone cannot reach this PC via its own 127.0.0.1; do not make the listener public just to test mobile layout.\n\nThis unsigned development build is not a public release or a broker. The public directory identifies listings, not universal quote rights. Data source, currency and observation date must be checked for each instrument.\n\nSource: {a.expected_commit}\nSee candidate.json for production features, exact version, compiler settings, hashes and local verification.\n',encoding='utf-8')
+        (stage/'START-HERE.txt').write_text(f'Candel {version} | Private Windows x64 candidate\n\nExtract this ZIP first, then open Candel-Desktop.exe. The app itself does not install a service or need administrator rights. These Windows x64 builds use the Microsoft C++ runtime. If Windows reports VCRUNTIME140.dll is missing, use the x64 Visual C++ v14 Redistributable from Microsoft:\nhttps://learn.microsoft.com/cpp/windows/latest-supported-vc-redist\nDo not download individual DLLs from other sites. For the CLI, open PowerShell in this extracted folder and run .\\candel.exe --help.\n\nFor the browser desk or mobile layout on this PC, run .\\candel-daemon.exe in PowerShell, leave that window open, then navigate to http://127.0.0.1:8787/app/ or http://127.0.0.1:8787/mobile/. These URLs assume the default port. Stop your local node with Ctrl+C. A phone cannot reach this PC via its own 127.0.0.1; do not make the listener public just to test mobile layout.\n\nThis unsigned development build is not a public release or a broker. The public directory identifies listings, not universal quote rights. Data source, currency and observation date must be checked for each instrument.\n\nSource: {a.expected_commit}\nSee candidate.json for production features, exact version, compiler settings, hashes and local verification.\n',encoding='utf-8')
         sums={f.name:sha(f) for f in sorted(stage.iterdir()) if f.is_file()};(stage/'SHA256SUMS.txt').write_text(''.join(f'{v}  {k}\n' for k,v in sums.items()),encoding='ascii')
         archive=Path(temp)/'candidate.zip'
         with zipfile.ZipFile(archive,'x',zipfile.ZIP_DEFLATED,compresslevel=5) as z:
