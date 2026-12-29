@@ -558,6 +558,7 @@ impl StocksFeed {
     /// extra request/credit for each chart reload, and never query another venue.
     pub async fn quote(&self, hit: &SearchHit) -> Result<crate::StockQuote, FeedError> {
         let symbol = &hit.symbol;
+        crate::guard_taiwan_venue(&symbol.exchange, &symbol.ticker)?;
         require_selected_price_listing(symbol, hit)?;
         let (auth, revision) = self.prices.header()?;
         let mut req = self
@@ -647,6 +648,7 @@ impl StocksFeed {
         tf: Timeframe,
         limit: usize,
     ) -> Result<ObservedStockHistory, FeedError> {
+        crate::guard_taiwan_venue(&symbol.exchange, &symbol.ticker)?;
         if !valid_ticker(&symbol.ticker)
             || !valid_exchange(&symbol.exchange)
             || !(1..=5000).contains(&limit)

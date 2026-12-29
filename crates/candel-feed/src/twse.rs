@@ -720,6 +720,7 @@ impl TwseFeed {
         &self,
         symbol: &Symbol,
     ) -> Result<OpenFigiTwseClose, FeedError> {
+        crate::guard_taiwan_venue(&symbol.exchange, &symbol.ticker)?;
         if symbol.exchange != "XTAI" || !crate::openfigi::common_code(&symbol.ticker) {
             return Err(FeedError::InvalidQuery(
                 "only an exact primary TWSE/XTAI four-digit common-stock candidate is supported",
@@ -776,6 +777,7 @@ impl TwseFeed {
         hit: &SearchHit,
         access: Option<&PublicAccess>,
     ) -> Result<PublishedClose, FeedError> {
+        crate::guard_taiwan_venue(&hit.symbol.exchange, &hit.symbol.ticker)?;
         if !twse_eligibility(hit) {
             return Err(FeedError::InvalidQuery(
                 "choose an eligible numeric TWSE/XTAI TWD common stock or ETF",

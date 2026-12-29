@@ -12,6 +12,7 @@ pub struct TwseBoard {
     pub retrieved_at: String,
     pub attribution: String,
     pub source_sha256: String,
+    pub(crate) compared_twse_sha256: Option<String>,
     pub reported_closes: usize,
     pub rows: Vec<BoardRow>,
 }
@@ -50,6 +51,8 @@ struct BoardWire {
     attribution: String,
     source_sha256: String,
     source_bytes: usize,
+    twse_source_sha256: Option<String>,
+    source_row_count: Option<usize>,
     fields: [String; 8],
     row_count: usize,
     reported_closes: usize,
@@ -88,18 +91,46 @@ fn qty(s: &str) -> Result<u64, FeedError> {
     s.parse::<u64>().map_err(|_| invalid())
 }
 pub fn parse_twse_board(bytes: &[u8], now_s: i64) -> Result<TwseBoard, FeedError> {
+    parse_publication(bytes, now_s, false)
+}
+pub(crate) fn parse_tpex_board(bytes: &[u8], now_s: i64) -> Result<TwseBoard, FeedError> {
+    parse_publication(bytes, now_s, true)
+}
+fn parse_publication(bytes: &[u8], now_s: i64, tpex: bool) -> Result<TwseBoard, FeedError> {
     if bytes.len() > 4_000_000 {
         return Err(invalid());
     }
     let b: BoardWire = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     let date = day(&b.session_date)?;
     let retrieved = clock(&b.retrieved_at)?;
+    let (dataset, resource, provider) = if tpex {
+        (
+            crate::TPEX_DATASET_URL,
+            crate::tpex_venue::TPEX_RESOURCE_URL,
+            "Taipei Exchange",
+        )
+    } else {
+        (TWSE_DATASET_URL, ARCHIVE_CSV, "Taiwan Stock Exchange")
+    };
+    let fingerprint = |s: &str| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    };
+    let linked = if tpex {
+        b.twse_source_sha256.as_deref().is_some_and(fingerprint)
+            && b.source_row_count
+                .is_some_and(|n| (b.rows.len()..=100_000).contains(&n))
+    } else {
+        b.twse_source_sha256.is_none() && b.source_row_count.is_none()
+    };
     if b.schema_version != 1
-        || b.dataset_url != TWSE_DATASET_URL
-        || b.resource_url != ARCHIVE_CSV
+        || !linked
+        || b.dataset_url != dataset
+        || b.resource_url != resource
         || b.license_url != TWSE_LICENSE_URL
         || !safe(&b.attribution, 800)
-        || !b.attribution.contains("Taiwan Stock Exchange")
+        || !b.attribution.contains(provider)
         || !b
             .attribution
             .contains("Open Government Data License, version 1.0")
@@ -132,7 +163,8 @@ pub fn parse_twse_board(bytes: &[u8], now_s: i64) -> Result<TwseBoard, FeedError
     let mut rows = Vec::with_capacity(b.rows.len());
     for WireRow(code, name, open, high, low, close, quantity, transactions) in b.rows {
         let id = code.as_bytes();
-        if id.is_empty()
+        if tpex && !crate::tpex_venue::eligible_code(&code)
+            || id.is_empty()
             || id.len() > 32
             || !id[0].is_ascii_alphanumeric()
             || !id
@@ -178,6 +210,7 @@ pub fn parse_twse_board(bytes: &[u8], now_s: i64) -> Result<TwseBoard, FeedError
         retrieved_at: b.retrieved_at,
         attribution: b.attribution,
         source_sha256: b.source_sha256,
+        compared_twse_sha256: b.twse_source_sha256,
         reported_closes: reported,
         rows,
     })
