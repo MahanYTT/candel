@@ -134,13 +134,15 @@ fn check(dir: &Path) -> (Report, bool) {
             Readable
         }
     });
-    r.package_registry = probe(&dir.join("quant_hub_v3.json"), |p| {
-        if persistence::load::<QuantHubRegistry>(p).is_ok() {
-            Readable
-        } else {
-            UnreadableOrUnrecognized
-        }
-    });
+    r.package_registry = probe(
+        &dir.join("quant_hub_v3.json"),
+        |p| match persistence::load::<QuantHubRegistry>(p).map(|r| r.saved_ownership()) {
+            Ok(candel_sync::HubOwnership::Complete) => Readable,
+            Ok(candel_sync::HubOwnership::LegacyUnowned) => LegacyUnowned,
+            Ok(candel_sync::HubOwnership::Inconsistent) => IncompleteOwnership,
+            Err(_) => UnreadableOrUnrecognized,
+        },
+    );
     let all = [r.accounts, r.relay, r.package_registry];
     let ok = all.contains(&Readable) && all.iter().all(|v| matches!(v, Readable | NotPresent));
     r.result = if all == [NotPresent; 3] {

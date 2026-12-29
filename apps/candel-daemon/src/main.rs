@@ -232,8 +232,20 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| format!("cannot acquire daemon data directory: {e}"))?;
     let relay: Option<Arc<Mutex<DaemonRelayStore>>> =
         persistence::open_component(&data_dir.join("e2ee_relay_v3.json"));
-    let quant_hub: Option<Arc<Mutex<QuantHubRegistry>>> =
-        persistence::open_component(&data_dir.join("quant_hub_v3.json"));
+    let quant_hub: Option<Arc<Mutex<QuantHubRegistry>>> = persistence::open_component::<
+        QuantHubRegistry,
+    >(&data_dir.join("quant_hub_v3.json"))
+    .filter(|m| {
+        let ok = m
+            .lock()
+            .is_ok_and(|r| r.saved_ownership() != candel_sync::HubOwnership::Inconsistent);
+        if !ok {
+            tracing::warn!(
+                "package registry ownership is incomplete; original kept, registry disabled"
+            );
+        }
+        ok
+    });
     let accounts = AccountManager::server(data_dir.join("accounts_v1.json"));
     if accounts.check_storage().is_err() {
         tracing::warn!("account database unavailable; other local services remain available");

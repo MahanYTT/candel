@@ -328,6 +328,7 @@ impl WorkspaceCrdtDocument {
 
 /// Relay-blinded encrypted snapshot stored on `candel-daemon` without any plaintext leakage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EncryptedSyncEnvelope {
     pub cipher: String,
     pub channel_id: String,

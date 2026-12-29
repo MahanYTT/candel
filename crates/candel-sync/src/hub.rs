@@ -19,6 +19,7 @@ pub enum QuantHubKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TearSheetBadge {
     pub oos_sharpe: f64,
     pub oos_return_pct: f64,
@@ -29,6 +30,7 @@ pub struct TearSheetBadge {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuantHubPackage {
     pub id: String,
     pub title: String,
@@ -42,10 +44,16 @@ pub struct QuantHubPackage {
     pub sha256_hash: String,
     /// Legacy name: this bit only confirms the script manifest checksum.
     pub verified: bool,
-    #[serde(default, skip_deserializing)]
+    #[serde(default, deserialize_with = "unattested")]
     pub returns_independently_verified: bool,
-    #[serde(default, skip_deserializing)]
+    #[serde(default, deserialize_with = "unattested")]
     pub publisher_identity_externally_verified: bool,
+}
+
+// These are recognized computed fields in older JSON, never attestations
+// from a caller. Accept the boolean for round-trip compatibility, then reset it.
+fn unattested<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    bool::deserialize(d).map(|_| false)
 }
 
 impl QuantHubPackage {
@@ -127,13 +135,44 @@ impl QuantHubPackage {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuantHubRegistry {
     packages: Vec<QuantHubPackage>,
     #[serde(default)]
     owners: std::collections::BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubOwnership {
+    Complete,
+    LegacyUnowned,
+    Inconsistent,
+}
 impl QuantHubRegistry {
+    pub fn saved_ownership(&self) -> HubOwnership {
+        let ids = self
+            .packages
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        if ids.len() != self.packages.len()
+            || self
+                .owners
+                .iter()
+                .any(|(id, owner)| !ids.contains(id.as_str()) || owner.is_empty())
+        {
+            HubOwnership::Inconsistent
+        } else if self
+            .packages
+            .iter()
+            .any(|p| !Self::legacy_example(p) && !self.owners.contains_key(&p.id))
+        {
+            HubOwnership::LegacyUnowned
+        } else {
+            HubOwnership::Complete
+        }
+    }
+
     /// Compatibility with older callers. A fresh registry has no submitted
     /// strategies, performance metrics, verified authors, or published trades.
     pub fn seeded() -> Self {
@@ -183,9 +222,15 @@ impl QuantHubRegistry {
         owner: &str,
         pkg: QuantHubPackage,
     ) -> Result<QuantHubPackage, String> {
+        let exists = self.packages.iter().any(|p| p.id == pkg.id);
+        // An ownership record that is missing its package after an incomplete
+        // restore is not an invitation to assign that identifier again.
         if owner.is_empty()
-            || (self.packages.iter().any(|p| p.id == pkg.id)
-                && self.owners.get(&pkg.id).is_none_or(|o| o != owner))
+            || match (exists, self.owners.get(&pkg.id)) {
+                (false, None) => false,
+                (true, Some(saved)) => saved != owner,
+                _ => true,
+            }
         {
             return Err("package identifier belongs to another or legacy publisher".into());
         }

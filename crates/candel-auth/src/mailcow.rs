@@ -43,6 +43,7 @@ pub enum SmtpTlsMode {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MailcowConfig {
     pub enabled: bool,
     pub smtp_host: String,

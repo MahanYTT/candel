@@ -1350,33 +1350,45 @@ async fn workspace_ack_is_revision_safe_and_mobile_status_exposes_only_own_activ
     assert_eq!(fs::read(&path).unwrap(), old_bytes);
 }
 
+fn operator_process(cwd: &Path, args: &[&std::ffi::OsStr]) -> std::process::Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_candel-daemon"));
+    cmd.env_clear();
+    for name in ["SystemRoot", "WINDIR", "TEMP", "TMP", "PATH"] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
+    // Starting the service here would be an error, even if an old build
+    // happened to stop by itself. A wrong bind makes a regression bounded.
+    cmd.args(args)
+        .env("CANDEL_BIND", "not-a-socket")
+        .env("CANDEL_DATA_DIR", cwd.join("must-not-be-created"))
+        .current_dir(cwd)
+        .stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.output().unwrap()
+}
+
+fn check_copied_core(path: &Path) -> (bool, Value) {
+    let out = operator_process(
+        path,
+        &[std::ffi::OsStr::new("--check-core-state"), path.as_os_str()],
+    );
+    (
+        out.status.success(),
+        serde_json::from_slice(&out.stdout).unwrap(),
+    )
+}
 #[test]
 fn operator_commands_do_not_start_a_listener_create_state_or_disclose_private_values() {
     use std::ffi::OsStr;
     let d = Scratch::new();
     let unused = d.0.join("must-not-be-created");
-    let run = |args: &[&OsStr]| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_candel-daemon"));
-        cmd.env_clear();
-        for name in ["SystemRoot", "WINDIR", "TEMP", "TMP", "PATH"] {
-            if let Some(value) = std::env::var_os(name) {
-                cmd.env(name, value);
-            }
-        }
-        // Starting the service here would be an error, even if an old build
-        // happened to stop by itself. A wrong bind makes a regression bounded.
-        cmd.args(args)
-            .env("CANDEL_BIND", "not-a-socket")
-            .env("CANDEL_DATA_DIR", &unused)
-            .current_dir(&d.0)
-            .stdin(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        cmd.output().unwrap()
-    };
+    let run = |args: &[&OsStr]| operator_process(&d.0, args);
     for arg in ["--help", "-h", "--version", "-V"] {
         let output = run(&[OsStr::new(arg)]);
         assert!(output.status.success());
@@ -1429,4 +1441,168 @@ fn operator_commands_do_not_start_a_listener_create_state_or_disclose_private_va
     assert_eq!(fs::read(accounts).unwrap(), private);
     assert_eq!(fs::read_dir(&d.0).unwrap().count(), 2);
     assert!(!unused.exists());
+}
+
+#[tokio::test]
+async fn copied_workspace_restores_through_http_and_newer_private_schemas_stay_untouched() {
+    let source = Scratch::new();
+    let backup = Scratch::new();
+    let node = Node::start(&source.0, false).await;
+    let (owner, token) =
+        fixture_pin_account(&node, &source.0, "copied@example.test", "Backup fixture").await;
+    let pin = json!({"market_provider":"reference","reference_provider":"nasdaq_trader","symbol":"ABR$D",
+        "exchange":"NYSE","mic_code":"XNYS","currency":null,"instrument_type":null,"classification":null});
+    let pins = "/api/v1/account/pins";
+    let pkgs = "/api/v1/hub/packages";
+    let put = node
+        .http
+        .put(format!("{}{pins}", node.origin))
+        .bearer_auth(&token)
+        .json(&json!({
+        "owner_id":owner,"expected_revision":0,"mode":"merge","pins":[pin]}));
+    let before = ok(put).await;
+    let package = QuantHubPackage::new_signed(
+        "backup-fixture",
+        "Saved local analysis",
+        "Fixture owner",
+        "1",
+        QuantHubKind::CandelStrategy,
+        "Private restore fixture",
+        vec![],
+        "plot(close)",
+        TearSheetBadge {
+            oos_sharpe: 0.,
+            oos_return_pct: 0.,
+            max_drawdown_pct: 0.,
+            win_rate_pct: 0.,
+            deflated_sharpe_pct: 0.,
+            dataset_tag: "fixture only".into(),
+        },
+    );
+    // A client cannot attest independent returns or publisher identity.
+    let mut pkg = serde_json::to_value(package).unwrap();
+    pkg["returns_independently_verified"] = json!(true);
+    let published = ok(node.post(pkgs, &pkg).bearer_auth(&token)).await;
+    assert_eq!(published["returns_independently_verified"], false);
+    let snapshot = WorkspaceCrdtDocument::new("backup-device")
+        .seal_with_passphrase("local-test-only", 1)
+        .unwrap();
+    let pull = json!({"channel_id":snapshot.channel_id});
+    ok(node
+        .post("/api/v1/sync/push", &snapshot)
+        .bearer_auth(&token))
+    .await;
+    drop(node);
+    // Copy private state only after the writer exits. These selected fixtures
+    // prove the four checked surfaces, not completeness of every possible backup.
+    fs::create_dir(backup.0.join("account-pins-v1")).unwrap();
+    let accounts = PathBuf::from("accounts_v1.json");
+    let relay = PathBuf::from("e2ee_relay_v3.json");
+    let hub = PathBuf::from("quant_hub_v3.json");
+    for name in [
+        &accounts,
+        &relay,
+        &hub,
+        &PathBuf::from(format!("account-pins-v1/{owner}.json")),
+    ] {
+        fs::copy(source.0.join(name), backup.0.join(name)).unwrap();
+    }
+    let (checked, report) = check_copied_core(&backup.0);
+    assert!(checked);
+    for field in ["accounts", "relay", "package_registry"] {
+        assert_eq!(report[field], "readable");
+    }
+    let restored = Node::start(&backup.0, false).await;
+    assert_eq!(
+        ok(restored.get("/api/v1/auth/session").bearer_auth(&token)).await["profile"]["id"],
+        owner
+    );
+    assert_eq!(ok(restored.get(pins).bearer_auth(&token)).await, before);
+    assert_eq!(ok(restored.get(pkgs)).await[0], published);
+    assert_eq!(
+        ok(restored
+            .post("/api/v1/sync/pull", &pull)
+            .bearer_auth(&token))
+        .await["envelopes"][0],
+        serde_json::to_value(&snapshot).unwrap()
+    );
+    drop(restored);
+    for (name, where_, label) in [
+        (
+            &accounts,
+            "/users/copied@example.test",
+            "accounts_available",
+        ),
+        (&accounts, "/mailcow", "accounts_available"),
+        (&hub, "/packages/0/tear_sheet", "registry_available"),
+        (&hub, "/packages/0", "registry_available"),
+        (&hub, "", "registry_available"),
+        (
+            &relay,
+            &format!("/channels/{}/0", snapshot.channel_id),
+            "relay_available",
+        ),
+    ] {
+        let original = fs::read(source.0.join(name)).unwrap();
+        let mut future: Value = serde_json::from_slice(&original).unwrap();
+        future
+            .pointer_mut(where_)
+            .expect("existing schema position")["unknown_new_schema"] =
+            json!("fixture-private-future-metadata");
+        let bytes = serde_json::to_vec(&future).unwrap();
+        fs::write(backup.0.join(name), &bytes).unwrap();
+        let (checked, report) = check_copied_core(&backup.0);
+        assert!(!checked);
+        assert_eq!(report["result"], "review_required");
+        let node = Node::start(&backup.0, false).await;
+        let health = ok(node.get("/health")).await;
+        assert_eq!(health["status"], "degraded");
+        assert_eq!(
+            health["capabilities"]["storage"][label], false,
+            "component {label}"
+        );
+        if name == &accounts {
+            expect(
+                node.get("/api/v1/auth/session").bearer_auth(&token),
+                StatusCode::SERVICE_UNAVAILABLE,
+            )
+            .await;
+            assert_eq!(ok(node.get(pkgs)).await[0], published);
+        } else {
+            assert_eq!(ok(node.get(pins).bearer_auth(&token)).await, before);
+            if name == &hub {
+                expect(
+                    node.post(pkgs, &pkg).bearer_auth(&token),
+                    StatusCode::SERVICE_UNAVAILABLE,
+                )
+                .await;
+            } else {
+                expect(
+                    node.post("/api/v1/sync/push", &snapshot)
+                        .bearer_auth(&token),
+                    StatusCode::SERVICE_UNAVAILABLE,
+                )
+                .await;
+            }
+        }
+        drop(node);
+        assert_eq!(fs::read(backup.0.join(name)).unwrap(), bytes);
+        fs::write(backup.0.join(name), &original).unwrap();
+    }
+    // A lost package must not free a recorded publisher identity for reuse.
+    let broken = json!({"packages":[],"owners":{"backup-fixture":owner}});
+    let held = serde_json::to_vec(&broken).unwrap();
+    fs::write(backup.0.join(&hub), &held).unwrap();
+    let (checked, report) = check_copied_core(&backup.0);
+    assert!(!checked);
+    assert_eq!(report["package_registry"], "incomplete_ownership");
+    let node = Node::start(&backup.0, false).await;
+    expect(node.get(pkgs), StatusCode::SERVICE_UNAVAILABLE).await;
+    expect(
+        node.post(pkgs, &pkg).bearer_auth(&token),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    assert_eq!(fs::read(backup.0.join(&hub)).unwrap(), held);
+    assert_eq!(ok(node.get(pins).bearer_auth(&token)).await, before);
 }

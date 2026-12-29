@@ -58,6 +58,7 @@ pub enum AuthError {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UserAccount {
     pub id: Uuid,
     pub email: String,
@@ -130,7 +131,7 @@ impl UserAccount {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 enum StoredSession {
     Expiring {
         email: String,
