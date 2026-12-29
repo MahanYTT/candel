@@ -6,7 +6,7 @@ use gpui::{Div, Stateful};
 // A verified reference belongs to this user-requested observation only. Do not
 // mutate the underlying directory row, currency, watchlist or chart identity.
 enum NativeClose {
-    Exact(candel_feed::PublishedClose),
+    Exact(Box<candel_feed::PublishedClose>),
     Verified(Box<candel_feed::OpenFigiTwseClose>),
 }
 impl NativeClose {
@@ -448,7 +448,10 @@ impl Terminal {
                     .await
                     .map(|q| NativeClose::Verified(Box::new(q)))
             } else {
-                router.fetch_twse_close(&hit).await.map(NativeClose::Exact)
+                router
+                    .fetch_twse_close(&hit)
+                    .await
+                    .map(|q| NativeClose::Exact(Box::new(q)))
             }
             .map_err(|e| e.to_string())
         });

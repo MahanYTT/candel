@@ -803,23 +803,6 @@ fn accepts_edit(secret: bool, text: &str, retained: usize) -> bool {
         !text.contains(['\n', '\r']) && retained.saturating_add(text.len()) <= 8192
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn credentials_have_equal_length_masks_for_paint_and_os_range_reads() {
-        let input = "abC-123_test";
-        assert_eq!(display_range(input, 0..input.len(), true), "************");
-        assert_eq!(display_range(input, 2..6, true), "****");
-        assert_eq!(display_range(input, 2..6, false), "C-12");
-        assert!(accepts_edit(true, input, 0));
-        for bad in ["a b", "a\0b", "é", "abc\tdef", "abc\n"] {
-            assert!(!accepts_edit(true, bad, 0));
-        }
-        assert!(!accepts_edit(true, &"a".repeat(257), 0));
-        assert!(accepts_edit(false, "Électricité de France", 0));
-    }
-}
 pub fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, Some("TextInput")),
@@ -840,4 +823,22 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-c", Copy, Some("TextInput")),
         KeyBinding::new("ctrl-x", Cut, Some("TextInput")),
     ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn credentials_have_equal_length_masks_for_paint_and_os_range_reads() {
+        let input = "abC-123_test";
+        assert_eq!(display_range(input, 0..input.len(), true), "************");
+        assert_eq!(display_range(input, 2..6, true), "****");
+        assert_eq!(display_range(input, 2..6, false), "C-12");
+        assert!(accepts_edit(true, input, 0));
+        for bad in ["a b", "a\0b", "é", "abc\tdef", "abc\n"] {
+            assert!(!accepts_edit(true, bad, 0));
+        }
+        assert!(!accepts_edit(true, &"a".repeat(257), 0));
+        assert!(accepts_edit(false, "Électricité de France", 0));
+    }
 }

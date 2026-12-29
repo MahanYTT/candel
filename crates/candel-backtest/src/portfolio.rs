@@ -559,8 +559,10 @@ mod tests {
                 },
             ]
         };
-        let mut cfg = PortfolioBacktestConfig::default();
-        cfg.initial_capital = 1.;
+        let cfg = PortfolioBacktestConfig {
+            initial_capital: 1.,
+            ..Default::default()
+        };
         let script = r#"plot(close, "Close")"#;
         base.remove(75);
         let x = run_portfolio_backtest(&mk(base.clone(), b.clone()), script, &cfg).unwrap();

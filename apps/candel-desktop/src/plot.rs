@@ -751,16 +751,25 @@ fn date_text(b: &Candle, c: &Chart) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CurveStroke {
+    color: u32,
+    width: f32,
+    separate_days: bool,
+}
 fn plot_curve(
     w: &mut Window,
     s: &Scale,
     c: &Chart,
     values: &[Option<f64>],
     map: impl Fn(f64) -> f32,
-    color: u32,
-    width: f32,
-    separate_days: bool,
+    stroke: CurveStroke,
 ) {
+    let CurveStroke {
+        color,
+        width,
+        separate_days,
+    } = stroke;
     if values.len() < c.end {
         return;
     }
@@ -841,7 +850,18 @@ fn paint_rsi(w: &mut Window, cx: &mut App, s: &Scale, c: &Chart, data: &Derived,
         false,
         false,
     );
-    plot_curve(w, s, c, &data.rsi, |v| s.rsi_y(v), RSI, 1.55, false);
+    plot_curve(
+        w,
+        s,
+        c,
+        &data.rsi,
+        |v| s.rsi_y(v),
+        CurveStroke {
+            color: RSI,
+            width: 1.55,
+            separate_days: false,
+        },
+    );
     if let Some(v) = data.rsi.get(c.end - 1).copied().flatten() {
         let y = s.rsi_y(v).clamp(
             s.main_bottom + 10.,
@@ -1017,7 +1037,18 @@ fn paint_scaled(
                 || c.overlays.iter().any(|o| c.permits(o) && o.action == a)
         });
         if show && !overridden {
-            plot_curve(w, s, c, values, |v| s.y(v), color, width, separate_days);
+            plot_curve(
+                w,
+                s,
+                c,
+                values,
+                |v| s.y(v),
+                CurveStroke {
+                    color,
+                    width,
+                    separate_days,
+                },
+            );
         }
     }
     let bucket = if latest.is_bullish() { UP } else { DOWN };

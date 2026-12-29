@@ -412,8 +412,8 @@ impl Chart {
         stamp(bar, self.tf)
     }
     pub(super) fn allows_session_vwap(&self) -> bool {
-        self.local_clock.map_or_else(
-            || {
+        self.local_clock.map_or(
+            {
                 matches!(
                     self.tf,
                     Timeframe::Seconds(_) | Timeframe::Minutes(_) | Timeframe::Hours(_)
@@ -595,7 +595,11 @@ impl Chart {
             .close
             .raw()
             .checked_sub(previous)?;
-        (previous > 0).then(|| (delta, 100. * (delta as f64 / previous as f64)))
+        if previous > 0 {
+            Some((delta, 100. * (delta as f64 / previous as f64)))
+        } else {
+            None
+        }
     }
     pub fn visible(&self) -> &[Candle] {
         &self.series.candles[self.start..self.end]

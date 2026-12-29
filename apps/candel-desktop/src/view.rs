@@ -38,7 +38,7 @@ const PANEL: u32 = 0x0a0a0a;
 const TILE: u32 = 0x1b1b1b;
 const LINE: u32 = 0x1d1d1d;
 const TEXT: u32 = 0xffffff;
-const DIM: u32 = 0xbabaBA;
+const DIM: u32 = 0xbababa;
 const ACTIVE: u32 = 0x282e3f;
 pub(super) fn row() -> Div {
     div().flex().flex_row().items_center()
@@ -1793,7 +1793,7 @@ impl Terminal {
             Panel::Objects => {
                 panel=panel.child(self.chart_layout_controls(cx)).child(row().justify_between().child(bold(format!("Drawings · {}/6",c.overlays.len())))
                     .child(tab("show-all",if c.settings.hidden{"Show all"}else{"Hide all"},false)
-                        .on_click(cx.listener(|s,_,_,cx|{if let Some(c)=&mut s.chart{c.settings.hidden=!c.settings.hidden;}cx.notify();}))))
+                        .on_click(cx.listener(|s,_,_,cx|{if let Some(c)=&mut s.chart{c.settings.hidden = !c.settings.hidden;}cx.notify();}))))
                     .when(c.overlays.is_empty(),|e|e.child(muted("Select a drawing tool in the left rail, then click the chart to place its anchors.")))
                     .children(c.overlays.iter().enumerate().filter(|(_,study)|c.permits(study)).map(|(i,study)|{
                         let selected=self.desk.objects==Some(i);
@@ -2458,10 +2458,10 @@ impl Terminal {
             .map(|code| format!(" · {code}"))
             .unwrap_or_default();
         let title = format!(
-            "{} · {} · {}",
+            "{} · {} · {}{denom}",
             c.series.symbol.ticker,
             c.series.symbol.exchange,
-            format!("{}{denom}", c.interval_label())
+            c.interval_label()
         );
         let shown = [
             ("Vol", settings.volume, UP, Some(v)),

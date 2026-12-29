@@ -540,9 +540,13 @@ impl Terminal {
         }
     }
     fn accept_chart(&mut self, key: WorkspaceKey, mut chart: Chart) {
-        let missing = if self.active_workspace.as_ref() == Some(&key) && self.chart.is_some() {
+        let missing = if let Some(current) = self
+            .chart
+            .as_mut()
+            .filter(|_| self.active_workspace.as_ref() == Some(&key))
+        {
             self.desk.recalc = false;
-            self.chart.as_mut().unwrap().refresh(chart)
+            current.refresh(chart)
         } else {
             self.forget_displayed_chart();
             let missing = self
