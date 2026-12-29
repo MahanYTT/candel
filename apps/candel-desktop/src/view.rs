@@ -676,7 +676,12 @@ impl Terminal {
     }
     fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
         col().id("turns").track_scroll(&self.scroll).flex_1().overflow_y_scroll().p_3().gap_4()
-        .when(self.turns.is_empty()&&self.chart.is_none()&&self.price_history.is_none()&&!self.setup,|e|e.child(col().gap_3().flex_shrink_0().pt_3()
+        .when(self.turns.is_empty()&&self.archive_selected()&&!self.setup,|e|e.child(col().gap_3().flex_shrink_0().pt_3()
+            .child(bold("Explore the archive").text_size(px(17.)))
+            .child(muted("Select a dated session to inspect the published prices. Open a market listing or your own price file to use chart tools and Copilot."))
+            .child(button("copilot-archive-file","Open price CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
+            .child(button("copilot-archive-find","Find a listing",false).on_click(cx.listener(|s,_,w,cx|s.show_search(w,cx))))))
+          .when(self.turns.is_empty()&&self.chart.is_none()&&self.price_history.is_none()&&!self.archive_selected()&&!self.setup,|e|e.child(col().gap_3().flex_shrink_0().pt_3()
             .child(bold("A workspace for your chart").text_size(px(17.)))
             .child(muted("Open a listing or a price CSV. Copilot can summarize reported observations and, on complete OHLCV, mark price levels and draw moving averages."))
             .child(button("copilot-open","Open price CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
@@ -709,7 +714,7 @@ impl Terminal {
         }))
     }
 
-    fn show_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel();
         if self.desk.drag.is_some() || self.desk.tool.is_some() {
             self.tool(None);
@@ -961,6 +966,12 @@ impl Terminal {
                 "left" if m.alt && m.shift => self.change_dock_width(-24, cx),
                 "right" if m.alt && m.shift => self.change_dock_width(24, cx),
                 "/" => self.presentation(Panel::Indicators, w, cx),
+                "left" | "right" | "up" | "down" | "home" | "end"
+                    if self.archive_selected() && self.desk.drawer.is_none() && self.root_focus.is_focused(w) && !m.alt && !m.shift =>
+                {
+                    self.archive.navigate(key);
+                    cx.stop_propagation();
+                }
                 "left" | "right" | "home" | "end" | "pageup" | "pagedown"
                     if self.price_history.is_some() =>
                 {
@@ -1081,7 +1092,9 @@ impl Terminal {
                     .map(|p| p.data.symbol.ticker.clone())
             })
             .or_else(|| self.listing.as_ref().map(|s| s.symbol.ticker.clone()))
+            .or_else(|| self.archive_selected().then(|| self.archive.selection().unwrap().0.code.clone()))
             .unwrap_or_else(|| "Search".into());
+        let archive = self.archive_selected();
         let category = self
             .chart
             .as_ref()
@@ -1091,7 +1104,7 @@ impl Terminal {
                     .as_ref()
                     .filter(|p| p.local_basis().is_some())
                     .map(|_| "CSV")
-            });
+            }).or_else(|| archive.then_some("ARCHIVE"));
         let local = self.local_path.is_some();
         let source = self
             .listing
@@ -1165,12 +1178,13 @@ impl Terminal {
                     .bg(rgb(0x141414))
                     .p(px(2.))
                     .rounded(px(9.))
+                    .when(archive,|e|e.child(muted("Published sessions").px_2()))
                     .when(local,|e|e.child(muted(self.chart.as_ref().map(Chart::interval_label).or_else(||self.price_history.as_ref().map(|p|p.interval_label())).unwrap_or_else(||"File observations".into())).px_2()))
                     .children(
                         choices
                             .into_iter()
                             .enumerate()
-                            .filter(|_|!local)
+                            .filter(|_|!local && !archive)
                             .filter(|(_, tf)| {
                                 mid || matches!(
                                     tf,
@@ -1207,6 +1221,8 @@ impl Terminal {
                         ""
                     } else if self.bar_style {
                         "Candles"
+                    } else if archive {
+                        "Close marks"
                     } else {
                         "Line"
                     },
@@ -2131,6 +2147,7 @@ impl Terminal {
             .gap_2();
         if key == Drawer::Data {
             content=content.child(row().gap_2().flex_wrap().child(button("data-csv","Open price CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
+                .when(self.archive.report.is_ok(),|e|e.child(button("data-open-archive","Published Taiwan sessions",self.archive_selected()).on_click(cx.listener(|s,_,_,cx|s.return_archive(cx)))))
                 .child(button("data-sec","Import listing files",false).on_click(cx.listener(|s,_,_,cx|s.open_directory_file(cx))))
                 .when(self.listing.as_ref().is_some_and(Self::history_allowed)||self.local_path.is_some(),|e|e.child(button("data-reload","Reload history",false).on_click(cx.listener(|s,_,_,cx|s.load(s.timeframe,cx)))))
                 .when(self.listing.as_ref().is_some_and(|h|!Self::history_allowed(h)),|e|e.child(button("data-find-priced","Find priced listing",false).on_click(cx.listener(|s,_,w,cx|s.find_reference_pricing(w,cx))))))
@@ -2881,7 +2898,8 @@ impl Render for Terminal {
                 .when_some(self.price_history.as_ref(), |e, p| {
                     e.child(self.price_history_surface(p, w, cx))
                 })
-                .when(self.chart.is_none() && self.price_history.is_none(), |e| {
+                .when(self.archive_selected(),|e|e.child(self.archive_surface(cx)))
+                .when(self.chart.is_none() && self.price_history.is_none() && !self.archive_selected(), |e| {
                     e.child(self.welcome(cx))
                 })
                 .when(

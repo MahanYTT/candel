@@ -3,6 +3,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod appearance;
+mod archive;
 mod chart;
 mod chart_layout;
 mod desk;
@@ -97,6 +98,7 @@ struct Terminal {
     runtime: Handle,
     router: Arc<MarketRouter>,
     market_ui: market_ui::MarketUi,
+    archive: archive::OpenArchive,
     layout_ui: chart_layout::LayoutUi,
     export_ui: observation_export::ExportUi,
     appearance: appearance::AppearanceUi,
@@ -159,6 +161,7 @@ impl Terminal {
             runtime,
             router: Arc::new(MarketRouter::new()),
             market_ui: market_ui::MarketUi::new(cx),
+            archive: archive::OpenArchive::new(),
             layout_ui: chart_layout::LayoutUi::default(),
             export_ui: observation_export::ExportUi::default(),
             appearance: appearance::AppearanceUi::default(),
@@ -210,6 +213,7 @@ impl Terminal {
             qa_files: None,
             line_bounds: Default::default(),
         };
+        if let Err(message) = &this.archive.report { this.data_error = message.clone(); }
         this.watch_update(None, cx);
         this
     }
@@ -454,7 +458,7 @@ impl Terminal {
                             && kind == HistoryRequest::Refresh
                         {
                             this.data_error = format!("CSV refresh failed: {err}");
-                        } else if this.chart.is_some() || this.price_history.is_some() {
+                        } else if this.chart.is_some() || this.price_history.is_some() || this.archive_selected() {
                             this.desk.notice(format!("CSV not opened: {err}"));
                         } else {
                             this.data_error = format!("CSV not opened: {err}");

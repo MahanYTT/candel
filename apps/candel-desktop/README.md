@@ -2,6 +2,12 @@
 
 The native terminal is Rust + GPUI. It does not launch a website, a WebView, a broker, or the legacy HTTP server. On a normal cold start it reads local preferences and saved pins; it does not search for a symbol, request market prices, or contact a model until you choose an action. This is a market-data and chart-analysis workspace, not a way to place trades.
 
+## First run without a market key
+
+The native desktop opens the same [attributed Taiwan archive](../candel-site/open-data/README.md) as the browser. Switch separately verified XTAI common stocks, then inspect each published session in TWD, with its original price, shares, transaction count, date and source edition. These stored observations never make an upstream request, use a credential, imply a previous-day close or fill the gap between dates. Missing fields are shown as not reported. The archive is not the paid history, local CSV, live price, quote, paper-trading or backtest input.
+
+Use Left/Right for sessions or Up/Down for stocks with the workspace focused. Clicking a mark selects the published session. After opening your own listing or price CSV, **Data > Published Taiwan sessions** explicitly returns to the archive.
+
 ## Find the right listing
 
 - Press **Ctrl+K** and type a company, ticker, or `VENUE:TICKER`. A short debounce avoids querying every keystroke. Press Enter to submit a one-character ticker. Inspect the ticker, venue/MIC, security type, and exact currency before opening a result. **GBp** and **GBP** are not the same unit. Arrow keys move between results, Page Up/Down moves farther, Enter opens the selected row, and Escape dismisses the search.

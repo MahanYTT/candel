@@ -465,7 +465,29 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
             cx.notify();
         })
         .unwrap();
-    capture(handle, cx, "flow-01-empty");
+    // Actual first paint: the public archive is shipped, not fetched at startup.
+    // These are observations from the reviewed production asset, not the CSV fixture below.
+    let latest=handle.update(cx,|app,_,_|{
+        assert!(app.archive_selected() && app.listing.is_none() && app.local_path.is_none());
+        let (stock,session)=app.archive.selection().unwrap();
+        assert_eq!((stock.code.as_str(),stock.figi.as_str()),("2330","BBG000BN2JD8"));
+        assert_eq!(session.date,stock.sessions.last().unwrap().date);
+        assert!(session.shares.is_some() && session.transactions.is_some() && session.close.value.raw()>0);
+        session.date
+    }).unwrap();
+    capture(handle, cx, "flow-01-open-archive");
+    key(handle,cx,"down");
+    assert!(handle.update(cx,|a,_,_|a.archive.selection().is_some_and(|(x,_)|x.code=="1623") && a.fetch.task.is_none()).unwrap(),"Archive keyboard listing switch failed");
+    key(handle,cx,"end");
+    let (x,y)=handle.update(cx,|a,_,_|{
+        let b=a.line_bounds.get().expect("archive plot was laid out");
+        (f32::from(b.left())+2.,f32::from(b.top())+f32::from(b.size.height)/2.)
+    }).unwrap();
+    click(handle,cx,x,y);
+    assert!(handle.update(cx,|a,_,_|a.archive.selection().is_some_and(|(x,s)|s.date<x.sessions.last().unwrap().date)).unwrap(),"real pointer did not select the earlier archive session");
+    capture(handle,cx,"flow-01b-selected-tewc");
+    key(handle,cx,"up");key(handle,cx,"end");
+    assert!(handle.update(cx,|a,_,_|a.archive.selection().is_some_and(|(x,s)|x.code=="2330" && s.date==latest)).unwrap());
     key(handle, cx, "ctrl-o");
     until(
         handle,
@@ -476,6 +498,7 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
     .await;
     handle
         .update(cx, |app, _, _| {
+            assert!(!app.archive_selected(), "manual CSV must replace the archive");
             let c = app.chart.as_ref().unwrap();
             assert_eq!(c.series.symbol, Symbol::new("LOCAL", "QA_FIXTURE"));
             assert_eq!(c.series.candles.len(), 100);
@@ -990,7 +1013,9 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
     capture(handle, cx, "flow-15-utc-observations");
     std::fs::write(
         &timed,
-        "timestamp_ms,open,high,low,close,volume\n10001,2,3,1,2,\n",
+        // Missing volume is valid OHLC. Use a genuinely impossible range for
+        // this failure-path test so it cannot hide successful nullable imports.
+        "timestamp_ms,open,high,low,close,volume\n10001,2,3,1,4,\n",
     )
     .unwrap();
     handle
@@ -1032,7 +1057,7 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
     )
     .await;
     verify_us_pair(handle, cx, &dir).await;
-    std::fs::write(dir.join(if std::env::args_os().any(|a|a=="--compact"){"flow-compact-pass.txt"}else{"flow-regular-pass.txt"}),"first-start, CSV, keys, drawing/cancel, pan/zoom, overlay, offline directory, no-data recovery, compact, typeahead, stale rows, paging, session credential mask").unwrap();
+    std::fs::write(dir.join(if std::env::args_os().any(|a|a=="--compact"){"flow-compact-pass.txt"}else{"flow-regular-pass.txt"}),"verified archival XTAI:2330 + XTAI:1623, pointer/keyboard source switching, CSV, keys, drawing/cancel, pan/zoom, overlay, offline directory, no-data recovery, compact, typeahead, stale rows, paging, session credential mask").unwrap();
 }
 
 // The file chooser is the only substituted OS interaction; all import, paging, keyboard
