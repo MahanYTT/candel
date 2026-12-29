@@ -76,7 +76,8 @@ def embedded(client, base, src):
     tracked = output(["git","ls-files","--","apps/candel-site/js/"],src).splitlines()
     require(bool(tracked), "missing tracked browser sources")
     extras = output(["git","ls-files","--","apps/candel-site/open-data/",
-                     "apps/candel-site/reports/"],src).splitlines()
+                     "apps/candel-site/reports/","apps/candel-site/app/",
+                     "apps/candel-site/mobile/"],src).splitlines()
     for path in [*tracked,*extras]:
         p = src/path
         if p.suffix.lower() not in {".js",".mjs",".json",".html",".css",".svg"}:
@@ -132,7 +133,7 @@ def qualify(archive, expected_sha, workspace, expected_commit, evidence):
             require((app/name).read_bytes() == (root/path).read_bytes(), "source notice differs: "+name)
         guide = (app/"START-HERE.txt").read_text(encoding="utf-8")
         require(all(s in guide for s in (expected_commit,"Candel-Desktop.exe","127.0.0.1:8787/app/",
-                                         "127.0.0.1:8787/mobile/","VCRUNTIME140.dll","latest-supported-vc-redist","unsigned")), "incomplete start instructions")
+                                         "127.0.0.1:8787/mobile/","CANDEL_DATA_DIR","VCRUNTIME140.dll","latest-supported-vc-redist","unsigned")), "incomplete start instructions")
         for name in sorted(EXES):
             exe = app/name; rec = manifest["executables"][name]
             require(rec["sha256"] == sums[name] and rec["bytes"] == exe.stat().st_size
