@@ -64,3 +64,18 @@ For a code like 6488 (GlobalWafers), open `/reports/tpex/?q=6488` to see exactly
 The [complete dated TPEx edition](tpex-all-issues.json) is separate from the four-digit view. It contains every original issue, including funds, preferred issues and warrants; no per-row class or trading currency is inferred. On Dec 29 it contained **13,837 unique codes**, **5,237 reported closes** and **8,600 without a close**. The lightweight [code-only venue index](tpex-complete-codes.json) supports the wrong-exchange guard without loading the complete price report on startup. /reports/tpex/?scope=all opens all issues; /reports/tpex/?q=00679B opens its exact reported row.
 
 To recheck with an independently saved, authorized edition, run `python scripts/update-tpex-venue-evidence.py --original TPEX-original.csv`. Updating requires both same-date exchange editions and an explicit retrieval clock. Keep source fields missing when the exchange did not publish them.
+
+From the repository root, verify all three TPEx artifacts against the same original CSV:
+
+```sh
+python scripts/update-tpex-venue-evidence.py --original TPEX-original.csv
+python scripts/update-tpex-complete.py --original TPEX-original.csv
+```
+
+For a new edition, update the paired TWSE report first. Explicitly record the TPEx file’s actual UTC retrieval time, then regenerate the lightweight membership index and the separate on-demand full report. Never reuse an earlier retrieval timestamp for a new file.
+
+```sh
+python scripts/update-tpex-venue-evidence.py --original TPEX-original.csv --retrieved-at "YYYY-MM-DDTHH:MM:SSZ" --write
+python scripts/update-tpex-complete.py --original TPEX-original.csv --write
+python scripts/update-tpex-complete.py --original TPEX-original.csv
+```
