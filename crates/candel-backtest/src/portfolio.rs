@@ -33,12 +33,19 @@ pub struct PortfolioBacktestConfig {
     pub weighting: PortfolioWeightingMode,
     pub commission_bps: f64,
     pub slippage_bps: f64,
+    /// Per-side adverse fill adjustment; 1 bp if omitted, 0 explicitly disables it.
+    #[serde(default = "default_portfolio_spread_bps")]
+    pub spread_bps: f64,
     pub allow_short: bool,
     /// Optional volatility target (e.g. `18.0` = 18% annualized portfolio vol scaling)
     pub target_annual_vol_pct: Option<f64>,
     /// Explicit assumption; without it only per-observation risk ratios are reported.
     #[serde(default)]
     pub periods_per_year: Option<f64>,
+}
+
+fn default_portfolio_spread_bps() -> f64 {
+    1.0
 }
 
 impl Default for PortfolioBacktestConfig {
@@ -48,6 +55,7 @@ impl Default for PortfolioBacktestConfig {
             weighting: PortfolioWeightingMode::InverseVolatility,
             commission_bps: 4.0,
             slippage_bps: 2.0,
+            spread_bps: default_portfolio_spread_bps(),
             allow_short: true,
             target_annual_vol_pct: None,
             periods_per_year: None,
@@ -70,7 +78,18 @@ pub struct AssetAttributionDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortfolioExecutionAssumptions {
+    pub commission_bps: f64,
+    pub slippage_bps: f64,
+    pub spread_bps: f64,
+    pub cost_basis: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PortfolioBacktestReport {
+    /// Older reports do not establish which execution costs were used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_assumptions: Option<PortfolioExecutionAssumptions>,
     pub calibration_bars: usize,
     pub evaluation_bars: usize,
     pub common_timestamp_bars: usize,
@@ -111,7 +130,8 @@ pub fn run_portfolio_backtest(
         || !cfg.initial_capital.is_finite()
         || !(0.0..=1e15).contains(&cfg.initial_capital)
         || cfg.initial_capital == 0.0
-        || [cfg.commission_bps, cfg.slippage_bps]
+        || cfg.slippage_bps + cfg.spread_bps >= 10_000.0
+        || [cfg.commission_bps, cfg.slippage_bps, cfg.spread_bps]
             .iter()
             .any(|v| !v.is_finite() || !(0.0..=10_000.0).contains(v))
         || cfg
@@ -121,7 +141,7 @@ pub fn run_portfolio_backtest(
             !x.is_finite() || x <= 0. || x > 1000. || cfg.periods_per_year.is_none()
         })
     {
-        return Err(invalid("specify 1-32 real series, a positive notional, valid costs, and an explicit periods_per_year to use annual risk targeting"));
+        return Err(invalid("specify 1-32 real series, a positive notional, per-side costs from 0 to 10,000 bps with slippage + spread strictly below 10,000 bps, and an explicit periods_per_year to use annual risk targeting"));
     }
     let mut names = std::collections::BTreeSet::new();
     for a in assets {
@@ -269,7 +289,7 @@ pub fn run_portfolio_backtest(
             position_size_pct: vol_pos_fraction,
             commission_bps: cfg.commission_bps,
             slippage_bps: cfg.slippage_bps,
-            spread_bps: 1.0,
+            spread_bps: cfg.spread_bps,
             allow_short: cfg.allow_short,
             stop_loss_pct: None,
             take_profit_pct: None,
@@ -378,6 +398,12 @@ pub fn run_portfolio_backtest(
     let effective_bets_n = if hhi > 1e-9 { 1.0 / hhi } else { n as f64 };
 
     Ok(PortfolioBacktestReport {
+        execution_assumptions: Some(PortfolioExecutionAssumptions {
+            commission_bps: cfg.commission_bps,
+            slippage_bps: cfg.slippage_bps,
+            spread_bps: cfg.spread_bps,
+            cost_basis: "per_side_basis_points".into(),
+        }),
         calibration_bars,evaluation_bars:aligned_len,common_timestamp_bars:common,original_bars_per_asset,
         calibration_through_ns:timestamps[calibration_bars-1],evaluated_from_ns:timestamps[calibration_bars],
         periods_per_year:cfg.periods_per_year,sharpe_per_observation:per_sr,sortino_per_observation:per_sortino,allocation_fraction:vol_pos_fraction,

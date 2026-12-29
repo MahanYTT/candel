@@ -38,7 +38,7 @@ Normal requests ask the provider; they **never** silently fall back to older val
 
 Compatibility clients of `/api/v1/candles`, scripts, backtests, AI and MCP must send the provider ticker exactly as published, including any lowercase share-class suffix. Only the named Binance and Coinbase spot adapters normalize their product codes. Legacy cached spot responses remain available via `source=cache`; a local CSV cannot be retrieved or relabelled as verified provider history through this endpoint.
 
-Analysis requests do not silently substitute a different number of bars. For an explicit `limit`, the permitted ranges are: scripts 20–2000, backtests 30–2000, AI analysis 30–1000, council 40–1000 and HTTP strategy lab 60–2000. The MCP strategy lab accepts an integer from 60 through 1500. Omit a setting for its documented default. Invalid windows, malformed MCP timeframes, and empty script/backtest sources are rejected before contacting a data provider.
+Analysis requests do not silently substitute a different number of bars. For an explicit `limit`, the permitted ranges are: scripts 20ï¿½2000, backtests 30ï¿½2000, AI analysis 30ï¿½1000, council 40ï¿½1000 and HTTP strategy lab 60ï¿½2000. The MCP strategy lab accepts an integer from 60 through 1500. Omit a setting for its documented default. Invalid windows, malformed MCP timeframes, and empty script/backtest sources are rejected before contacting a data provider.
 
 ### Official TWSE last published close (no data key)
 
@@ -120,6 +120,8 @@ The relay stores opaque device snapshots for the signed-in owner. An exact retry
 ### Historical multi-asset portfolio scenarios
 
 `POST /api/v1/cluster/portfolio` accepts caller-supplied positive-price OHLC observations. It does not import holdings, convert foreign currencies or send orders. Every asset needs at least 50 chronological, distinct observations on exactly shared timestamps. The first third (at least 25 observations) calibrates weights and correlations; none of those bars enter the reported out-of-sample equity curve. The response names both time ranges and the count excluded per series can be computed from original_bars_per_asset and common_timestamp_bars. Zero denominators are null. Per-observation risk ratios do not pretend to be annualized: set a justified periods_per_year explicitly if annual risk ratios/volatility targeting are required. The concentration-equivalent number of positions is not a count of statistically independent bets.
+
+The optional `config.spread_bps` models an adverse fill adjustment **on each side**, not a quoted full bid/ask width. Omitting it preserves the historical 1 bp per-side setting; use 0 for no modeled spread. Commission, slippage and spread are finite nonnegative basis points, each at most 10,000. Combined slippage and spread must be strictly below 10,000 bps so execution prices stay positive. New reports return the applied values in `execution_assumptions` with `cost_basis: "per_side_basis_points"`; older reports with no assumptions do not establish their costs.
 
 ### Research metrics and limits
 

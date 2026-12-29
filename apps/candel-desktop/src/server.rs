@@ -4465,6 +4465,8 @@ struct DesktopQuantPortfolioReq {
     #[serde(default)]
     weighting: candel_backtest::PortfolioWeightingMode,
     #[serde(default)]
+    spread_bps: Option<f64>,
+    #[serde(default)]
     target_annual_vol_pct: Option<f64>,
     #[serde(default)]
     periods_per_year: Option<f64>,
@@ -4503,6 +4505,9 @@ async fn api_quant_portfolio(
         weighting: req.weighting,
         commission_bps: 4.0,
         slippage_bps: 2.0,
+        spread_bps: req
+            .spread_bps
+            .unwrap_or_else(|| candel_backtest::PortfolioBacktestConfig::default().spread_bps),
         allow_short: true,
         target_annual_vol_pct: req.target_annual_vol_pct,
         periods_per_year: req.periods_per_year,

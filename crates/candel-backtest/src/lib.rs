@@ -16,7 +16,7 @@ pub use backtest::{
 };
 pub use portfolio::{
     run_portfolio_backtest, AssetAttributionDto, PortfolioAssetSeries, PortfolioBacktestConfig,
-    PortfolioBacktestReport, PortfolioWeightingMode,
+    PortfolioBacktestReport, PortfolioExecutionAssumptions, PortfolioWeightingMode,
 };
 pub use replay::{BarReplaySession, ReplayPosition, ReplaySnapshot};
 pub use sweep::{
