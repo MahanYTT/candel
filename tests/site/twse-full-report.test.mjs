@@ -18,3 +18,16 @@ test('wrong clock, missing source and contradictory prices/counts fail rather th
     const altered=structuredClone(saved);change(altered);assert.throws(()=>readBoard(altered));
   }
 });
+
+test('distinct dated TPEx scope cannot stand in for the TWSE source or invent a closing observation',()=>{
+  const t=JSON.parse(readFileSync(new URL('../../apps/candel-site/open-data/tpex-venue-evidence.json',import.meta.url),'utf8'));
+  assert.throws(()=>readBoard(t));
+  assert.throws(()=>readBoard(saved,Date.now(),'tpex'));
+  assert.equal(readBoard(t,Date.now(),'tpex').rows.length,t.row_count);
+  assert.ok(t.row_count <= t.source_row_count);
+  assert.equal(t.twse_source_sha256,saved.source_sha256);
+  assert.equal(t.session_date,saved.session_date);
+  for(const a of [s=>s.twse_source_sha256='wrong',s=>s.source_row_count=1,s=>s.rows[0][0]='0101']){
+    const v=structuredClone(t);a(v);assert.throws(()=>readBoard(v,Date.now(),'tpex'));
+  }
+});

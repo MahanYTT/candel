@@ -96,6 +96,21 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
             file!("js/account-pins.mjs", "text/javascript; charset=utf-8"),
         )
         .route(
+            "/reports/tpex",
+            get(|| async { axum::response::Redirect::permanent("/reports/tpex/") }),
+        )
+        .route(
+            "/reports/tpex/",
+            get(|| async { document(include_str!("../../candel-site/reports/tpex/index.html")) }),
+        )
+        .route(
+            "/open-data/tpex-venue-evidence.json",
+            file!(
+                "open-data/tpex-venue-evidence.json",
+                "application/json; charset=utf-8"
+            ),
+        )
+        .route(
             "/reports/taiwan",
             get(|| async { axum::response::Redirect::permanent("/reports/taiwan/") }),
         )

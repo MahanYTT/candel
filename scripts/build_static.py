@@ -22,7 +22,7 @@ def build(out, coinbase_rights=False):
         src = SOURCE / path
         if not src.is_file() or src.is_symlink() or not src.resolve().is_relative_to(SOURCE.resolve()):
             raise ValueError(f"unusable or redirecting source asset: {path}")
-    if not {Path("app/index.html"), Path("mobile/index.html"), Path("open-data/twse-observations.json")} <= set(rels):
+    if not {Path("app/index.html"), Path("mobile/index.html"), Path("open-data/twse-observations.json"), Path("open-data/twse-daily-report.json"), Path("open-data/tpex-venue-evidence.json"), Path("reports/taiwan/index.html"), Path("reports/tpex/index.html")} <= set(rels):
         raise ValueError("the current public market routes and attributed exchange observations must be tracked")
     out.mkdir(exist_ok=True, parents=True)
     for path in rels:

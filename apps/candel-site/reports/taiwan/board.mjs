@@ -1,7 +1,9 @@
 /* Candel. A local, dated exchange publication, not a quote source, account or order interface. */
 const FIELDS = ['code','name','open','high','low','close','shares','transactions'];
-const DATASET = 'https://data.gov.tw/en/datasets/11549';
-const RESOURCE = 'https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data';
+const editions=Object.freeze({
+  twse:{dataset:'https://data.gov.tw/en/datasets/11549',resource:'https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data',file:'twse-daily-report.json'},
+  tpex:{dataset:'https://data.gov.tw/en/datasets/11370',resource:'https://www.tpex.org.tw/web/stock/aftertrading/DAILY_CLOSE_quotes/stk_quote_result.php?l=zh-tw&o=data',file:'tpex-venue-evidence.json'}
+});
 const LICENSE = 'https://data.gov.tw/en/license';
 const LIMIT = 4_000_000;
 const PAGE = 30;
@@ -17,9 +19,10 @@ const digits = s => typeof s === 'string' && /^(?:0|[1-9]\d{0,19})$/.test(s) && 
 const price = s => typeof s === 'string' && /^(?:0|[1-9]\d{0,15})(?:\.\d{1,8})?$/.test(s) &&
   /[1-9]/.test(s);
 const scal = s => {const [h,t='']=s.split('.');return BigInt(h)*100000000n+BigInt(t.padEnd(8,'0'));};
-export function readBoard(doc, now=Date.now()) {
-  requireThat(doc?.schema_version === 1 && doc?.dataset_url === DATASET && doc.resource_url === RESOURCE &&
-    doc.license_url === LICENSE && plain(doc.attribution,800) && doc.attribution.includes('Open Government Data License, version 1.0') &&
+export function readBoard(doc, now=Date.now(), exchange='twse') {
+  const edition=editions[exchange];requireThat(edition && (exchange==='twse'||exchange==='tpex'),'Unknown edition.');
+  requireThat(doc?.schema_version === 1 && doc?.dataset_url === edition.dataset && doc.resource_url === edition.resource &&
+    doc.license_url === LICENSE && plain(doc.attribution,800) && /Open Government Data Licen[cs]e.{0,12}1\.0/i.test(doc.attribution) &&
     /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(doc.retrieved_at) && Array.isArray(doc.fields) &&
     doc.fields.length === FIELDS.length && FIELDS.every((f,i)=>doc.fields[i]===f),'Unknown report format or missing attribution.');
   const received=Date.parse(doc.retrieved_at), date=dayOf(doc.session_date);
@@ -27,6 +30,7 @@ export function readBoard(doc, now=Date.now()) {
     date<=received+8*3600000 && typeof doc.source_sha256==='string' && /^[a-f0-9]{64}$/.test(doc.source_sha256) &&
     Number.isSafeInteger(doc.source_bytes) && doc.source_bytes>0 && doc.source_bytes<=LIMIT,'Unverified publication date or source fingerprint.');
   requireThat(Array.isArray(doc.rows) && doc.rows.length>0 && doc.rows.length<=20000 && doc.row_count===doc.rows.length,'Invalid published row count.');
+  if(exchange==='tpex')requireThat(Number.isSafeInteger(doc.source_row_count)&&doc.source_row_count>=doc.rows.length && /^[a-f0-9]{64}$/.test(doc.twse_source_sha256) && doc.rows.every(r=>Array.isArray(r)&&/^[1-9]\d{3}$/.test(r[0])),'Unverified Taipei Exchange scope or comparison edition.');
   const codes=new Set();let closes=0;
   for(const row of doc.rows) {
     requireThat(Array.isArray(row) && row.length===FIELDS.length && typeof row[0]==='string' && /^[a-z\d][a-z\d._-]{0,31}$/i.test(row[0]) &&
@@ -53,12 +57,15 @@ async function start(){
   const $=id=>document.getElementById(id);
   const c=new AbortController(),timer=setTimeout(()=>c.abort(),10000);
   try{
-    const res=await fetch('../../open-data/twse-daily-report.json',{mode:'same-origin',credentials:'omit',cache:'no-cache',redirect:'error',referrerPolicy:'no-referrer',signal:c.signal});
+    const exchange=document.documentElement.dataset.exchange || 'twse';
+    if(!['twse','tpex'].includes(exchange))throw Error('Unknown exchange.');
+    const res=await fetch('../../open-data/'+editions[exchange].file,{mode:'same-origin',credentials:'omit',cache:'no-cache',redirect:'error',referrerPolicy:'no-referrer',signal:c.signal});
     if(!res.ok||!/^application\/json(?:;|$)/i.test(res.headers.get('Content-Type')||''))throw Error('The saved publication is unavailable.');
     const {readBoundedText}=await import('../../js/market.mjs');
-    const doc=readBoard(JSON.parse(await readBoundedText(res,LIMIT)));
+    const doc=readBoard(JSON.parse(await readBoundedText(res,LIMIT)),Date.now(),exchange);
     $('edition').textContent=doc.session_date;
     $('coverage').textContent=doc.row_count.toLocaleString('en')+' published rows · '+doc.reported_closes.toLocaleString('en')+' reported closes · '+(doc.row_count-doc.reported_closes).toLocaleString('en')+' without a close.';
+    if(exchange==='tpex')$('coverage').textContent+=' Scope: all four-digit codes beginning 1 to 9, from '+doc.source_row_count.toLocaleString('en')+' instruments in the source file; other codes are not included.';
     $('credit').textContent=doc.attribution;
     $('retrieval').textContent='Retrieved '+doc.retrieved_at+' · Original CSV SHA-256: '+doc.source_sha256;
     let page=0, items=doc.rows;
@@ -85,7 +92,8 @@ async function start(){
     $('query').addEventListener('input',search);$('filter').addEventListener('change',search);
     $('prev').addEventListener('click',()=>{page--;paint();});$('next').addEventListener('click',()=>{page++;paint();});
     $('jump').addEventListener('submit',e=>{e.preventDefault();const p=$('page-input').valueAsNumber;if(Number.isSafeInteger(p)&&p>=1&&p<=Math.ceil(items.length/PAGE)){page=p-1;paint();}});
-    paint();
+    const supplied=new URL(location.href).searchParams.get('q');
+    if(exchange==='tpex' && /^[1-9]\d{3}$/.test(supplied||'')){$('query').value=supplied;search();}else paint();
   }catch{ $('edition').textContent='Not available';$('state').textContent='This report could not be verified or loaded. No market values are shown.'; }
   finally{clearTimeout(timer);}
 }

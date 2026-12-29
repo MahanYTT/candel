@@ -54,3 +54,11 @@ python scripts/update-twse-board.py --update                    # explicit netwo
 ```
 
 A whole edition must validate before replacement. The updater refuses mixed dates, duplicate codes, malformed or contradictory values, a changed same-day edition, rollbacks and an unexpected collapse in row count. The data credit applies to the actual report, not any separate market-data vendor.
+
+## Taipei Exchange (TPEx / ROCO), separate publication
+
+[`tpex-venue-evidence.json`](tpex-venue-evidence.json) and the [interactive TPEx report](../reports/tpex/index.html) preserve the exchange's published codes, names, open/high/low/close, shares and transaction counts for **every four-digit code beginning with 1–9** in the included edition. Other instruments in the source are outside this subset. The dated Dec 29, 2026 edition had 904 such rows out of 13,837; 877 reported a numeric close. A dated venue observation is not a permanent issuer classification, a currency, a live quote or a grant of commercial vendor rights. Original data: [Taipei Exchange government dataset 11370](https://data.gov.tw/en/datasets/11370), under the [Open Government Data License, version 1.0](https://data.gov.tw/en/license).
+
+For a code like 6488 (GlobalWafers), open `/reports/tpex/?q=6488` to see exactly what TPEx actually published. A different exchange with the same geographical location or symbol spelling is not interchangeable. The two dated source editions are cross-referenced by original fingerprints; don't use mismatched publication dates to silently change a vendor ticker.
+
+To recheck with an independently saved, authorized edition, run `python scripts/update-tpex-venue-evidence.py --original TPEX-original.csv`. Updating requires both same-date exchange editions and an explicit retrieval clock. Keep source fields missing when the exchange did not publish them.

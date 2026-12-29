@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-exchange="tpex">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark"><meta name="referrer" content="no-referrer">
+  <title>Taipei Exchange: dated four-digit listings | Candel</title>
+  <meta name="description" content="Check original Taipei Exchange codes and published daily observations, separately from the Taiwan Stock Exchange.">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="../../market.css">
+  <link rel="stylesheet" href="../taiwan/board.css">
+</head>
+<body>
+<a class="skip" href="#report">Skip to report</a>
+<header class="top"><a class="brand" href="../../" aria-label="Candel home"><img src="../../favicon.svg" width="28" height="28" alt="">Candel</a><nav aria-label="Candel tools"><a href="../taiwan/">Taiwan Stock Exchange (TWSE)</a><a href="../../app/">Market desk</a><a href="../../mobile/">Mobile</a></nav></header>
+<main id="report" class="exchange-report">
+  <div class="masthead">
+    <div><p class="eyebrow">Exchange reports / Taipei Exchange</p><h1>Taipei Exchange report</h1>
+    <p>Four-digit codes from one published Taipei Exchange (TPEx) edition. This is a different venue from the Taiwan Stock Exchange (TWSE).</p></div>
+    <div class="edition"><span>Published session</span><strong id="edition">Checking report</strong></div>
+  </div>
+  <p id="coverage" aria-live="polite"></p>
+  <p class="units">These are reported values, not live quotes. The source does not identify a currency or security class for each row. “Not reported” means the exchange left the field empty, not zero.</p>
+  <div class="board-tools">
+    <label for="query">Find a code or published name<input id="query" type="search" maxlength="160" autocomplete="off" disabled></label>
+    <label for="filter">Show<select id="filter" disabled><option value="all">All published rows</option><option value="priced">With a close</option><option value="missing">Without a close</option></select></label>
+  </div>
+  <p id="state" role="status">Reading the dated report from Candel.</p>
+  <div class="table-wrap" role="region" aria-label="Exchange rows, horizontally scrollable" tabindex="0">
+    <table><caption class="sr">Original security code and name, OHLC in the published units, shares and transaction counts</caption>
+    <thead><tr><th scope="col">Code</th><th scope="col">Published name</th><th scope="col">Open</th><th scope="col">High</th><th scope="col">Low</th><th scope="col">Close</th><th scope="col">Shares</th><th scope="col">Trades</th></tr></thead>
+    <tbody id="rows"></tbody></table>
+  </div>
+  <nav class="board-pages" aria-label="Report pages">
+    <button id="prev" type="button" disabled>Previous</button><span id="page"></span><button id="next" type="button" disabled>Next</button>
+    <form id="jump"><label for="page-input">Page</label><input id="page-input" type="number" min="1" step="1" inputmode="numeric" disabled><button id="go" type="submit" disabled>Go</button></form>
+  </nav>
+  <section class="source" aria-labelledby="src-title">
+    <h2 id="src-title">Source and original edition</h2>
+    <p id="credit">Taipei Exchange. Daily OTC trading observations, distributed through Taiwan’s government open-data portal (dataset 11370).</p>
+    <p><a href="https://data.gov.tw/en/datasets/11370" rel="noreferrer">Government dataset</a> · <a href="https://www.tpex.org.tw/web/stock/aftertrading/DAILY_CLOSE_quotes/stk_quote_result.php?l=zh-tw&amp;o=data" rel="noreferrer">Exchange’s current CSV</a> · <a href="https://data.gov.tw/en/license" rel="noreferrer">Open Government Data License 1.0</a></p>
+    <p class="micro" id="retrieval"></p>
+    <p><a href="../../open-data/tpex-venue-evidence.json" download="candel-tpex-venue-evidence.json">Download the dated report with source and field names (JSON)</a></p>
+  </section>
+  <noscript><p>JavaScript is required for filtering and paging. The dated JSON download above contains all included four-digit rows and attribution.</p></noscript>
+</main><script type="module" src="../taiwan/board.mjs"></script>
+</body></html>
