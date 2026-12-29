@@ -189,3 +189,42 @@ async fn service_retry_is_shared_for_the_identical_metadata_method_only_and_fres
     assert_eq!(directory(f, &c, &url, Book::Stocks, None).await.unwrap(), 1);
     sv.await.unwrap();
 }
+
+/// No simulated clock: the service quota can expire while a longer outage
+/// for only /stocks is still active; the user can resume allowed operations.
+#[tokio::test]
+async fn shorter_shared_quota_expires_without_extending_or_releasing_the_other_methods_wait() {
+    let r = router();
+    let f = &r.stocks;
+    let c = local();
+    let (u, sv) = reply("503 Unavailable", Some(86400), "").await;
+    assert!(matches!(
+        exact(f, &c, &u, Route::ExactStock).await,
+        Err(FeedError::Unavailable(_))
+    ));
+    sv.await.unwrap();
+    let (u, sv) = reply("429 Too Many Requests", Some(1), "").await;
+    assert!(matches!(
+        paid(f, &c, &u, true).await,
+        Err(FeedError::RateLimited(_))
+    ));
+    sv.await.unwrap();
+    assert!(matches!(
+        exact(f, &c, DENIED, Route::ExactEtf).await,
+        Err(FeedError::Cooldown { seconds: 1, .. })
+    ));
+    tokio::time::sleep(Duration::from_millis(1150)).await;
+    let (u, sv) = reply("200 OK", None, r#"{"status":"ok"}"#).await;
+    assert!(paid(f, &c, &u, true).await.is_ok());
+    sv.await.unwrap();
+    assert!(matches!(
+        exact(f, &c, DENIED, Route::ExactStock).await,
+        Err(FeedError::Cooldown {
+            seconds: 1..=86400,
+            ..
+        })
+    ));
+    let (u, sv) = reply("200 OK", None, "independent method").await;
+    assert!(exact(f, &c, &u, Route::ExactEtf).await.is_ok());
+    sv.await.unwrap();
+}
