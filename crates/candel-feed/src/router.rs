@@ -697,8 +697,14 @@ mod tests {
             parse_user_symbol("NYSE:BRK-B").unwrap(),
             Symbol::new("NYSE", "BRK-B")
         );
-        assert_eq!(parse_user_symbol("bcxe:1AAPLm"), Some(Symbol::new("BCXE", "1AAPLm")));
-        assert_eq!(parse_user_symbol("coinbase:btc-usd"), Some(Symbol::new("COINBASE", "BTC-USD")));
+        assert_eq!(
+            parse_user_symbol("bcxe:1AAPLm"),
+            Some(Symbol::new("BCXE", "1AAPLm"))
+        );
+        assert_eq!(
+            parse_user_symbol("coinbase:btc-usd"),
+            Some(Symbol::new("COINBASE", "BTC-USD"))
+        );
         assert_eq!(
             classify_symbol(&Symbol::new("NASDAQ", "USDC")),
             AssetClass::Stock

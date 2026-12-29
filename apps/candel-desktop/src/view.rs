@@ -782,8 +782,10 @@ impl Terminal {
             .focus_handle(cx)
             .is_focused(w);
         let price_focused = self.price_jump.read(cx).focus_handle(cx).is_focused(w);
-        let board_focused = self.board_selected() && self.board.query.read(cx).focus_handle(cx).is_focused(w);
-        let typing = board_focused || price_focused
+        let board_focused =
+            self.board_selected() && self.board.query.read(cx).focus_handle(cx).is_focused(w);
+        let typing = board_focused
+            || price_focused
             || self.composer.read(cx).focus_handle(cx).is_focused(w)
             || self.search.read(cx).focus_handle(cx).is_focused(w)
             || jump_focused
@@ -883,8 +885,10 @@ impl Terminal {
         } else if m.control || m.platform {
             match key {
                 "k" => self.show_search(w, cx),
-                "b" if m.shift && !self.results_open && !typing =>self.open_board(w,cx),
-                "f" if self.board_selected() && !self.results_open=>self.board.query.read(cx).focus_handle(cx).focus(w,cx),
+                "b" if m.shift && !self.results_open && !typing => self.open_board(w, cx),
+                "f" if self.board_selected() && !self.results_open => {
+                    self.board.query.read(cx).focus_handle(cx).focus(w, cx)
+                }
                 "m" if m.shift => self.open_market_access(w, cx),
                 "j" => self.toggle_chat(w, cx),
                 "o" if m.shift && !self.results_open && !typing => self.choose_layout(false, w, cx),
@@ -935,7 +939,7 @@ impl Terminal {
             cx.stop_propagation();
         } else if key == "enter" {
             if board_focused && !self.results_open {
-                self.filter_board(w,cx);
+                self.filter_board(w, cx);
             } else if price_focused && !self.results_open {
                 if self.price_jump.read(cx).marked_range.is_none() {
                     self.jump_observation(cx);
@@ -977,11 +981,22 @@ impl Terminal {
                 "left" if m.alt && m.shift => self.change_dock_width(-24, cx),
                 "right" if m.alt && m.shift => self.change_dock_width(24, cx),
                 "/" => self.presentation(Panel::Indicators, w, cx),
-                "up"|"down"|"home"|"end"|"pageup"|"pagedown"|"f"
-                    if self.board_selected() && self.desk.drawer.is_none() && self.root_focus.is_focused(w) && !m.alt && !m.shift =>
-                { self.board.nav(key);cx.stop_propagation(); }
+                "up" | "down" | "home" | "end" | "pageup" | "pagedown" | "f"
+                    if self.board_selected()
+                        && self.desk.drawer.is_none()
+                        && self.root_focus.is_focused(w)
+                        && !m.alt
+                        && !m.shift =>
+                {
+                    self.board.nav(key);
+                    cx.stop_propagation();
+                }
                 "left" | "right" | "up" | "down" | "home" | "end"
-                    if self.archive_selected() && self.desk.drawer.is_none() && self.root_focus.is_focused(w) && !m.alt && !m.shift =>
+                    if self.archive_selected()
+                        && self.desk.drawer.is_none()
+                        && self.root_focus.is_focused(w)
+                        && !m.alt
+                        && !m.shift =>
                 {
                     self.archive.navigate(key);
                     cx.stop_propagation();
@@ -1106,8 +1121,11 @@ impl Terminal {
                     .map(|p| p.data.symbol.ticker.clone())
             })
             .or_else(|| self.listing.as_ref().map(|s| s.symbol.ticker.clone()))
-            .or_else(|| self.archive_selected().then(|| self.archive.selection().unwrap().0.code.clone()))
-            .or_else(||self.board_selected().then(||"TWSE board".into()))
+            .or_else(|| {
+                self.archive_selected()
+                    .then(|| self.archive.selection().unwrap().0.code.clone())
+            })
+            .or_else(|| self.board_selected().then(|| "TWSE board".into()))
             .unwrap_or_else(|| "Search".into());
         let archive = self.archive_selected();
         let category = self
@@ -1119,7 +1137,9 @@ impl Terminal {
                     .as_ref()
                     .filter(|p| p.local_basis().is_some())
                     .map(|_| "CSV")
-            }).or_else(|| archive.then_some("ARCHIVE")).or_else(|| self.board_selected().then_some("REPORT"));
+            })
+            .or_else(|| archive.then_some("ARCHIVE"))
+            .or_else(|| self.board_selected().then_some("REPORT"));
         let local = self.local_path.is_some();
         let source = self
             .listing
@@ -2915,11 +2935,19 @@ impl Render for Terminal {
                 .when_some(self.price_history.as_ref(), |e, p| {
                     e.child(self.price_history_surface(p, w, cx))
                 })
-                .when(self.board_selected(),|e|e.child(self.board_surface(w,cx)))
-                .when(self.archive_selected(),|e|e.child(self.archive_surface(cx)))
-                .when(self.chart.is_none() && self.price_history.is_none() && !self.board_selected() && !self.archive_selected(), |e| {
-                    e.child(self.welcome(cx))
+                .when(self.board_selected(), |e| {
+                    e.child(self.board_surface(w, cx))
                 })
+                .when(self.archive_selected(), |e| {
+                    e.child(self.archive_surface(cx))
+                })
+                .when(
+                    self.chart.is_none()
+                        && self.price_history.is_none()
+                        && !self.board_selected()
+                        && !self.archive_selected(),
+                    |e| e.child(self.welcome(cx)),
+                )
                 .when(
                     (self.chart.is_some() || self.price_history.is_some())
                         && (self.fetch.task.is_some() || !self.data_error.is_empty()),

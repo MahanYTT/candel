@@ -430,7 +430,7 @@ impl PaperAccount {
             // No quote means no fill. Never borrow another symbol's price
             // or invent a mark to make an emergency operation appear complete.
             .filter(|p| p.last_price.is_finite() && p.last_price > 0.0)
-            .map(|p| (p.id,p.last_price))
+            .map(|p| (p.id, p.last_price))
             .collect();
 
         let mut closed_count = 0usize;

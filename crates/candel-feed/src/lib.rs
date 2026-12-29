@@ -17,8 +17,8 @@ mod search;
 pub mod stocks;
 mod twse;
 pub mod twse_archive;
-mod us_reference;
 mod twse_issuers;
+mod us_reference;
 mod validated;
 
 pub use binance::BinanceFeed;
@@ -26,7 +26,10 @@ pub use coinbase::CoinbaseFeed;
 pub use csv::{parse_daily_csv, read_daily_csv};
 pub use event::{FeedError, FeedEvent};
 pub use observed::{ListingHistory, ObservedStockBar, ObservedStockHistory};
-pub use ohlcv_csv::{parse_observed_ohlcv_csv, parse_ohlcv_csv, read_observed_ohlcv_csv, read_ohlcv_csv, ImportedObservedOhlcv, ImportedOhlcv, OhlcvTimeBasis};
+pub use ohlcv_csv::{
+    parse_observed_ohlcv_csv, parse_ohlcv_csv, read_observed_ohlcv_csv, read_ohlcv_csv,
+    ImportedObservedOhlcv, ImportedOhlcv, OhlcvTimeBasis,
+};
 pub use openfigi::{OPENFIGI_ATTRIBUTION, OPENFIGI_REFERENCE_URL, OPENFIGI_USE_URL};
 pub use quote::StockQuote;
 pub use router::{
@@ -38,9 +41,13 @@ pub use search::{
     SearchResults,
 };
 pub use stocks::{StockHistoryIdentity, StockKeySource, StocksFeed};
-pub use twse_issuers::{TwseIssuerFeed,TWSE_ISSUER_ATTRIBUTION,TWSE_ISSUER_CSV_URL,TWSE_ISSUER_DATA_URL,TWSE_ISSUER_JSON_URL,TWSE_ISSUER_KIND};
 pub use twse::{
-    twse_eligibility, twse_openfigi_eligible, OpenFigiTwseClose, PublishedClose, PublishedSession, TwseFeed,
-    TwsePublishedDirectory, TwsePublishedListing, TWSE_ATTRIBUTION, TWSE_DATASET_URL, TWSE_LICENSE_URL,
+    twse_eligibility, twse_openfigi_eligible, OpenFigiTwseClose, PublishedClose, PublishedSession,
+    TwseFeed, TwsePublishedDirectory, TwsePublishedListing, TWSE_ATTRIBUTION, TWSE_DATASET_URL,
+    TWSE_LICENSE_URL,
+};
+pub use twse_issuers::{
+    TwseIssuerFeed, TWSE_ISSUER_ATTRIBUTION, TWSE_ISSUER_CSV_URL, TWSE_ISSUER_DATA_URL,
+    TWSE_ISSUER_JSON_URL, TWSE_ISSUER_KIND,
 };
 pub use validated::parse_ohlcv_fields;

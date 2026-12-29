@@ -38,7 +38,11 @@ impl BinanceFeed {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("Candel/", env!("CARGO_PKG_VERSION"), " (https://candel.app)"))
+            .user_agent(concat!(
+                "Candel/",
+                env!("CARGO_PKG_VERSION"),
+                " (https://candel.app)"
+            ))
             .build()
             .expect("reqwest client builds");
         Self {

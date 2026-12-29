@@ -3,7 +3,7 @@
 //! Published session closes, not an intraday feed, exchange clock or history
 //! entitlement. This provider is requested by name and can never be a fallback.
 use crate::{
-    public_access::{PublicAccess,Route},
+    public_access::{PublicAccess, Route},
     stocks::HttpFailure,
     validated::{fixed, malformed},
     FeedError, SearchHit,
@@ -222,9 +222,13 @@ struct Identity {
 }
 #[cfg(test)]
 fn validate_reference(raw: &[u8], hit: &SearchHit) -> Result<Identity, FeedError> {
-    decode_reference(raw,hit,None).map_err(|f|f.kind)
+    decode_reference(raw, hit, None).map_err(|f| f.kind)
 }
-fn decode_reference(raw:&[u8],hit:&SearchHit,hint:Option<Duration>)->Result<Identity,HttpFailure>{
+fn decode_reference(
+    raw: &[u8],
+    hit: &SearchHit,
+    hint: Option<Duration>,
+) -> Result<Identity, HttpFailure> {
     #[derive(Deserialize)]
     struct Response {
         status: String,
@@ -234,9 +238,11 @@ fn decode_reference(raw:&[u8],hit:&SearchHit,hint:Option<Duration>)->Result<Iden
     let body: Response =
         serde_json::from_slice(raw).map_err(|_| malformed("invalid listing-reference response"))?;
     if body.status != "ok" || body.code.is_some() {
-        let code=body.code.unwrap_or(500);
-        return Err(HttpFailure{kind:crate::stocks::provider_error(REFERENCE,code),
-            retry_after:matches!(code,418|429|503).then_some(hint).flatten()});
+        let code = body.code.unwrap_or(500);
+        return Err(HttpFailure {
+            kind: crate::stocks::provider_error(REFERENCE, code),
+            retry_after: matches!(code, 418 | 429 | 503).then_some(hint).flatten(),
+        });
     }
     let mut entries = body
         .data
@@ -643,11 +649,23 @@ fn extract(
 // credential or a user-controlled origin. Each successful body still has to
 // identify exactly the selected stock/ETF and TWD unit.
 async fn exact_reference(
-    gate:&PublicAccess, client:&reqwest::Client, url:&str, hit:&SearchHit,
-)->Result<Identity,FeedError>{
-    let req=client.get(url).query(&[("symbol",hit.symbol.ticker.as_str()),("mic_code","XTAI")]);
-    let route=if hit.kind=="ETF"{Route::ExactEtf}else{Route::ExactStock};
-    gate.get_decoded(req,128*1024,route,|raw,hint|decode_reference(&raw,hit,hint)).await
+    gate: &PublicAccess,
+    client: &reqwest::Client,
+    url: &str,
+    hit: &SearchHit,
+) -> Result<Identity, FeedError> {
+    let req = client
+        .get(url)
+        .query(&[("symbol", hit.symbol.ticker.as_str()), ("mic_code", "XTAI")]);
+    let route = if hit.kind == "ETF" {
+        Route::ExactEtf
+    } else {
+        Route::ExactStock
+    };
+    gate.get_decoded(req, 128 * 1024, route, |raw, hint| {
+        decode_reference(&raw, hit, hint)
+    })
+    .await
 }
 impl TwseFeed {
     fn source(&self) -> Result<&Inner, FeedError> {
@@ -762,7 +780,7 @@ impl TwseFeed {
         };
         // No API key, account details, or custom network destination, including
         // when a paid Twelve Data key is separately configured for price history.
-        let id=exact_reference(&f.reference,&f.client,url,hit).await?;
+        let id = exact_reference(&f.reference, &f.client, url, hit).await?;
         let checked = crate::quote::unix_now()?;
         let snapshot = self.snapshot().await?;
         extract(&hit.symbol, &hit.kind, &id, &snapshot, checked)
@@ -800,45 +818,78 @@ mod tests {
     }
     #[tokio::test]
     async fn anonymous_stock_and_etf_price_verification_honours_real_and_enveloped_limits() {
-        use tokio::{net::TcpListener,io::{AsyncBufReadExt,AsyncWriteExt,BufReader}};
-        async fn response(path:&'static str,code:&'static str,http:u16,body:String)->(String,tokio::task::JoinHandle<()>) {
-            let server=TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr=server.local_addr().unwrap();
-            let job=tokio::spawn(async move {
-                let (mut client,_)=server.accept().await.unwrap();
-                let mut rd=BufReader::new(&mut client);let mut line=String::new();
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+            net::TcpListener,
+        };
+        async fn response(
+            path: &'static str,
+            code: &'static str,
+            http: u16,
+            body: String,
+        ) -> (String, tokio::task::JoinHandle<()>) {
+            let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = server.local_addr().unwrap();
+            let job = tokio::spawn(async move {
+                let (mut client, _) = server.accept().await.unwrap();
+                let mut rd = BufReader::new(&mut client);
+                let mut line = String::new();
                 rd.read_line(&mut line).await.unwrap();
                 assert!(line.starts_with(&format!("GET /{path}?symbol={code}&mic_code=XTAI ")));
-                for _ in 0..32 {line.clear();rd.read_line(&mut line).await.unwrap();
-                    assert!(!line.to_ascii_lowercase().starts_with("authorization:"));if line=="\r\n"{break} }
+                for _ in 0..32 {
+                    line.clear();
+                    rd.read_line(&mut line).await.unwrap();
+                    assert!(!line.to_ascii_lowercase().starts_with("authorization:"));
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
                 let msg=format!("HTTP/1.1 {http} Fixture\r\nRetry-After: 86400\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len());
-                client.write_all(msg.as_bytes()).await.unwrap();client.shutdown().await.unwrap();
+                client.write_all(msg.as_bytes()).await.unwrap();
+                client.shutdown().await.unwrap();
             });
-            (format!("http://{addr}/{path}"),job)
+            (format!("http://{addr}/{path}"), job)
         }
-        let client=reqwest::Client::builder().no_proxy().build().unwrap();
-        let stock=hit();let mut etf=hit();etf.symbol=Symbol::new("XTAI","0050");etf.kind="ETF".into();
-        for http in [false,true] {
-            for code in [418,429,503,500,403] {
-                let g=PublicAccess::new(REFERENCE);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let stock = hit();
+        let mut etf = hit();
+        etf.symbol = Symbol::new("XTAI", "0050");
+        etf.kind = "ETF".into();
+        for http in [false, true] {
+            for code in [418, 429, 503, 500, 403] {
+                let g = PublicAccess::new(REFERENCE);
                 let body=serde_json::json!({"status":"error","code":code,"message":"never expose private provider text"}).to_string();
-                let (url,job)=response("stocks","2330",if http{code}else{200},body).await;
-                let result=exact_reference(&g,&client,&url,&stock).await;
+                let (url, job) =
+                    response("stocks", "2330", if http { code } else { 200 }, body).await;
+                let result = exact_reference(&g, &client, &url, &stock).await;
                 job.await.unwrap();
                 assert!(result.is_err());
-                if matches!(code,418|429) {
-                    assert!(matches!(result,Err(FeedError::RateLimited(_))));
-                    assert!(matches!(exact_reference(&g.clone(),&client,&url,&etf).await,Err(FeedError::Cooldown{seconds:86399..=86400,..})));
+                if matches!(code, 418 | 429) {
+                    assert!(matches!(result, Err(FeedError::RateLimited(_))));
+                    assert!(matches!(
+                        exact_reference(&g.clone(), &client, &url, &etf).await,
+                        Err(FeedError::Cooldown {
+                            seconds: 86399..=86400,
+                            ..
+                        })
+                    ));
                 } else {
-                    if code==503 {
-                        assert!(matches!(exact_reference(&g.clone(),&client,&url,&stock).await,Err(FeedError::Cooldown{seconds:86399..=86400,..})));
+                    if code == 503 {
+                        assert!(matches!(
+                            exact_reference(&g.clone(), &client, &url, &stock).await,
+                            Err(FeedError::Cooldown {
+                                seconds: 86399..=86400,
+                                ..
+                            })
+                        ));
                     }
                     // A header on a 403/500 is not a vendor-wide blackout; a
                     // scoped 503 on /stocks must not take down the healthy /etf.
                     let ok=serde_json::json!({"status":"ok","data":[{"symbol":"0050","exchange":"TWSE","mic_code":"XTAI","currency":"TWD"}]}).to_string();
-                    let (url,job)=response("etf","0050",200,ok).await;
-                    let verified=exact_reference(&g,&client,&url,&etf).await.unwrap();
-                    job.await.unwrap();assert_eq!(verified.symbol,"0050");
+                    let (url, job) = response("etf", "0050", 200, ok).await;
+                    let verified = exact_reference(&g, &client, &url, &etf).await.unwrap();
+                    job.await.unwrap();
+                    assert_eq!(verified.symbol, "0050");
                 }
             }
         }

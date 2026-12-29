@@ -864,7 +864,8 @@ mod tests {
         write_raw(cache.path(), Book::Stocks, RAW, old).unwrap();
         let hold: SharedPause = Default::default();
         // Exercise an actual HTTP-date, independently from numeric Retry-After.
-        let when = chrono::DateTime::<chrono::Utc>::from(SystemTime::now()) + chrono::Duration::days(2);
+        let when =
+            chrono::DateTime::<chrono::Utc>::from(SystemTime::now()) + chrono::Duration::days(2);
         let date = when.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
         let (req, reply) =
             fixture_request("503 Service Unavailable", b"private", Some(&date)).await;

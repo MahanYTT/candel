@@ -10,8 +10,8 @@ mod desk;
 mod editor;
 mod glyphs;
 mod inference;
-mod market_browse;
 mod market_board;
+mod market_browse;
 mod market_ui;
 mod observation_export;
 mod plot;
@@ -216,7 +216,9 @@ impl Terminal {
             qa_files: None,
             line_bounds: Default::default(),
         };
-        if let Err(message) = &this.archive.report { this.data_error = message.clone(); }
+        if let Err(message) = &this.archive.report {
+            this.data_error = message.clone();
+        }
         this.watch_update(None, cx);
         this
     }
@@ -376,7 +378,7 @@ impl Terminal {
         format!("This directory record identifies {} ({}; currency {}). Its source does not verify a priced chart. No price request was sent. Open a matching market-data listing to check history.{}",hit.symbol,if hit.kind.is_empty(){"classification not supplied"}else{&hit.kind},currency,extra)
     }
     fn open_listing(&mut self, hit: SearchHit, cx: &mut Context<Self>) {
-        self.board.active=false;
+        self.board.active = false;
         if self.listing.as_ref() != Some(&hit) {
             self.market_ui.clear_quote();
         }
@@ -434,7 +436,7 @@ impl Terminal {
                 }
                 match outcome {
                     Ok((basis, view)) => {
-                        this.board.active=false;
+                        this.board.active = false;
                         this.invalidate();
                         this.directory.stop();
                         this.results_open = false;
@@ -463,7 +465,11 @@ impl Terminal {
                             && kind == HistoryRequest::Refresh
                         {
                             this.data_error = format!("CSV refresh failed: {err}");
-                        } else if this.chart.is_some() || this.price_history.is_some() || this.archive_selected() || this.board_selected() {
+                        } else if this.chart.is_some()
+                            || this.price_history.is_some()
+                            || this.archive_selected()
+                            || this.board_selected()
+                        {
                             this.desk.notice(format!("CSV not opened: {err}"));
                         } else {
                             this.data_error = format!("CSV not opened: {err}");
@@ -670,13 +676,17 @@ impl Terminal {
     }
     fn watch_toggle(&mut self, cx: &mut Context<Self>) {
         if let Some(hit) = self.listing.clone() {
-            let pin = !self.watch.iter().any(|other| watchlist::same_listing(other,&hit));
+            let pin = !self
+                .watch
+                .iter()
+                .any(|other| watchlist::same_listing(other, &hit));
             self.watch_update(Some((hit, pin)), cx);
         }
     }
     fn watch_update(&mut self, change: Option<(SearchHit, bool)>, cx: &mut Context<Self>) {
         if self.watch_busy {
-            self.desk.notice("Updating your watchlist. Try again in a moment.");
+            self.desk
+                .notice("Updating your watchlist. Try again in a moment.");
             cx.notify();
             return;
         }
@@ -685,12 +695,14 @@ impl Terminal {
         let job = self.runtime.spawn_blocking(move || {
             let path = watchlist::path()?;
             match change {
-                Some((hit,pin)) => watchlist::set(&path,&hit,pin),
+                Some((hit, pin)) => watchlist::set(&path, &hit, pin),
                 None => watchlist::load(&path),
             }
         });
         cx.spawn(async move |entity, cx| {
-            let result = job.await.map_err(|_| "watchlist task interrupted".to_owned())
+            let result = job
+                .await
+                .map_err(|_| "watchlist task interrupted".to_owned())
                 .and_then(|r| r.map_err(|e| e.to_string()));
             let _ = entity.update(cx, |this, cx| {
                 this.watch_busy = false;
@@ -703,7 +715,8 @@ impl Terminal {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
     fn discover(&mut self, cx: &mut Context<Self>) {
         self.setup = true;

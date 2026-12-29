@@ -886,15 +886,30 @@ mod tests {
     }
     #[test]
     fn raw_requested_venue_must_match_the_actual_wire_selector_not_the_other_label() {
-        let mut v=sample();
-        v["meta"]["exchange"]=json!("XNAS");v["meta"]["mic_code"]=json!("XTSE");
-        assert!(matches!(parse_history(v,&Symbol::new("XNAS","EXM"),None,Timeframe::Days(1),5),Err(FeedError::IdentityMismatch(_))));
-        let mut v=sample();
-        v["meta"]["exchange"]=json!("NASDAQ");v["meta"]["mic_code"]=json!("NYSE");
-        assert!(matches!(parse_history(v,&Symbol::new("NYSE","EXM"),None,Timeframe::Days(1),5),Err(FeedError::IdentityMismatch(_))));
-        let v=sample();
-        assert!(parse_history(v.clone(),&Symbol::new("NASDAQ","EXM"),None,Timeframe::Days(1),5).is_ok());
-        assert!(parse_history(v,&Symbol::new("XNAS","EXM"),None,Timeframe::Days(1),5).is_ok());
+        let mut v = sample();
+        v["meta"]["exchange"] = json!("XNAS");
+        v["meta"]["mic_code"] = json!("XTSE");
+        assert!(matches!(
+            parse_history(v, &Symbol::new("XNAS", "EXM"), None, Timeframe::Days(1), 5),
+            Err(FeedError::IdentityMismatch(_))
+        ));
+        let mut v = sample();
+        v["meta"]["exchange"] = json!("NASDAQ");
+        v["meta"]["mic_code"] = json!("NYSE");
+        assert!(matches!(
+            parse_history(v, &Symbol::new("NYSE", "EXM"), None, Timeframe::Days(1), 5),
+            Err(FeedError::IdentityMismatch(_))
+        ));
+        let v = sample();
+        assert!(parse_history(
+            v.clone(),
+            &Symbol::new("NASDAQ", "EXM"),
+            None,
+            Timeframe::Days(1),
+            5
+        )
+        .is_ok());
+        assert!(parse_history(v, &Symbol::new("XNAS", "EXM"), None, Timeframe::Days(1), 5).is_ok());
     }
     #[test]
     fn exact_published_ticker_case_is_not_rewritten_by_history_or_quote_wire() {

@@ -198,7 +198,8 @@ fn paint_archive(b: gpui::Bounds<gpui::Pixels>, a: &OpenArchive, candles: bool, 
 }
 impl Terminal {
     pub(super) fn archive_selected(&self) -> bool {
-        !self.board.active && self.listing.is_none()
+        !self.board.active
+            && self.listing.is_none()
             && self.local_path.is_none()
             && self.chart.is_none()
             && self.price_history.is_none()
@@ -206,7 +207,7 @@ impl Terminal {
             && self.archive.selection().is_some()
     }
     pub(super) fn return_archive(&mut self, cx: &mut Context<Self>) {
-        self.board.active=false;
+        self.board.active = false;
         self.fetch.stop();
         self.directory.stop();
         self.results_open = false;

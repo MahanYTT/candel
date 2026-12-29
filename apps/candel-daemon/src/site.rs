@@ -8,10 +8,15 @@ use axum::{
 
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' https://api.twelvedata.com https://api.exchange.coinbase.com; worker-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 pub fn document(text: &'static str) -> Response {
-    let source = text.replace(
-        "data-candel-target=\"static\"",
-        "data-candel-target=\"node\"",
-    ).replace("data-candel-spot=\"restricted\"", "data-candel-spot=\"local\"");
+    let source = text
+        .replace(
+            "data-candel-target=\"static\"",
+            "data-candel-target=\"node\"",
+        )
+        .replace(
+            "data-candel-spot=\"restricted\"",
+            "data-candel-spot=\"local\"",
+        );
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -62,22 +67,64 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         )
         .route(
             "/js/local-worker-entry.mjs",
-            file!("js/local-worker-entry.mjs", "text/javascript; charset=utf-8"),
+            file!(
+                "js/local-worker-entry.mjs",
+                "text/javascript; charset=utf-8"
+            ),
         )
         .route(
             "/js/price-file-worker.mjs",
             file!("js/price-file-worker.mjs", "text/javascript; charset=utf-8"),
         )
-        .route("/js/twse-file-controls.mjs",file!("js/twse-file-controls.mjs","text/javascript; charset=utf-8"))
-        .route("/js/twse-file-worker.mjs",file!("js/twse-file-worker.mjs","text/javascript; charset=utf-8"))
-        .route("/js/twse-issuer-file.mjs",file!("js/twse-issuer-file.mjs","text/javascript; charset=utf-8"))
-        .route("/js/account-pins.mjs",file!("js/account-pins.mjs","text/javascript; charset=utf-8"))
-        .route("/reports/taiwan", get(|| async { axum::response::Redirect::permanent("/reports/taiwan/") }))
-        .route("/reports/taiwan/", get(|| async { document(include_str!("../../candel-site/reports/taiwan/index.html")) }))
-        .route("/reports/taiwan/board.mjs", file!("reports/taiwan/board.mjs","text/javascript; charset=utf-8"))
-        .route("/reports/taiwan/board.css", file!("reports/taiwan/board.css","text/css; charset=utf-8"))
-        .route("/open-data/twse-daily-report.json", file!("open-data/twse-daily-report.json", "application/json; charset=utf-8"))
-        .route("/open-data/twse-observations.json",file!("open-data/twse-observations.json", "application/json; charset=utf-8"))
+        .route(
+            "/js/twse-file-controls.mjs",
+            file!(
+                "js/twse-file-controls.mjs",
+                "text/javascript; charset=utf-8"
+            ),
+        )
+        .route(
+            "/js/twse-file-worker.mjs",
+            file!("js/twse-file-worker.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/js/twse-issuer-file.mjs",
+            file!("js/twse-issuer-file.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/js/account-pins.mjs",
+            file!("js/account-pins.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/reports/taiwan",
+            get(|| async { axum::response::Redirect::permanent("/reports/taiwan/") }),
+        )
+        .route(
+            "/reports/taiwan/",
+            get(|| async { document(include_str!("../../candel-site/reports/taiwan/index.html")) }),
+        )
+        .route(
+            "/reports/taiwan/board.mjs",
+            file!("reports/taiwan/board.mjs", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/reports/taiwan/board.css",
+            file!("reports/taiwan/board.css", "text/css; charset=utf-8"),
+        )
+        .route(
+            "/open-data/twse-daily-report.json",
+            file!(
+                "open-data/twse-daily-report.json",
+                "application/json; charset=utf-8"
+            ),
+        )
+        .route(
+            "/open-data/twse-observations.json",
+            file!(
+                "open-data/twse-observations.json",
+                "application/json; charset=utf-8"
+            ),
+        )
         .route("/favicon.svg", file!("favicon.svg", "image/svg+xml"))
         .route("/og-card.svg", file!("og-card.svg", "image/svg+xml"))
         .route(

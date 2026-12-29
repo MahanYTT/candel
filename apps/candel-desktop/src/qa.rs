@@ -467,37 +467,101 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
         .unwrap();
     // Actual first paint: the public archive is shipped, not fetched at startup.
     // These are observations from the reviewed production asset, not the CSV fixture below.
-    let latest=handle.update(cx,|app,_,_|{
-        assert!(app.archive_selected() && app.listing.is_none() && app.local_path.is_none());
-        let (stock,session)=app.archive.selection().unwrap();
-        assert_eq!((stock.code.as_str(),stock.figi.as_str()),("2330","BBG000BN2JD8"));
-        assert_eq!(session.date,stock.sessions.last().unwrap().date);
-        // Independently decode the shipped resource, not a QA-only price table.
-        let raw:serde_json::Value=serde_json::from_slice(include_bytes!("../../candel-site/open-data/twse-observations.json")).unwrap();
-        let latest=raw["listings"].as_array().unwrap().iter().find(|r|r["symbol"]==stock.code).unwrap()["sessions"].as_array().unwrap().last().unwrap();
-        assert_eq!(latest["date"].as_str(),Some(session.date.to_string().as_str()));
-        assert_eq!(latest["close"].as_str(),Some(session.close.decimal.as_str()));
-        assert_eq!(latest["resource_url"].as_str(),Some(session.resource));
-        assert_eq!(latest["retrieved_at"].as_str(),Some(session.retrieved_at.as_str()));
-        assert_eq!(latest["volume"].as_str().and_then(|v|v.parse().ok()),session.shares);
-        assert_eq!(latest["transactions"].as_str().and_then(|v|v.parse().ok()),session.transactions);
-        assert!(session.shares.is_some() && session.transactions.is_some() && session.close.value.raw()>0);
-        session.date
-    }).unwrap();
+    let latest = handle
+        .update(cx, |app, _, _| {
+            assert!(app.archive_selected() && app.listing.is_none() && app.local_path.is_none());
+            let (stock, session) = app.archive.selection().unwrap();
+            assert_eq!(
+                (stock.code.as_str(), stock.figi.as_str()),
+                ("2330", "BBG000BN2JD8")
+            );
+            assert_eq!(session.date, stock.sessions.last().unwrap().date);
+            // Independently decode the shipped resource, not a QA-only price table.
+            let raw: serde_json::Value = serde_json::from_slice(include_bytes!(
+                "../../candel-site/open-data/twse-observations.json"
+            ))
+            .unwrap();
+            let latest = raw["listings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["symbol"] == stock.code)
+                .unwrap()["sessions"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap();
+            assert_eq!(
+                latest["date"].as_str(),
+                Some(session.date.to_string().as_str())
+            );
+            assert_eq!(
+                latest["close"].as_str(),
+                Some(session.close.decimal.as_str())
+            );
+            assert_eq!(latest["resource_url"].as_str(), Some(session.resource));
+            assert_eq!(
+                latest["retrieved_at"].as_str(),
+                Some(session.retrieved_at.as_str())
+            );
+            assert_eq!(
+                latest["volume"].as_str().and_then(|v| v.parse().ok()),
+                session.shares
+            );
+            assert_eq!(
+                latest["transactions"].as_str().and_then(|v| v.parse().ok()),
+                session.transactions
+            );
+            assert!(
+                session.shares.is_some()
+                    && session.transactions.is_some()
+                    && session.close.value.raw() > 0
+            );
+            session.date
+        })
+        .unwrap();
     capture(handle, cx, "flow-01-open-archive");
-    key(handle,cx,"down");
-    assert!(handle.update(cx,|a,_,_|a.archive.selection().is_some_and(|(x,_)|x.code=="1623") && a.fetch.task.is_none()).unwrap(),"Archive keyboard listing switch failed");
-    key(handle,cx,"end");
-    let (x,y)=handle.update(cx,|a,_,_|{
-        let b=a.line_bounds.get().expect("archive plot was laid out");
-        (f32::from(b.left())+2.,f32::from(b.top())+f32::from(b.size.height)/2.)
-    }).unwrap();
-    click(handle,cx,x,y);
-    assert!(handle.update(cx,|a,_,_|a.archive.selection().is_some_and(|(x,s)|s.date<x.sessions.last().unwrap().date)).unwrap(),"real pointer did not select the earlier archive session");
-    capture(handle,cx,"flow-01b-selected-tewc");
-    key(handle,cx,"up");key(handle,cx,"end");
-    assert!(handle.update(cx,|a,_,_|a.archive.selection().is_some_and(|(x,s)|x.code=="2330" && s.date==latest)).unwrap());
-    crate::market_board::qa(handle,cx);
+    key(handle, cx, "down");
+    assert!(
+        handle
+            .update(cx, |a, _, _| a
+                .archive
+                .selection()
+                .is_some_and(|(x, _)| x.code == "1623")
+                && a.fetch.task.is_none())
+            .unwrap(),
+        "Archive keyboard listing switch failed"
+    );
+    key(handle, cx, "end");
+    let (x, y) = handle
+        .update(cx, |a, _, _| {
+            let b = a.line_bounds.get().expect("archive plot was laid out");
+            (
+                f32::from(b.left()) + 2.,
+                f32::from(b.top()) + f32::from(b.size.height) / 2.,
+            )
+        })
+        .unwrap();
+    click(handle, cx, x, y);
+    assert!(
+        handle
+            .update(cx, |a, _, _| a
+                .archive
+                .selection()
+                .is_some_and(|(x, s)| s.date < x.sessions.last().unwrap().date))
+            .unwrap(),
+        "real pointer did not select the earlier archive session"
+    );
+    capture(handle, cx, "flow-01b-selected-tewc");
+    key(handle, cx, "up");
+    key(handle, cx, "end");
+    assert!(handle
+        .update(cx, |a, _, _| a
+            .archive
+            .selection()
+            .is_some_and(|(x, s)| x.code == "2330" && s.date == latest))
+        .unwrap());
+    crate::market_board::qa(handle, cx);
     key(handle, cx, "ctrl-o");
     until(
         handle,
@@ -508,7 +572,10 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
     .await;
     handle
         .update(cx, |app, _, _| {
-            assert!(!app.archive_selected(), "manual CSV must replace the archive");
+            assert!(
+                !app.archive_selected(),
+                "manual CSV must replace the archive"
+            );
             let c = app.chart.as_ref().unwrap();
             assert_eq!(c.series.symbol, Symbol::new("LOCAL", "QA_FIXTURE"));
             assert_eq!(c.series.candles.len(), 100);
@@ -1043,7 +1110,11 @@ pub(super) async fn flows(handle: WindowHandle<Terminal>, cx: &mut AsyncApp) {
             let c = a.chart.as_ref().unwrap();
             assert_eq!(c.series.candles.len(), 3);
             assert_eq!(c.series.candles[2].close.raw(), 212_345_678);
-            assert!(a.data_error.contains("invalid OHLC price range"), "{}", a.data_error);
+            assert!(
+                a.data_error.contains("invalid OHLC price range"),
+                "{}",
+                a.data_error
+            );
         })
         .unwrap();
     std::fs::write(&timed, source.replace("2.12345678,4", "2.12345679,4")).unwrap();
