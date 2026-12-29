@@ -1,5 +1,27 @@
 /* Candel - Copyright (C) 2026 MahanYTT. Offline shell only; market responses, accounts and keys are never cached. */
+function connectReportLink(){
+  const link=document.getElementById('twse-board-link');if(!link)return;
+  const href=link.getAttribute('href'),label=link.textContent;if(!href)return;
+  // A local file/chart lives only in this tab. The uncached exchange report must never
+  // replace it, even when the OS reports online but the report's host cannot be reached.
+  link.target='_blank';link.rel='noopener noreferrer';
+  const refresh=()=>{
+    if(navigator.onLine===false){
+      link.removeAttribute('href');link.setAttribute('role','link');link.setAttribute('aria-disabled','true');link.tabIndex=0;
+      link.textContent='TWSE report unavailable offline. Reconnect to browse.';
+      link.removeAttribute('aria-label');link.title='The report is not stored in the offline interface.';
+    }else{
+      link.href=href;link.removeAttribute('role');link.removeAttribute('aria-disabled');link.removeAttribute('tabindex');
+      link.textContent=label;link.setAttribute('aria-label',label+' (opens in a new tab)');link.title='Opens in a new tab, leaving your chart here.';
+    }
+  };
+  const stay=e=>{if(navigator.onLine===false){e.preventDefault();refresh();}};
+  link.addEventListener('click',stay);link.addEventListener('auxclick',stay);
+  link.addEventListener('mousedown',e=>{if(e.button===1)stay(e);});
+  window.addEventListener('online',refresh);window.addEventListener('offline',refresh);refresh();
+}
 export function attachOffline(){
+  connectReportLink();
   const save=document.getElementById('offline-save'),remove=document.getElementById('offline-remove'),status=document.getElementById('offline-state');
   if(!save)return;const tell=s=>{status.textContent=s;};
   if(!isSecureContext||!('serviceWorker' in navigator)||!('caches' in globalThis)){save.disabled=remove.disabled=true;tell('This browser does not support a secure offline copy.');return;}
