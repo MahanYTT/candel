@@ -48,7 +48,7 @@ def verify_cli(file,root,expected):
     refusal=subprocess.run([file,'inspect','--symbol','NASDAQ:AAPL','--json'],env=env,cwd=root,creationflags=HIDDEN,capture_output=True,timeout=10)
     require(refusal.returncode!=0 and not refusal.stdout,'CLI manufactured a quote or result')
     return {'version':expected,'local_rows':2,'raw_close':'3.12345678','timestamp_ns':['-1','1'],'refused_ticker_only':True}
-def verify_daemon(file,root,expected):
+def verify_daemon(file,root,expected,check_web=None):
     env=isolated(root);log=root/'daemon-test.log'
     with log.open('wb') as stream:
         p=subprocess.Popen([file],cwd=root,env=env,stdout=stream,stderr=subprocess.STDOUT,creationflags=HIDDEN)
@@ -68,7 +68,9 @@ def verify_daemon(file,root,expected):
             with client.open(url+'/api/v1/schema/commands',timeout=5) as r:
                 schema=json.loads(r.read(1_048_576))
             require(isinstance(schema,(list,dict)) and bool(schema),'actual command schema did not load')
-            return {'loopback_only':True,'preexisting_accounts':False,'service':body['service'],'version':body['version'],'health':body['status'],'command_schema_loaded':True}
+            result={'loopback_only':True,'preexisting_accounts':False,'service':body['service'],'version':body['version'],'health':body['status'],'command_schema_loaded':True}
+            if check_web is not None:result['embedded_web']=check_web(client,url)
+            return result
         finally:
             if p.poll() is None:p.terminate()
             try:p.wait(4)
@@ -114,9 +116,10 @@ def build(a):
         clean(root,a.expected_commit);free(out.parent)
         flags={k:os.environ.get(k,'workspace/toolchain default') for k in ['CARGO_PROFILE_RELEASE_LTO','CARGO_PROFILE_RELEASE_CODEGEN_UNITS','CARGO_PROFILE_RELEASE_OPT_LEVEL','CARGO_PROFILE_RELEASE_DEBUG','CARGO_PROFILE_RELEASE_INCREMENTAL']}
         release={'version':version,'source_commit':a.expected_commit,'source_tree':git_tree,'platform':'Windows x86_64','kind':'private development candidate; not signed or deployed','verified_at_utc':utc(),'compiler':output(['rustc']+(['+'+a.toolchain] if a.toolchain else [])+['--version','--verbose'],root),'cargo':output(cargo+['--version'],root),'profile':'release','profile_overrides':flags,'executables':entries,'verification':{'desktop':'production features; hidden actual GPUI cold launch and first draw','cli':cli,'daemon':schema}}
-        for legal in ['LICENSE','NOTICE']:shutil.copyfile(root/legal,stage/legal)
+        from verify_windows_candidate import LEGAL, qualify
+        for name,source in LEGAL.items():shutil.copyfile(root/source,stage/name)
         (stage/'candidate.json').write_text(json.dumps(release,indent=2,ensure_ascii=False)+'\n',encoding='utf-8')
-        (stage/'START-HERE.txt').write_text(f'Candel {version} | Private Windows x64 candidate\n\nDouble-click Candel-Desktop.exe for the native app. No installation or administrator access is required. The CLI (candel.exe) and local service (candel-daemon.exe) are optional.\n\nThis unsigned development build is not a public release or a broker. The public directory identifies listings, not universal quote rights. Data source, currency and observation date must be checked for each instrument.\n\nSource: {a.expected_commit}\nSee candidate.json for production features, exact version, compiler settings, hashes and local verification.\n',encoding='utf-8')
+        (stage/'START-HERE.txt').write_text(f'Candel {version} | Private Windows x64 candidate\n\nDouble-click Candel-Desktop.exe for the native app. No installation or administrator access is required. For the CLI, open PowerShell in this extracted folder and run .\\candel.exe --help.\n\nFor the browser desk or mobile layout on this PC, run .\\candel-daemon.exe in PowerShell, leave that window open, then navigate to http://127.0.0.1:8787/app/ or http://127.0.0.1:8787/mobile/. These URLs assume the default port. Stop your local node with Ctrl+C. A phone cannot reach this PC via its own 127.0.0.1; do not make the listener public just to test mobile layout.\n\nThis unsigned development build is not a public release or a broker. The public directory identifies listings, not universal quote rights. Data source, currency and observation date must be checked for each instrument.\n\nSource: {a.expected_commit}\nSee candidate.json for production features, exact version, compiler settings, hashes and local verification.\n',encoding='utf-8')
         sums={f.name:sha(f) for f in sorted(stage.iterdir()) if f.is_file()};(stage/'SHA256SUMS.txt').write_text(''.join(f'{v}  {k}\n' for k,v in sums.items()),encoding='ascii')
         archive=Path(temp)/'candidate.zip'
         with zipfile.ZipFile(archive,'x',zipfile.ZIP_DEFLATED,compresslevel=5) as z:
@@ -125,10 +128,12 @@ def build(a):
             require(set(z.namelist())=={f.name for f in stage.iterdir()} and z.testzip() is None,'archive member list or CRC failed')
             for n,h in sums.items():
                 with z.open(n) as stream:require(hashlib.file_digest(stream,'sha256').hexdigest()==h,'archive integrity failed')
+        digest=sha(archive)
+        qualify(archive,digest,root,a.expected_commit,ev/'relocated-zip-proof')
         shutil.copytree(stage,out);require(all(sha(out/k)==v for k,v in sums.items()),'copy verification failed')
         # Never overwrite: the final archive is created exclusively, then the transferred bytes are checked.
         with archive.open('rb') as src,zip_path.open('xb') as dst:shutil.copyfileobj(src,dst)
-        digest=sha(zip_path);require(digest==sha(archive),'delivery ZIP digest mismatch')
+        require(sha(zip_path)==digest,'delivery ZIP digest mismatch')
     (ev/'delivery.json').write_text(json.dumps({'commit':a.expected_commit,'folder':str(out),'zip':str(zip_path),'zip_sha256':digest,'bytes':zip_path.stat().st_size},indent=2),encoding='utf-8')
     print(f'Verified {version} from {a.expected_commit}: {out}\nArchive {zip_path} | SHA256 {digest}\nBuild and verification evidence: {ev}')
 def main():
