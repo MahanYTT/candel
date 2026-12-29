@@ -47,7 +47,7 @@ switchTheme();$('theme').addEventListener('click',()=>{theme=theme==='dark'?'lig
 function writePins(){try{localStorage.setItem(storageId,JSON.stringify(pins));storageOk=true;}catch{storageOk=false;}renderPins();}
 function makeResult(i){const b=el('button','listing');b.type='button';b.dataset.symbol=i.symbol;b.dataset.venue=i.mic||i.exchange;b.append(el('strong',null,i.symbol),el('span','market',reportedVenue(i)),el('span','name',i.name||'Name not supplied'),el('small',null,[i.exchange,i.country,i.currency,i.provider==='twelve'&&i.mic==='XNZE'?'Provider label: '+i.type+' (not NZX-verified)':i.type].filter(Boolean).join(' · ')));b.addEventListener('click',()=>select(i));return b;}
 function renderPins(){const box=$('pins');box.replaceChildren();if(!pins.length)box.append(el('p','micro','No pinned listings yet.'));
-  for(const p of pins){const row=el('div','pin-row'),b=makeResult(p),remove=btn('×',()=>{pins=pins.filter(x=>x.id!==p.id);writePins();});remove.setAttribute('aria-label','Remove '+p.symbol+' '+p.exchange);if(knownTaiwanVenueConflict(p))b.append(el('small',null,'Provider venue conflicts with Taipei Exchange'));b.setAttribute('aria-label','Open '+p.name+' '+p.exchange);row.append(b,remove);box.append(row);}
+  for(const p of pins){const row=el('div','pin-row'),b=makeResult(p),remove=btn('×',()=>{pins=pins.filter(x=>x.id!==p.id);writePins();});remove.setAttribute('aria-label','Remove '+p.symbol+' '+p.exchange);if(knownTaiwanVenueConflict(p))b.append(el('small',null,'Exchange evidence does not establish this provider venue'));b.setAttribute('aria-label','Open '+p.name+' '+p.exchange);row.append(b,remove);box.append(row);}
   say('pins-hint',storageOk?'Saved only on this browser. Quotes are not saved.':'Browser storage is not available. Pins last only in this tab.');
   const pinned=!!selected&&pins.some(p=>p.id===selected.id);$('pin').disabled=!selected||selected.provider==='csv'||(!pinned&&venuePending(selected));$('pin').textContent=pinned?'Unpin':'Pin';$('pin').setAttribute('aria-pressed',String(pinned));
 }
@@ -180,10 +180,12 @@ async function load(refresh,source='provider'){
     }
     const nodeWanted=hostedOnNode&&i.provider==='twelve'&&(source==='cache'||!hasKey);const data=nodeWanted?await nodeHistory(i,f,location.origin,controller.signal,undefined,{source}):await history(i,f,hasKey,controller.signal);if(n!==g)return;show(data,id);}
   catch(e){if(n!==g||e.code==='cancelled')return;const msg=e.message||'The source did not return this series.';
-    if(e.code==='venue_conflict'||e.code==='venue_unavailable'){
+    if(e.code==='venue_conflict'||e.code==='venue_ambiguous'||e.code==='venue_unavailable'){
       provenSelection=null;selectedUI();clearChart(msg);
       say('source-name','Provider venue not confirmed');say('identity',i.symbol+' / Vendor-reported '+i.mic+' / Not verified for prices');
-      const name='Read '+i.symbol+' in the separate dated Taipei Exchange report',a=link(name,'/reports/tpex/?q='+encodeURIComponent(i.symbol));
+      const published=e.code==='venue_conflict'||e.code==='venue_ambiguous'||(e.code==='venue_unavailable'&&/^[1-9]\d{3}$/.test(i.symbol));
+      const name=published?'Read '+i.symbol+' in the separate dated Taipei Exchange report':'Look up '+i.symbol+' in the full official Taipei Exchange dataset';
+      const a=link(name,published?'/reports/tpex/?q='+encodeURIComponent(i.symbol):'https://data.gov.tw/en/datasets/11370');
       a.target='_blank';a.rel='noopener noreferrer';$('source-credit').append(a);
       say('source-status','No venue, currency, instrument class, or price was substituted. The separate TPEx report is not an XTAI chart.');return;
     }
