@@ -174,6 +174,24 @@ struct StrategyLabRequest {
     config: StrategyLabConfig,
 }
 
+fn analysis_limit(value: usize, min: usize, max: usize) -> Result<usize, (StatusCode, String)> {
+    if (min..=max).contains(&value) {
+        Ok(value)
+    } else {
+        Err((
+            StatusCode::BAD_REQUEST,
+            format!("limit must be {min} through {max}; no history was requested"),
+        ))
+    }
+}
+
+fn mcp_timeframe(args: &serde_json::Value) -> Option<Timeframe> {
+    match args.get("tf") {
+        None => parse_timeframe("15m"),
+        Some(value) => value.as_str().and_then(parse_timeframe),
+    }
+}
+
 fn default_tf() -> String {
     "15m".into()
 }
@@ -399,6 +417,10 @@ fn provider_error(error: candel_feed::FeedError) -> (StatusCode, String) {
     let code = match &error {
         InvalidQuery(_) | UnsupportedTimeframe(_) => StatusCode::BAD_REQUEST,
         NoData(_) => StatusCode::NOT_FOUND,
+        // Missing volume is a valid price-only provider response, not a bad
+        // gateway. An OHLCV-only consumer cannot use it, but a price view can.
+        MissingVolume => StatusCode::UNPROCESSABLE_ENTITY,
+        CredentialsChanged => StatusCode::CONFLICT,
         MissingKey | SecRestricted | Forbidden(_) | Authentication(_) | Unavailable(_) => {
             StatusCode::SERVICE_UNAVAILABLE
         }
@@ -647,7 +669,7 @@ async fn ai_analyze(
         )
     })?;
     let symbol = compatibility_symbol(&req.exchange, &req.ticker);
-    let limit = req.limit.clamp(30, 1000);
+    let limit = analysis_limit(req.limit, 30, 1000)?;
     let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
 
     let chart_state = ChartState {
@@ -717,6 +739,12 @@ async fn run_script(
     State(state): State<AppState>,
     Json(req): Json<ScriptRunRequest>,
 ) -> Result<Json<ScriptOutput>, (StatusCode, String)> {
+    if req.source.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "nonempty strategy source required; no history was requested".into(),
+        ));
+    }
     let tf = parse_timeframe(&req.tf).ok_or_else(|| {
         (
             StatusCode::BAD_REQUEST,
@@ -724,7 +752,7 @@ async fn run_script(
         )
     })?;
     let symbol = compatibility_symbol(&req.exchange, &req.ticker);
-    let limit = req.limit.clamp(20, 2000);
+    let limit = analysis_limit(req.limit, 20, 2000)?;
     let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
     let engine = ScriptEngine::new(req.limits);
     let output = engine
@@ -737,6 +765,12 @@ async fn run_backtest(
     State(state): State<AppState>,
     Json(req): Json<BacktestRunRequest>,
 ) -> Result<Json<BacktestReport>, (StatusCode, String)> {
+    if req.source.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "nonempty strategy source required; no history was requested".into(),
+        ));
+    }
     let tf = parse_timeframe(&req.tf).ok_or_else(|| {
         (
             StatusCode::BAD_REQUEST,
@@ -744,7 +778,7 @@ async fn run_backtest(
         )
     })?;
     let symbol = compatibility_symbol(&req.exchange, &req.ticker);
-    let limit = req.limit.clamp(30, 2000);
+    let limit = analysis_limit(req.limit, 30, 2000)?;
     let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
     let report = BacktestEngine::run_script(&candles, &req.source, req.limits, &req.config)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
@@ -774,7 +808,7 @@ async fn ai_council(
         )
     })?;
     let symbol = compatibility_symbol(&req.exchange, &req.ticker);
-    let limit = req.limit.clamp(40, 1000);
+    let limit = analysis_limit(req.limit, 40, 1000)?;
     let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
     let chart_state = ChartState {
         symbol,
@@ -807,7 +841,7 @@ async fn ai_strategy_lab(
         )
     })?;
     let symbol = compatibility_symbol(&req.exchange, &req.ticker);
-    let limit = req.limit.clamp(60, 2000);
+    let limit = analysis_limit(req.limit, 60, 2000)?;
     let candles = fetch_or_load_candles(&state, &symbol, tf, limit).await?;
     Ok(Json(StrategyLab::evolve(&candles, &req.config)))
 }
@@ -885,12 +919,11 @@ async fn mcp_handler(
                         .get("ticker")
                         .and_then(|v| v.as_str())
                         .unwrap_or_default();
-                    let tf_str = args.get("tf").and_then(|v| v.as_str()).unwrap_or("15m");
                     let prompt = args
                         .get("prompt")
                         .and_then(|v| v.as_str())
                         .unwrap_or("Evaluate structure and risk");
-                    let Some(tf) = parse_timeframe(tf_str) else {
+                    let Some(tf) = mcp_timeframe(&args) else {
                         return Json(mcp::McpResponse::err(id, -32602, "invalid timeframe"));
                     };
                     let symbol = compatibility_symbol(exchange, ticker);
@@ -925,13 +958,18 @@ async fn mcp_handler(
                         .get("ticker")
                         .and_then(|v| v.as_str())
                         .unwrap_or_default();
-                    let tf_str = args.get("tf").and_then(|v| v.as_str()).unwrap_or("15m");
-                    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(300) as usize;
-                    let Some(tf) = parse_timeframe(tf_str) else {
+                    let limit = match args.get("limit") {
+                        None => 300,
+                        Some(value) => match value.as_u64().and_then(|v| usize::try_from(v).ok()) {
+                            Some(v @ 60..=1500) => v,
+                            _ => return Json(mcp::McpResponse::err(id,-32602,"limit must be an integer from 60 through 1500; no history was requested")),
+                        },
+                    };
+                    let Some(tf) = mcp_timeframe(&args) else {
                         return Json(mcp::McpResponse::err(id, -32602, "invalid timeframe"));
                     };
                     let symbol = compatibility_symbol(exchange, ticker);
-                    match fetch_or_load_candles(&state, &symbol, tf, limit.clamp(60, 1500)).await {
+                    match fetch_or_load_candles(&state, &symbol, tf, limit).await {
                         Ok(candles) => {
                             let rep = StrategyLab::evolve(&candles, &StrategyLabConfig::default());
                             let text = serde_json::to_string_pretty(&rep).unwrap_or_default();
@@ -952,9 +990,8 @@ async fn mcp_handler(
                         .get("ticker")
                         .and_then(|v| v.as_str())
                         .unwrap_or_default();
-                    let tf_str = args.get("tf").and_then(|v| v.as_str()).unwrap_or("15m");
                     let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
-                    let Some(tf) = parse_timeframe(tf_str) else {
+                    let Some(tf) = mcp_timeframe(&args) else {
                         return Json(mcp::McpResponse::err(id, -32602, "invalid timeframe"));
                     };
                     let symbol = compatibility_symbol(exchange, ticker);
@@ -1371,6 +1408,19 @@ async fn serve_docs_html() -> Response {
 #[cfg(test)]
 mod compatibility_tests {
     use super::*;
+    #[test]
+    fn absence_of_volume_is_not_an_upstream_failure() {
+        use candel_feed::FeedError;
+        assert_eq!(
+            provider_error(FeedError::MissingVolume).0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            provider_error(FeedError::CredentialsChanged).0,
+            StatusCode::CONFLICT
+        );
+    }
+
     #[test]
     fn stock_ticker_spelling_is_exact_but_known_spot_venues_keep_their_legacy_input() {
         assert_eq!(

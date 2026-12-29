@@ -1185,3 +1185,69 @@ async fn stored_stock_history_qualifies_identity_and_session_against_original_sa
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }
+
+#[tokio::test]
+async fn invalid_analysis_windows_never_become_another_request_or_consume_a_data_call() {
+    let dir = Scratch::new();
+    let node = Node::start(&dir.0, false).await;
+    for (route, min, max) in [
+        ("script/run", 20, 2000),
+        ("backtest/run", 30, 2000),
+        ("ai/analyze", 30, 1000),
+        ("ai/council", 40, 1000),
+        ("ai/strategy-lab", 60, 2000),
+    ] {
+        for limit in [min - 1, max + 1] {
+            let req = json!({"exchange":"BCXE","ticker":"1AAPLm","source":"plot(close)","prompt":"Describe this chart","limit":limit});
+            let error = expect(
+                node.post(&format!("/api/v1/{route}"), &req),
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+            assert!(error
+                .text()
+                .await
+                .unwrap()
+                .contains("no history was requested"));
+        }
+        let valid = json!({"exchange":"BCXE","ticker":"1AAPLm","source":"plot(close)","prompt":"Describe this chart","limit":min});
+        // No real provider credentials: valid requests reach the distinction,
+        // but no external provider is contacted by this fixture.
+        expect(
+            node.post(&format!("/api/v1/{route}"), &valid),
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .await;
+    }
+    for route in ["script/run", "backtest/run"] {
+        let empty = json!({"exchange":"BCXE","ticker":"1AAPLm","source":"  "});
+        expect(
+            node.post(&format!("/api/v1/{route}"), &empty),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    let listing = json!({"exchange":"BCXE","ticker":"1AAPLm"});
+    for (tool, field, bad) in [
+        ("candel_strategy_lab", "limit", json!(0)),
+        ("candel_strategy_lab", "limit", json!(1501)),
+        ("candel_strategy_lab", "limit", json!("300")),
+        ("candel_strategy_lab", "limit", json!(299.5)),
+        ("candel_strategy_lab", "limit", Value::Null),
+        ("candel_strategy_lab", "tf", json!(15)),
+        ("candel_run_backtest", "tf", Value::Null),
+        ("candel_council_convene", "tf", json!(false)),
+    ] {
+        let mut args = listing.clone();
+        args["prompt"] = json!("Describe this chart");
+        args["source"] = json!("plot(close)");
+        args[field] = bad;
+        let req = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":tool,"arguments":args}});
+        let reply = ok(node.post("/mcp", &req)).await;
+        assert_eq!(reply["error"]["code"], -32602);
+        assert!(reply.get("result").is_none());
+    }
+    let valid = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"candel_strategy_lab","arguments":listing}});
+    let no_key = ok(node.post("/mcp", &valid)).await;
+    assert_eq!(no_key["error"]["code"], -32000);
+}

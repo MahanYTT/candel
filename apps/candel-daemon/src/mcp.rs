@@ -96,7 +96,7 @@ pub fn tool_definitions() -> Value {
                         "exchange": { "type": "string" },
                         "ticker": { "type": "string" },
                         "tf": { "type": "string", "default": "15m" },
-                        "limit": { "type": "integer", "default": 300 }
+                        "limit": { "type": "integer", "default": 300, "minimum": 60, "maximum": 1500 }
                     },
                     "required":["exchange","ticker"]
                 }
