@@ -1,5 +1,6 @@
 mod account_api;
 mod account_pins;
+mod bar_benchmarks;
 mod directory_api;
 mod market_api;
 mod mcp;
@@ -28,9 +29,7 @@ use candel_ai::{
 use candel_auth::AccountManager;
 use candel_backtest::{BacktestConfig, BacktestEngine, BacktestReport};
 use candel_core::{Candle, ChartState, CommandBus, Symbol, Timeframe};
-use candel_exec::{simulate_execution_plan, ExecAlgoRequest};
 use candel_feed::{FeedEvent, MarketRouter};
-use candel_lake::{run_tiled_3d_sweep, CubeSweepReport, CubeSweepRequest};
 use candel_script::{SandboxLimits, ScriptEngine, ScriptOutput};
 use candel_store::LocalCandleStore;
 use candel_stream::{
@@ -323,12 +322,19 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/cluster/sweep", post(daemon_cluster_sweep))
         .route(
             "/api/v1/cluster/cube-sweep",
-            post(daemon_cluster_cube_sweep),
+            post(bar_benchmarks::unavailable_cube),
         )
         .route("/api/v1/cluster/portfolio", post(daemon_cluster_portfolio))
         .route("/api/v1/lake/benchmark", post(unsupported_observations))
         .route("/api/v1/options/analyze", post(unsupported_observations))
-        .route("/api/v1/exec/simulate", post(daemon_exec_simulate))
+        .route(
+            "/api/v1/exec/simulate",
+            post(bar_benchmarks::unavailable_execution),
+        )
+        .route(
+            "/api/v1/research/bar-benchmarks",
+            post(bar_benchmarks::observations),
+        )
         .route("/api/v1/alpha/run", post(unsupported_observations))
         .route("/api/v1/macro/analyze", post(unsupported_observations))
         .route("/api/v1/fix/simulate", post(unsupported_observations))
@@ -1396,22 +1402,6 @@ async fn daemon_mobile_kill() -> impl IntoResponse {
     )
 }
 
-#[derive(Deserialize)]
-struct DaemonCubeSweepReq {
-    candles: Vec<Candle>,
-    #[serde(default)]
-    request: CubeSweepRequest,
-}
-
-async fn daemon_cluster_cube_sweep(
-    Json(req): Json<DaemonCubeSweepReq>,
-) -> Result<Json<CubeSweepReport>, (StatusCode, String)> {
-    let mut rep = run_tiled_3d_sweep(&req.candles, &req.request, None)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    rep.backend = "local-cpu-rayon".to_string();
-    Ok(Json(rep))
-}
-
 async fn unsupported_observations() -> impl IntoResponse {
     (
         StatusCode::NOT_IMPLEMENTED,
@@ -1420,31 +1410,6 @@ async fn unsupported_observations() -> impl IntoResponse {
             "message":"This endpoint has no verified source for the requested observations. No data or executions were simulated."
         })),
     )
-}
-
-#[derive(Deserialize)]
-struct DaemonExecSimReq {
-    symbol: String,
-    candles: Vec<Candle>,
-    #[serde(default)]
-    request: ExecAlgoRequest,
-}
-
-async fn daemon_exec_simulate(
-    Json(req): Json<DaemonExecSimReq>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let rep = simulate_execution_plan(&req.symbol, &req.candles, &req.request)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    let mut out = serde_json::to_value(rep).map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "cannot encode simulation".into(),
-        )
-    })?;
-    out["mode"] = "historical_simulation".into();
-    out["input_source"] = "caller_provided_candles".into();
-    out["orders_executed"] = false.into();
-    Ok(Json(out))
 }
 
 #[derive(Deserialize)]

@@ -17,8 +17,6 @@ candel-feed = { path = "../../crates/candel-feed" }
 candel-script = { path = "../../crates/candel-script" }
 candel-store = { path = "../../crates/candel-store" }
 candel-sync = { path = "../../crates/candel-sync" }
-candel-lake = { path = "../../crates/candel-lake" }
-candel-exec = { path = "../../crates/candel-exec" }
 candel-stream = { path = "../../crates/candel-stream" }
 axum.workspace = true
 sha2.workspace = true
