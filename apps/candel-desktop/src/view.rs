@@ -981,7 +981,7 @@ impl Terminal {
                 "left" if m.alt && m.shift => self.change_dock_width(-24, cx),
                 "right" if m.alt && m.shift => self.change_dock_width(24, cx),
                 "/" => self.presentation(Panel::Indicators, w, cx),
-                "up" | "down" | "home" | "end" | "pageup" | "pagedown" | "f"
+                "up" | "down" | "home" | "end" | "pageup" | "pagedown" | "f" | "t"
                     if self.board_selected()
                         && self.desk.drawer.is_none()
                         && self.root_focus.is_focused(w)
@@ -1125,7 +1125,7 @@ impl Terminal {
                 self.archive_selected()
                     .then(|| self.archive.selection().unwrap().0.code.clone())
             })
-            .or_else(|| self.board_selected().then(|| "TWSE board".into()))
+            .or_else(|| self.board_selected().then(|| if self.board.tpex {"TPEx board".into()}else{"TWSE board".into()}))
             .unwrap_or_else(|| "Search".into());
         let archive = self.archive_selected();
         let category = self
@@ -2016,7 +2016,7 @@ impl Terminal {
                                 .bg(rgb(0x1d1d1d))
                                 .px(px(4.))
                                 .rounded(px(4.))
-                                .text_color(rgb(match class {
+                                .text_color(rgb(match class.as_str() {
                                     "CRYPTO" => 0xf5bd63,
                                     "ETF" => 0x86deb9,
                                     _ => ACCENT,
@@ -2186,7 +2186,8 @@ impl Terminal {
             .gap_2();
         if key == Drawer::Data {
             content=content.child(row().gap_2().flex_wrap().child(button("data-csv","Open price CSV",false).on_click(cx.listener(|s,_,_,cx|s.import(cx))))
-                .child(button("data-open-board","Full Taiwan daily report",self.board_selected()).on_click(cx.listener(|s,_,w,cx|s.open_board(w,cx))))
+                .child(button("data-open-board","Full TWSE daily report",self.board_selected()&&!self.board.tpex).on_click(cx.listener(|s,_,w,cx|s.open_board(w,cx))))
+                .child(button("data-open-tpex","Taipei Exchange four-digit report",self.board_selected()&&self.board.tpex).on_click(cx.listener(|s,_,w,cx|s.open_dated_board(true,w,cx))))
                 .when(self.archive.report.is_ok(),|e|e.child(button("data-open-archive","Published Taiwan sessions",self.archive_selected()).on_click(cx.listener(|s,_,_,cx|s.return_archive(cx)))))
                 .child(button("data-sec","Import listing files",false).on_click(cx.listener(|s,_,_,cx|s.open_directory_file(cx))))
                 .when(self.listing.as_ref().is_some_and(Self::history_allowed)||self.local_path.is_some(),|e|e.child(button("data-reload","Reload history",false).on_click(cx.listener(|s,_,_,cx|s.load(s.timeframe,cx)))))

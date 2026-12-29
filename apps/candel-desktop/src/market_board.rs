@@ -20,6 +20,7 @@ enum Filter {
 }
 pub(super) struct Board {
     pub(super) active: bool,
+    pub(super) tpex: bool,
     pub(super) query: Entity<TextInput>,
     report: Option<Result<TwseBoard, String>>,
     matches: Vec<usize>,
@@ -27,10 +28,18 @@ pub(super) struct Board {
     filter: Filter,
     applied: String,
 }
+fn edition(tpex: bool, twse: Option<&Result<TwseBoard, String>>) -> Option<&TwseBoard> {
+    if tpex {
+        candel_feed::tpex_publication()
+    } else {
+        twse?.as_ref().ok()
+    }
+}
 impl Board {
     pub fn new(cx: &mut Context<Terminal>) -> Self {
         Self {
             active: false,
+            tpex: false,
             query: cx.new(|cx| TextInput::new("Published code or security name", cx)),
             report: None,
             matches: Vec::new(),
@@ -55,7 +64,7 @@ impl Board {
         let q = self.applied.to_lowercase();
         self.matches.clear();
         self.selected = 0;
-        let Some(Ok(r)) = self.report.as_ref() else {
+        let Some(r) = edition(self.tpex, self.report.as_ref()) else {
             return;
         };
         if q.len() > 256 {
@@ -84,7 +93,7 @@ impl Board {
     }
     fn current(&self) -> Option<&BoardRow> {
         let i = self.matches.get(self.selected)?;
-        self.report.as_ref()?.as_ref().ok()?.rows.get(*i)
+        edition(self.tpex, self.report.as_ref())?.rows.get(*i)
     }
     fn page(&mut self, older: bool) {
         if self.matches.is_empty() {
@@ -99,6 +108,12 @@ impl Board {
         } * PAGE;
     }
     pub(super) fn nav(&mut self, key: &str) {
+        if key == "t" {
+            self.tpex = !self.tpex;
+            self.filter = Filter::All;
+            self.apply(&self.applied.clone());
+            return;
+        }
         if key == "f" {
             self.filter = match self.filter {
                 Filter::All => Filter::Reported,
@@ -136,7 +151,11 @@ impl Terminal {
             && self.local_path.is_none()
     }
     pub(super) fn open_board(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_dated_board(false, w, cx)
+    }
+    pub(super) fn open_dated_board(&mut self, tpex: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.return_archive(cx);
+        self.board.tpex = tpex;
         self.board.load();
         self.board.active = true;
         // Opening the exact dated publication is not a request for quotes.
@@ -164,7 +183,30 @@ impl Terminal {
                 row()
                     .gap_2()
                     .flex_wrap()
-                    .child(bold("Taiwan daily board").text_size(px(17.)))
+                    .child(
+                        bold(if self.board.tpex {
+                            "Taipei Exchange (ROCO)"
+                        } else {
+                            "Taiwan Stock Exchange (XTAI)"
+                        })
+                        .text_size(px(17.)),
+                    )
+                    .child(
+                        button(
+                            "board-venue",
+                            if self.board.tpex {
+                                "Browse TWSE"
+                            } else {
+                                "Browse TPEx"
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(|t, _, w, cx| {
+                            t.board.nav("t");
+                            t.root_focus.focus(w, cx);
+                            cx.notify();
+                        })),
+                    )
                     .child(
                         button("board-back", "Back to stock archive", false).on_click(cx.listener(
                             |t, _, w, cx| {
@@ -174,11 +216,23 @@ impl Terminal {
                         )),
                     ),
             );
-        let Some(Ok(r)) = &self.board.report else {
+        let Some(r) = edition(self.board.tpex, self.board.report.as_ref()) else {
             return panel.child(muted(
                 "No verified daily report is available. No replacement data was requested.",
             ));
         };
+        let (source, dataset, dataset_label) = if self.board.tpex {
+            (
+                candel_feed::TPEX_RESOURCE_URL,
+                candel_feed::TPEX_DATASET_URL,
+                "Dataset 11370",
+            )
+        } else {
+            (ARCHIVE_CSV, candel_feed::TWSE_DATASET_URL, "Dataset 11549")
+        };
+        if self.board.tpex {
+            panel=panel.child(muted("Four-digit codes starting 1 to 9, not the entire TPEx market. This is a different exchange from TWSE."));
+        }
         panel=panel.child(muted(format!("{} / {} published securities / {} reported closes / {} without a close",r.session_date,r.rows.len(),r.reported_closes,r.rows.len()-r.reported_closes)))
     .child(muted("Exchange publication only. Currency and security class are not supplied per row. These values are not live quotes."))
     .child(row().gap_2().child(input(&self.board.query,w,cx))
@@ -258,11 +312,11 @@ impl Terminal {
         } else {
             panel = panel.child(bold("No matching rows in this edition."));
         }
-        panel.child(muted("Enter: apply search. Up / Down: rows. Page Up / Page Down: pages. F: cycle close filter. Ctrl+F: find. Esc: archive."))
+        panel.child(muted("Enter: apply search. Up / Down: rows. Page Up / Page Down: pages. F: cycle close filter. T: switch exchange. Ctrl+F: find. Esc: archive."))
    .child(muted(format!("Original edition retrieved {} / Original CSV SHA-256 {}",r.retrieved_at,r.source_sha256)))
    .child(row().gap_1().flex_wrap()
-      .child(button("board-edition","Exchange CSV",false).on_click(cx.listener(|_,_,_,cx|cx.open_url(ARCHIVE_CSV))))
-      .child(button("board-dataset","Dataset 11549",false).on_click(cx.listener(|_,_,_,cx|cx.open_url(candel_feed::TWSE_DATASET_URL))))
+      .child(button("board-edition","Exchange CSV",false).on_click(cx.listener(move|_,_,_,cx|cx.open_url(source))))
+      .child(button("board-dataset",dataset_label,false).on_click(cx.listener(move|_,_,_,cx|cx.open_url(dataset))))
       .child(button("board-license","Data license",false).on_click(cx.listener(|_,_,_,cx|cx.open_url(candel_feed::TWSE_LICENSE_URL)))))
    .child(muted(r.attribution.clone()))
     }
@@ -361,6 +415,61 @@ pub(super) fn qa(handle: gpui::WindowHandle<Terminal>, cx: &mut gpui::AsyncApp) 
             },
         );
     }
+    key(handle, cx, "t");
+    handle
+        .update(cx, |app, _, _| {
+            assert!(app.board_selected() && app.board.tpex && app.board.matches.is_empty())
+        })
+        .unwrap();
+    key(handle, cx, "ctrl-f");
+    let (target, n) = handle
+        .update(cx, |app, w, cx| {
+            let report = candel_feed::tpex_publication().unwrap();
+            let target = report
+                .rows
+                .iter()
+                .find(|r| r.code == "6488")
+                .unwrap_or(&report.rows[0]);
+            app.board.query.update(cx, |q, cx| {
+                q.reset(w, cx);
+                q.replace_text_in_range(None, &target.code, w, cx);
+            });
+            (target.code.clone(), report.rows.len())
+        })
+        .unwrap();
+    key(handle, cx, "enter");
+    handle
+        .update(cx, |app, _, _| {
+            let selected = app.board.current().unwrap();
+            assert_eq!(selected.code, target);
+            assert_eq!(
+                selected.close,
+                candel_feed::tpex_published_row(&target).unwrap().close
+            );
+            assert!(app.fetch.task.is_none() && app.listing.is_none());
+        })
+        .unwrap();
+    capture(handle, cx, "flow-tpex-exact");
+    key(handle, cx, "ctrl-f");
+    handle
+        .update(cx, |app, w, cx| {
+            app.board.query.update(cx, |q, cx| q.reset(w, cx))
+        })
+        .unwrap();
+    key(handle, cx, "enter");
+    handle
+        .update(cx, |app, _, _| assert_eq!(app.board.matches.len(), n))
+        .unwrap();
+    key(handle, cx, "end");
+    handle
+        .update(cx, |app, _, _| assert_eq!(app.board.selected, n - 1))
+        .unwrap();
+    key(handle, cx, "t");
+    handle
+        .update(cx, |app, _, _| {
+            assert!(!app.board.tpex && app.board_selected())
+        })
+        .unwrap();
     key(handle, cx, "escape");
     assert!(handle
         .update(cx, |app, _, _| app.archive_selected()
