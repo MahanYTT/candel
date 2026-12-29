@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark"><meta name="referrer" content="no-referrer">
+  <title>Taiwan daily exchange report | Candel</title>
+  <meta name="description" content="Search every security in one dated Taiwan Stock Exchange daily publication. No account or quote key.">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="../../market.css">
+  <link rel="stylesheet" href="./board.css">
+</head>
+<body>
+<a class="skip" href="#report">Skip to report</a>
+<header class="top"><a class="brand" href="../../" aria-label="Candel home"><img src="../../favicon.svg" width="28" height="28" alt="">Candel</a><nav aria-label="Candel tools"><a href="../../app/">Market desk</a><a href="../../mobile/">Mobile</a></nav></header>
+<main id="report" class="exchange-report">
+  <div class="masthead">
+    <div><p class="eyebrow">Exchange reports / Taiwan</p><h1>Taiwan daily report</h1>
+    <p>Every security row in one Taiwan Stock Exchange publication. No account or data key needed.</p></div>
+    <div class="edition"><span>Published session</span><strong id="edition">Checking report</strong></div>
+  </div>
+  <p id="coverage" aria-live="polite"></p>
+  <p class="units">These are reported values, not live quotes. The source does not identify a currency or security class for each row. “Not reported” means the exchange left the field empty, not zero.</p>
+  <div class="board-tools">
+    <label for="query">Find a code or published name<input id="query" type="search" maxlength="160" autocomplete="off" disabled></label>
+    <label for="filter">Show<select id="filter" disabled><option value="all">All published rows</option><option value="priced">With a close</option><option value="missing">Without a close</option></select></label>
+  </div>
+  <p id="state" role="status">Reading the dated report from Candel.</p>
+  <div class="table-wrap" role="region" aria-label="Exchange rows, horizontally scrollable" tabindex="0">
+    <table><caption class="sr">Original security code and name, OHLC in the published units, shares and transaction counts</caption>
+    <thead><tr><th scope="col">Code</th><th scope="col">Published name</th><th scope="col">Open</th><th scope="col">High</th><th scope="col">Low</th><th scope="col">Close</th><th scope="col">Shares</th><th scope="col">Trades</th></tr></thead>
+    <tbody id="rows"></tbody></table>
+  </div>
+  <nav class="board-pages" aria-label="Report pages">
+    <button id="prev" type="button" disabled>Previous</button><span id="page"></span><button id="next" type="button" disabled>Next</button>
+    <form id="jump"><label for="page-input">Page</label><input id="page-input" type="number" min="1" step="1" inputmode="numeric" disabled><button id="go" type="submit" disabled>Go</button></form>
+  </nav>
+  <section class="source" aria-labelledby="src-title">
+    <h2 id="src-title">Source and original edition</h2>
+    <p id="credit">Taiwan Stock Exchange Corporation and the Securities and Futures Bureau, Financial Supervisory Commission, Taiwan. Daily Trading Information of Listed Stocks (dataset 11549).</p>
+    <p><a href="https://data.gov.tw/en/datasets/11549" rel="noreferrer">Government dataset</a> · <a href="https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data" rel="noreferrer">Exchange’s current CSV</a> · <a href="https://data.gov.tw/en/license" rel="noreferrer">Open Government Data License 1.0</a></p>
+    <p class="micro" id="retrieval"></p>
+    <p><a href="../../open-data/twse-daily-report.json" download="candel-twse-daily-report.json">Download the dated report with source and field names (JSON)</a></p>
+  </section>
+  <noscript><p>JavaScript is required for filtering and paging. The dated JSON download above contains all rows and attribution.</p></noscript>
+</main><script type="module" src="./board.mjs"></script>
+</body></html>

@@ -97,6 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           python scripts/update-open-observations.py --check
+          python scripts/update-twse-board.py --check
           python -m unittest discover -s tests/open_data -v
           python tests/site/check_static.py
           node --test tests/site/*.test.mjs
@@ -104,6 +105,7 @@ jobs:
           python tests/site/human_journeys.py --evidence-dir "$RUNNER_TEMP/candel-responsive"
           python tests/site/us_files_smoke.py
           python tests/site/replay_smoke.py
+          python tests/site/twse_board_journeys.py
           python tests/site/shell_smoke.py
       - name: Keep only generated test-frame evidence on a failed check
         if: failure()

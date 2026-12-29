@@ -38,3 +38,19 @@ python scripts/check-twse-observations.py apps/candel-site/open-data/twse-observ
 ```
 
 It verifies the issuer's published short name, OHLC, shares and trade count, preserves an unknown value rather than treating it as zero, and prints the SHA-256 digest of every input. An absent edition or a conflicting observation is a failure, not an invitation to fill a gap. It does not independently establish a venue FIGI or data license.
+
+## Complete daily board
+
+Use the “Browse the complete dated TWSE report” link below the chart header in the browser or mobile desk, or open `/reports/taiwan/` on the local node. This is separate from the two independently classified TWD common stocks above. All rows in one official, dated exchange CSV are shown, including reported values for ETFs and other securities without any assumed asset class or trading currency. An empty field remains “Not reported”. Search uses the exchange's actual security code and published name; it is not a live quote, a currency conversion, a stock-only universe, or evidence that a broker can trade the security.
+
+`twse-daily-report.json` contains the exact printed names and numeric strings for open, high, low, close, shares and transaction counts, the source edition date, actual retrieval time, original byte count and SHA-256. It omits unshown columns such as transaction value and price difference. The JSON is served by Candel; opening the report does not send anything to a market-data service. If the interface is installed offline, its installation does **not** prefetch this separate report.
+
+The complete board is a single publication, not a growing historical archive. From the repository root:
+
+```sh
+python scripts/update-twse-board.py --check                    # offline structure and source checks
+python scripts/update-twse-board.py --compare original.csv      # verify every field against a retained official edition
+python scripts/update-twse-board.py --update                    # explicit network: the government-linked CSV only
+```
+
+A whole edition must validate before replacement. The updater refuses mixed dates, duplicate codes, malformed or contradictory values, a changed same-day edition, rollbacks and an unexpected collapse in row count. The data credit applies to the actual report, not any separate market-data vendor.

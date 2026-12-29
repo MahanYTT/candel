@@ -1,0 +1,14 @@
+.exchange-report{max-width:76rem;margin:auto;padding:clamp(1rem,4vw,3rem);min-width:0}
+.masthead{display:flex;align-items:flex-end;justify-content:space-between;gap:1.75rem;padding-bottom:1rem;border-bottom:1px solid var(--line)}
+.masthead h1{font-size:clamp(2rem,4vw,3.8rem);line-height:1.02;letter-spacing:-.055em;margin:.45rem 0 .65rem}
+.masthead p{margin-bottom:0}.edition{padding:.55rem 0 .55rem 1rem;border-left:3px solid var(--accent);white-space:nowrap;line-height:1.15}
+.edition span,.edition strong{display:block}.edition span{font-size:.77rem;color:var(--muted);margin-bottom:.4rem}.edition strong{font-size:1.3rem}
+#coverage{font-size:1.1rem;font-weight:650;margin-bottom:.3rem}.units{color:var(--muted);max-width:84ch;line-height:1.48}
+.board-tools,.board-pages,.board-pages form{display:flex;align-items:end;gap:.8rem;flex-wrap:wrap}
+.board-tools{margin:1.5rem 0 .8rem}.board-tools label{min-width:min(100%,13rem)}.board-tools input,.board-tools select{display:block;width:100%;margin-top:.25rem;padding:.65rem}
+#state,#page{color:var(--muted)}.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:.5rem}.exchange-report table{border-collapse:collapse;min-width:52rem;width:100%;background:var(--surface)}
+.exchange-report td,.exchange-report th{padding:.6rem .75rem;border-bottom:1px solid var(--line);white-space:nowrap;text-align:right;font-size:.88rem}
+.exchange-report th:first-child,.exchange-report td:nth-child(2),.exchange-report thead th:nth-child(2){text-align:left}
+.exchange-report thead{background:var(--raised);color:var(--muted)}.exchange-report tbody th{color:var(--accent);font-weight:600}.exchange-report tbody tr:last-child>*{border-bottom:0}
+.exchange-report td.missing{font-size:.78rem;color:var(--muted);font-style:italic}.board-pages{align-items:center;margin:1rem 0 2.2rem}.board-pages form{align-items:center;margin-left:auto;gap:.35rem}.board-pages input{width:5rem}.source{border-top:1px solid var(--line);padding:1rem 0;overflow-wrap:anywhere}.source h2{font-size:1.22rem}
+@media(max-width:700px){.masthead{display:block}.edition{margin-top:1.3rem}.board-tools{align-items:stretch}.board-tools label{flex:1}.board-pages form{margin-left:0}.board-tools input,.board-tools select,.board-pages input{font-size:1rem}.exchange-report{padding:1rem .75rem}.masthead h1{font-size:2.4rem}}
