@@ -124,7 +124,15 @@ pub fn parse_user_symbol(raw: &str) -> Option<Symbol> {
         return None;
     }
     if let Some(ex) = query.exchange {
-        return Some(Symbol::new(ex, ticker));
+        // Crypto product identifiers are normalized by their venue contract.
+        // On stock venues the trailing case can be part of the issued code
+        // (e.g. Cboe Europe's 1AAPLm). Search may fold case; requests may not.
+        let published = if matches!(ex.as_str(), "COINBASE" | "BINANCE") {
+            ticker
+        } else {
+            query.text
+        };
+        return Some(Symbol::new(ex, published));
     }
     builtin_watchlist()
         .into_iter()
@@ -689,6 +697,8 @@ mod tests {
             parse_user_symbol("NYSE:BRK-B").unwrap(),
             Symbol::new("NYSE", "BRK-B")
         );
+        assert_eq!(parse_user_symbol("bcxe:1AAPLm"), Some(Symbol::new("BCXE", "1AAPLm")));
+        assert_eq!(parse_user_symbol("coinbase:btc-usd"), Some(Symbol::new("COINBASE", "BTC-USD")));
         assert_eq!(
             classify_symbol(&Symbol::new("NASDAQ", "USDC")),
             AssetClass::Stock
