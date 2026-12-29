@@ -102,7 +102,7 @@ struct Row {
     security_type2: String,
 }
 
-fn identifier(s: &str) -> bool {
+pub(crate) fn identifier(s: &str) -> bool {
     let a = s.as_bytes();
     if a.len() != 12
         || a[2] != b'G'

@@ -16,6 +16,7 @@ pub mod router;
 mod search;
 pub mod stocks;
 mod twse;
+pub mod twse_archive;
 mod us_reference;
 mod twse_issuers;
 mod validated;
