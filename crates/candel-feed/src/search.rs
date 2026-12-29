@@ -289,11 +289,11 @@ impl Query {
             Some((venue, ticker))
                 if valid_exchange(venue.trim())
                     && (valid_ticker(ticker.trim())
-                        // Official ACT/CQS identifiers can contain literal "$" or "=".
+                        // Official ACT/CQS/Nasdaq spellings can contain "$", "=" or "#".
                         // Search permits those spellings; provider/price validation is unchanged.
-                        || (ticker.contains(['$', '=']) && !ticker.trim().starts_with('/')
+                        || (ticker.contains(['$', '=', '#']) && !ticker.trim().starts_with('/')
                             && !ticker.trim().ends_with('/') && !ticker.contains("//")
-                            && crate::us_reference::valid_id(ticker.trim()))) =>
+                            && crate::us_reference::valid_spelling(ticker.trim()))) =>
             {
                 (Some(venue.trim().to_ascii_uppercase()), ticker.trim())
             }

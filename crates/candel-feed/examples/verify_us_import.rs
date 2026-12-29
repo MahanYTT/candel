@@ -13,6 +13,63 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if args.is_empty() || args.len() > 3 {
         return Err("Usage: verify_us_import [--emit-identities] FILE [FILE] (offline, files you select only)".into());
     }
+    if args.first().is_some_and(|x| x == "--check-qualified") {
+        use std::io::Read;
+        if args.len() != 3 {
+            return Err("--check-qualified requires both local directory files".into());
+        }
+        let paths = args[1..]
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect::<Vec<_>>();
+        let router = MarketRouter {
+            stocks: StocksFeed::with_reference_cache(None),
+            ..MarketRouter::default()
+        };
+        router.load_listing_directories(&paths).await?;
+        // Accompanying offline source-parity tool supplies an independent expected
+        // answer per published spelling; nothing is fetched, enclosed or bundled.
+        let mut input = Vec::new();
+        std::io::stdin()
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_end(&mut input)?;
+        if input.len() > 8 * 1024 * 1024 {
+            return Err("query manifest exceeds 8 MiB".into());
+        }
+        let cases: Vec<(String, Option<String>)> = serde_json::from_slice(&input)?;
+        if cases.is_empty() || cases.len() > 100_000 {
+            return Err("choose 1 to 100,000 qualified spellings".into());
+        }
+        let mut resolved = 0;
+        let mut ambiguous = 0;
+        for (q, id) in &cases {
+            let discovery = router.discover(q).await?;
+            let page = router.query_directory(q, BrowseKind::All, 0, 100).await?;
+            assert_eq!(discovery.hits, page.hits, "inconsistent exact lookup {q}");
+            if let Some(id) = id {
+                assert_eq!(page.total, 1, "{q} should select one official issue");
+                let hit = &page.hits[0];
+                assert_eq!(hit.symbol.to_string(), *id, "wrong official issue for {q}");
+                assert!(hit.currency.is_none() && hit.market_provider_id() == Some("reference"));
+                resolved += 1;
+            } else {
+                assert!(
+                    page.hits.is_empty()
+                        && page
+                            .warning
+                            .as_deref()
+                            .is_some_and(|s| s.contains("capitalization")),
+                    "ambiguous {q} not withheld/explained"
+                );
+                ambiguous += 1;
+            }
+        }
+        println!(
+            "{}",
+            json!({"native_verified":cases.len(),"resolved":resolved,"ambiguous_withheld":ambiguous})
+        );
+        return Ok(());
+    }
     let emit = args.first().is_some_and(|x| x == "--emit-identities");
     let paths = if emit { &args[1..] } else { &args[..] };
     if paths.is_empty() || paths.len() > 2 {

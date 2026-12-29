@@ -25,8 +25,12 @@ After obtaining the two official-format files you are authorized to use, run:
 ```sh
 cargo build --locked --release -p candel-feed --example verify_us_import
 node scripts/check-us-source-parity.mjs target/release/examples/verify_us_import nasdaqlisted.txt otherlisted.txt
+node scripts/qa-us-qualified.mjs target/release/examples/verify_us_import nasdaqlisted.txt otherlisted.txt
 ```
 
 On Windows use the example's `.exe`. No provider request, price, historical coverage, exchange currency or market-data entitlement is derived by this check. It walks every 100-row page in the native API and every item in the browser import, compares both to the official MIC/segment, ACT symbol, security name (trimmed outer whitespace only) and explicit ETF flag, and verifies importer categories agree. Foreign/unknown market codes, contradictory identities or upstream format changes are not silently treated as a perfect result.
 
 In the two 2026-12-28 14:01 editions (timezone unspecified in the footer), 5,577/5,577 non-test Nasdaq-listed and 7,686/7,686 other-listed records matched, including all 32 Texas Stock Exchange records. Exactly 38 flagged test issues were excluded. All 13,263 preserved no supplied trading currency and no implied price access. This is coverage *of these two files* including unclassified non-ETF issues, not 13,263 newly priced stocks or a census of all US equities.
+
+
+The separate spelling census tests exact ACT, CQS and Nasdaq spellings through the browser file index and the public native search and paging APIs. In the 2026-12-29 15:41 editions (no timezone supplied), all 13,262 identifiable non-test entries matched. The census independently verified 14,202 distinct venue-qualified source spellings and 5,573 operating-MIC lookups, retaining the actual Nasdaq segment in each result. A further ambiguous, case-folded lookup was withheld on both clients. These are lookups, not new securities or prices. If two issues on a venue differ only in their published capitalization, enter the exact source spelling. An alternate symbol can contain a literal `#`; that does not make it a price request.

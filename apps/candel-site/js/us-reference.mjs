@@ -14,7 +14,9 @@ function fileTime(raw){
  const t=Date.parse(s+':00Z');if(+yr<1900||!Number.isFinite(t)||new Date(t).toISOString().slice(0,16)!==s)fail('Invalid file-creation calendar date.');
  return s.replace('T',' ');
 }
-const allowed=s=>typeof s==='string'&&s.length>0&&s.length<=64&&s===s.trim()&&/[A-Za-z0-9]/.test(s)&&/^[A-Za-z0-9.^_ $&@!+/'=-]+$/.test(s);
+export const usFileIdentifier=s=>typeof s==='string'&&s.length>0&&s.length<=64&&s===s.trim()&&!s.startsWith('/')&&!s.endsWith('/')&&!s.includes('//')&&/[A-Za-z0-9]/.test(s)&&/^[A-Za-z0-9.^_ $&@!+/'=-]+$/.test(s);
+// When-issued Nasdaq aliases can contain #; this never expands paid symbol syntax.
+export const usFileSpelling=s=>typeof s==='string'&&/[A-Za-z0-9]/.test(s)&&usFileIdentifier(s.replaceAll('#','_'));
 const allowedName=s=>s.length>0&&s.length<=512&&!/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(s);
 const wrong=new Set(['warrant','warrants','right','rights','unit','units','note','notes','bond','bonds','debenture','debentures','preferred','preference']);
 function category(etf,name){if(etf==='Y')return ['etf','ETF'];
@@ -34,9 +36,9 @@ export function parseUsReference(input){
   const f=line.split('|');if(f.length!==8){unmapped++;continue;}
   const symbol=f[0].trim(),name=f[1].trim(),venue=(listed?nasdaq:other)[f[2]],etf=f[listed?6:4],test=f[listed?3:6];
   if(test==='Y'){excludedTest++;continue;}
-  if(test!=='N'||!Array.isArray(venue)||!allowed(symbol)||!allowedName(name)||!['N','Y'].includes(etf)){unmapped++;continue;}
+  if(test!=='N'||!Array.isArray(venue)||!usFileIdentifier(symbol)||!allowedName(name)||!['N','Y'].includes(etf)){unmapped++;continue;}
   const [mic,exchange]=venue,[kind,type]=category(etf,name);
-  const aliases=[...new Set((listed?[]:[f[3],f[7]]).map(x=>x.trim()).filter(x=>x!==symbol&&allowed(x)))].sort();
+  const aliases=[...new Set((listed?[]:[f[3],f[7]]).map(x=>x.trim()).filter(x=>x!==symbol&&usFileSpelling(x)))].sort();
   const id=mic+'\x1f'+symbol.toUpperCase(),candidate={provider:'reference',symbol,name,mic,exchange,currency:null,type,kind,source:US_IMPORT_PREFIX+' | '+scope,fileCreated:createdLocal,aliases};
   if(!map.has(id)){map.set(id,candidate);continue;}
   const old=map.get(id);

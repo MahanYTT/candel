@@ -10,7 +10,7 @@ use crate::{
     SearchHit, SearchResults,
 };
 use candel_core::Symbol;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 const LISTED:&str="Symbol|Security Name|Market Category|Test Issue|Financial Status|Round Lot Size|ETF|NextShares";
 const OTHER: &str =
@@ -163,9 +163,22 @@ pub(crate) fn valid_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s == s.trim()
+        && !s.starts_with('/')
+        && !s.ends_with('/')
+        && !s.contains("//")
         && s.bytes().any(|c| c.is_ascii_alphanumeric())
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b".^_ $&@!+/'=-".contains(&c))
+}
+// Nasdaq's published alternate symbol for a when-issued ACT symbol can
+// contain a literal '#'. It is a file lookup spelling, not a quoted asset ID.
+pub(crate) fn valid_spelling(s: &str) -> bool {
+    if s.contains('#') {
+        return s.len() <= 64
+            && s.bytes().any(|b| b.is_ascii_alphanumeric())
+            && valid_id(&s.replace('#', "_"));
+    }
+    valid_id(s)
 }
 #[derive(Debug)]
 struct Row {
@@ -175,19 +188,36 @@ struct Row {
     key: String,
     name_key: String,
 }
+// A CQS alias may differ only by case from another issue's ACT symbol on
+// the SAME venue. Keep the published spelling. The folded map finds candidates
+// only; it is not the final identity. Indices avoid scanning the whole file.
+const AMBIGUOUS: &str = "This US file spelling identifies multiple issues on the same venue. Enter the exact capitalization of its ACT symbol or published alias.";
 impl Row {
-    fn rank(&self, q: &Query) -> Option<u8> {
-        if !q.matches_exchange(&self.hit.exchange_name, &self.hit.symbol.exchange) {
-            return None;
+    fn spelling_priority(&self, query: &str) -> u8 {
+        if self.hit.symbol.ticker == query {
+            0
+        } else if self.aliases.iter().any(|a| a == query) {
+            1
+        } else {
+            2
         }
-        if self.aliases.iter().any(|s| s.eq_ignore_ascii_case(&q.text)) {
-            return Some(0);
-        }
-        q.score(&self.hit.symbol.ticker, &self.key, &self.name_key)
     }
+}
+fn spelling_index(rows: &[Row]) -> HashMap<String, Vec<usize>> {
+    let mut index: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        for name in std::iter::once(&row.hit.symbol.ticker).chain(&row.aliases) {
+            let group = index.entry(name.to_ascii_uppercase()).or_default();
+            if group.last() != Some(&i) {
+                group.push(i);
+            }
+        }
+    }
+    index
 }
 pub(crate) struct UsDirectory {
     rows: Vec<Row>,
+    spellings: HashMap<String, Vec<usize>>,
     scope: &'static str,
     reports: Vec<DirectorySource>,
     raw: usize,
@@ -277,7 +307,7 @@ impl UsDirectory {
             if !listed {
                 for a in [f3, f7] {
                     let a = a.trim();
-                    if valid_id(a) && a != s {
+                    if valid_spelling(a) && a != s {
                         aliases.push(a.to_owned())
                     }
                 }
@@ -333,8 +363,10 @@ impl UsDirectory {
             identifiable_rows: Some(rows.len()),
             warning: Some(note),
         };
+        let spellings = spelling_index(&rows);
         Ok(Self {
             rows,
+            spellings,
             scope,
             reports: vec![report],
             raw,
@@ -356,6 +388,7 @@ impl UsDirectory {
                 .cmp(&y.hit.symbol.ticker)
                 .then_with(|| x.hit.symbol.exchange.cmp(&y.hit.symbol.exchange))
         });
+        a.spellings = spelling_index(&a.rows);
         a.reports.append(&mut b.reports);
         a.reports.sort_by_key(|r| r.id);
         Ok(a)
@@ -367,25 +400,59 @@ impl UsDirectory {
             .collect::<Vec<_>>()
             .join(" | ")
     }
-    fn matches<'a>(&'a self, q: &Query, k: BrowseKind) -> Vec<(u8, &'a SearchHit)> {
-        let mut rows: Vec<_> = self
-            .rows
-            .iter()
-            .filter(|r| r.class.within(k))
-            .filter_map(|row| row.rank(q).map(|score| (score, &row.hit)))
-            .collect();
-        if q.exchange.is_some() && rows.iter().any(|(s, _)| *s == 0) {
-            rows.retain(|(rank, _)| *rank == 0);
+    fn matches<'a>(&'a self, q: &Query, k: BrowseKind) -> (Vec<(u8, &'a SearchHit)>, bool) {
+        let mut rows = Vec::new();
+        let mut by_venue: BTreeMap<&str, Vec<(u8, &Row)>> = BTreeMap::new();
+        if let Some(group) = self.spellings.get(&q.text.to_ascii_uppercase()) {
+            for ix in group {
+                let r = &self.rows[*ix];
+                if q.matches_exchange(&r.hit.exchange_name, &r.hit.symbol.exchange) {
+                    by_venue
+                        .entry(&r.hit.symbol.exchange)
+                        .or_default()
+                        .push((r.spelling_priority(&q.text), r));
+                }
+            }
+        }
+        let mut ambiguous = false;
+        if !by_venue.is_empty() {
+            for candidates in by_venue.into_values() {
+                let best = candidates
+                    .iter()
+                    .map(|(rank, _)| *rank)
+                    .min()
+                    .expect("nonempty spelling group");
+                let mut winners = candidates.into_iter().filter(|(rank, _)| *rank == best);
+                if let Some((_, r)) = winners.next() {
+                    if winners.next().is_some() {
+                        ambiguous = true;
+                    } else if r.class.within(k) {
+                        rows.push((0, &r.hit));
+                    }
+                }
+            }
+        } else if q.exchange.is_none() {
+            // Free-text discovery still searches company names and ticker prefixes.
+            // A qualified lookup never invents punctuation not present in the file.
+            rows.extend(
+                self.rows
+                    .iter()
+                    .filter(|r| r.class.within(k))
+                    .filter_map(|row| {
+                        q.score(&row.hit.symbol.ticker, &row.key, &row.name_key)
+                            .map(|score| (score, &row.hit))
+                    }),
+            );
         }
         rows.sort_by(|(a, x), (b, y)| {
             a.cmp(b)
                 .then_with(|| x.symbol.ticker.cmp(&y.symbol.ticker))
                 .then_with(|| x.symbol.exchange.cmp(&y.symbol.exchange))
         });
-        rows
+        (rows, ambiguous)
     }
     fn search(&self, q: &Query) -> SearchResults {
-        let matches = self.matches(q, BrowseKind::All);
+        let (matches, ambiguous) = self.matches(q, BrowseKind::All);
         let truncated = matches.len() > MAX_MATCHES;
         SearchResults {
             hits: matches
@@ -397,12 +464,18 @@ impl UsDirectory {
             source_rows: self.raw,
             scope: self.scope,
             truncated,
-            warning: Some(self.note()),
+            warning: Some(if ambiguous {
+                format!("{AMBIGUOUS} {}", self.note())
+            } else {
+                self.note()
+            }),
         }
     }
     fn browse(&self, q: Option<&Query>, k: BrowseKind, p: usize, z: usize) -> DirectoryPage {
+        let mut ambiguous = false;
         let (total, page, hits) = if let Some(query) = q {
-            let m = self.matches(query, k);
+            let (m, clash) = self.matches(query, k);
+            ambiguous = clash;
             let (p, r) = page_range(m.len(), p, z);
             (m.len(), p, m[r].iter().map(|(_, h)| (*h).clone()).collect())
         } else {
@@ -420,7 +493,11 @@ impl UsDirectory {
                     .collect(),
             )
         };
-        let n = self.note();
+        let n = if ambiguous {
+            format!("{AMBIGUOUS} {}", self.note())
+        } else {
+            self.note()
+        };
         DirectoryPage {
             hits,
             total,
@@ -531,6 +608,46 @@ mod tests {
                 .sources
                 .len(),
             1
+        );
+    }
+    #[test]
+    fn exact_us_file_spelling_disambiguates_official_aliases_before_type_filtering() {
+        let s=format!("{OTHER}\nQPZ|One Common Stock|N|QPZ|N|100|N|QPZ\nQ$Z|Different Preferred Series Z|N|QpZ|N|100|N|Q-Z\nS.ONE|Only declared form|N|S.ONE|N|100|N|S.ONE\nQA.V|When issued|N|QAw|N|100|N|QA#\nFile Creation Time: 1201202610:00|||||||\n");
+        let d = LocalDirectory::parse(s.as_bytes()).unwrap();
+        for (text, expected) in [
+            ("XNYS:QPZ", "QPZ"),
+            ("XNYS:QpZ", "Q$Z"),
+            ("QPZ", "QPZ"),
+            ("QpZ", "Q$Z"),
+            ("XNYS:Q-Z", "Q$Z"),
+            ("XNYS:QA#", "QA.V"),
+        ] {
+            let r = d.search(&Query::parse(text).unwrap());
+            assert_eq!(r.hits.len(), 1, "{text}");
+            assert_eq!(r.hits[0].symbol.ticker, expected);
+            assert!(
+                r.hits[0].currency.is_none() && r.hits[0].market_provider_id() == Some("reference")
+            );
+        }
+        let ambiguous = Query::parse("XNYS:qpz").unwrap();
+        let r = d.browse(Some(&ambiguous), BrowseKind::Stocks, 0, 100);
+        assert!(r.hits.is_empty() && r.warning.unwrap().contains("capitalization"));
+        assert!(d.search(&ambiguous).hits.is_empty());
+        assert_eq!(
+            d.browse(
+                Some(&Query::parse("XNYS:QpZ").unwrap()),
+                BrowseKind::Stocks,
+                0,
+                100
+            )
+            .total,
+            0
+        );
+        assert!(
+            d.search(&Query::parse("XNYS:S-ONE").unwrap())
+                .hits
+                .is_empty(),
+            "no unpublished punctuation alias"
         );
     }
     #[test]

@@ -21,3 +21,17 @@ test('incomplete or repeated source snapshot leaves the prior reference index in
  assert.throws(()=>i.page('','wrong'),/Invalid/);assert.throws(()=>i.page('','all',0,501),/Invalid/);
  const revised=alpha.replace('AAA|','NEW|');i.import([revised]);assert.equal(i.page('AAA').total,0);assert.equal(i.page('NEW').total,1);
 });
+
+test('ACT and CQS case distinguish two independent securities, including consecutive searches with the same case fold',()=>{
+ const i=new LocalUsDirectory();i.import([alpha,[b,'QPZ|One Common Stock|N|QPZ|N|100|N|QPZ','Q$Z|Different Preferred Series Z|N|QpZ|N|100|N|Q-Z','S.ONE|Only declared form|N|S.ONE|N|100|N|S.ONE','QA.V|When issued|N|QAw|N|100|N|QA#',footer].join('\n')]);
+ for (const [q,s] of [['XNYS:QPZ','QPZ'],['XNYS:QpZ','Q$Z'],['XNYS:QPZ','QPZ'],['QPZ','QPZ'],['QpZ','Q$Z'],['XNYS:Q-Z','Q$Z']]){
+   const v=i.page(q);assert.deepEqual(v.items.map(x=>[x.symbol,x.currency,x.provider]),[[s,null,'reference']],q);
+ }
+ for(const kind of ['all','stocks','etfs']){const r=i.page('XNYS:qpz',kind);assert.equal(r.total,0);assert.match(r.warning,/exact capitalization/);}
+ assert.equal(i.page('XNYS:QpZ','stocks').total,0);
+ assert.equal(i.page('XNYS:S-ONE').total,0);
+ assert.equal(i.page('XNYS:QA#').items[0].symbol,'QA.V');
+ assert.equal(i.page('XNAS:AAA').items[0].mic,'XNGS');
+ assert.equal(i.page('XNAS:QPZ').total,0);
+ assert.throws(()=>i.page('XNYS:QſZ'),/EXCHANGE:TICKER/);
+});
