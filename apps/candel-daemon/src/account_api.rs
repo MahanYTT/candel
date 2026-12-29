@@ -87,6 +87,17 @@ fn token(headers: &HeaderMap) -> Result<String, ApiError> {
             "valid session required".to_owned(),
         ))
 }
+/// Public optional-session routes must not downgrade an explicitly supplied,
+/// invalid Candel credential to a successful anonymous account view.
+pub(crate) fn has_session_credentials(h: &HeaderMap) -> bool {
+    h.contains_key(header::AUTHORIZATION)
+        || h.get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .filter_map(|v| v.trim().split_once('='))
+            .any(|(name, _)| name == COOKIE)
+}
 fn wants_cookie(headers: &HeaderMap) -> bool {
     headers.contains_key(header::ORIGIN)
         || headers

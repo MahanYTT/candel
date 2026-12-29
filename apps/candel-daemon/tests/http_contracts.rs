@@ -1251,3 +1251,101 @@ async fn invalid_analysis_windows_never_become_another_request_or_consume_a_data
     let no_key = ok(node.post("/mcp", &valid)).await;
     assert_eq!(no_key["error"]["code"], -32000);
 }
+
+#[tokio::test]
+async fn workspace_ack_is_revision_safe_and_mobile_status_exposes_only_own_activity() {
+    // All credentials, workspaces and loopback mail are local disposable test
+    // fixtures. No live broker, personal accounts or external services.
+    let d = Scratch::new();
+    let node = Node::start(&d.0, false).await;
+    let (a, t) = fixture_pin_account(&node, &d.0, "workspace-a@example.test", "Device A").await;
+    let (_, u) = fixture_pin_account(&node, &d.0, "workspace-b@example.test", "Device B").await;
+    let path = d.0.join("e2ee_relay_v3.json");
+    let route = "/api/v1/mobile/status";
+    let mut doc = WorkspaceCrdtDocument::new("fixture-device");
+    let previous = doc.seal_with_passphrase("local-test-only", 1).unwrap();
+    doc.tick();
+    let first = doc.seal_with_passphrase("local-test-only", 2).unwrap();
+    let same_revision = doc.seal_with_passphrase("local-test-only", 3).unwrap();
+    assert_eq!(first.lamport_clock, same_revision.lamport_clock);
+    assert_ne!(first, same_revision);
+    let pull = json!({"channel_id":first.channel_id});
+    let prior = ok(node.post("/api/v1/sync/pull", &pull).bearer_auth(&t)).await;
+    assert_eq!(prior["exists"], false);
+    let push = |env: &candel_sync::EncryptedSyncEnvelope| {
+        node.post("/api/v1/sync/push", env).bearer_auth(&t)
+    };
+    assert_eq!(ok(push(&first)).await["changed"], true);
+    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+        .unwrap();
+    drop(file);
+    let original = fs::read(&path).unwrap();
+    let timestamp = fs::metadata(&path).unwrap().modified().unwrap();
+    let repeated = ok(push(&first)).await;
+    assert_eq!(repeated["changed"], false);
+    assert_eq!(repeated["stored"], true);
+    expect(push(&same_revision), StatusCode::CONFLICT).await;
+    expect(push(&previous), StatusCode::CONFLICT).await;
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), timestamp);
+    assert_eq!(
+        ok(node.post("/api/v1/sync/pull", &pull).bearer_auth(&t)).await["envelopes"][0],
+        serde_json::to_value(&first).unwrap()
+    );
+    assert_eq!(
+        ok(node.get(route).bearer_auth(&t)).await["relay_channels"],
+        1
+    );
+    assert_eq!(
+        ok(node.get(route).bearer_auth(&u)).await["relay_channels"],
+        0
+    );
+    let public = ok(node.get(route)).await;
+    assert!(public["relay_channels"].is_null());
+    assert_eq!(public["relay_scope"], "sign_in_for_account_count");
+    expect(
+        node.get(route).bearer_auth("invalid-test-session"),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    doc.tick();
+    let newer = doc.seal_with_passphrase("local-test-only", 4).unwrap();
+    assert_eq!(ok(push(&newer)).await["changed"], true);
+    drop(node);
+    // Emulate restoring an older node file. An old lock note is not a real
+    // broker guarantee, nor should a missing channel be reported as empty.
+    let mut old: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    old["emergency_kill_locked"] = json!(true);
+    old["kill_lock_reason"] = json!("fixture legacy private note");
+    let dangling = "ch_00000000000000000000";
+    old["channel_owners"][dangling] = json!(a);
+    let old_bytes = serde_json::to_vec(&old).unwrap();
+    fs::write(&path, &old_bytes).unwrap();
+    let node = Node::start(&d.0, false).await;
+    let restored = ok(node.post("/api/v1/sync/pull", &pull).bearer_auth(&t)).await;
+    assert_eq!(restored["exists"], true);
+    assert_eq!(
+        restored["envelopes"][0],
+        serde_json::to_value(&newer).unwrap()
+    );
+    let owner = ok(node.get(route).bearer_auth(&t)).await;
+    assert!(owner["relay_channels"].is_null());
+    assert_eq!(owner["relay_scope"], "this_account_storage_incomplete");
+    for status in [
+        owner,
+        ok(node.get(route).bearer_auth(&u)).await,
+        ok(node.get(route)).await,
+    ] {
+        assert!(status["emergency_kill_locked"].is_null() && status["kill_lock_reason"].is_null());
+        assert_eq!(status["broker_controls_available"], false);
+        assert!(!status.to_string().contains("fixture legacy private note"));
+    }
+    let missing = json!({"channel_id":dangling});
+    expect(
+        node.post("/api/v1/sync/pull", &missing).bearer_auth(&t),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    assert_eq!(fs::read(&path).unwrap(), old_bytes);
+}

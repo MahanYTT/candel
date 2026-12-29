@@ -1140,8 +1140,32 @@ async fn serve_mobile_manifest() -> Response {
 #[derive(Serialize)]
 struct SyncRelayPushResp {
     stored: bool,
+    changed: bool,
     channel_id: String,
     envelopes_in_channel: usize,
+}
+
+fn valid_channel_id(channel: &str) -> bool {
+    channel.len() == 23
+        && channel
+            .strip_prefix("ch_")
+            .is_some_and(|id| id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A missing owner in an old relay is not transferable ownership. Conversely
+/// an ownership record without its data must not become an acknowledged empty
+/// workspace or be claimed by the next writer.
+fn channel_exists_for(
+    relay: &DaemonRelayStore,
+    channel: &str,
+    owner: &str,
+) -> Result<bool, persistence::ApiError> {
+    match (relay.channels.contains_key(channel),relay.channel_owners.get(channel)) {
+        (false,None)=>Ok(false),
+        (true,Some(saved)) if saved==owner=>Ok(true),
+        (false,Some(saved)) if saved==owner=>Err((StatusCode::SERVICE_UNAVAILABLE,"saved relay channel data is incomplete; original retained".into())),
+        _=>Err((StatusCode::FORBIDDEN,"channel unavailable to this account; ownerless files are preserved for offline recovery".into()))
+    }
 }
 
 async fn daemon_sync_push(
@@ -1149,7 +1173,7 @@ async fn daemon_sync_push(
     headers: axum::http::HeaderMap,
     Json(env): Json<EncryptedSyncEnvelope>,
 ) -> Result<Json<SyncRelayPushResp>, (StatusCode, String)> {
-    if !env.channel_id.starts_with("ch_") || env.ciphertext_b64.is_empty() {
+    if !valid_channel_id(&env.channel_id) || env.ciphertext_b64.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
             "invalid blinded XChaCha20-Poly1305 sync envelope".into(),
@@ -1158,8 +1182,7 @@ async fn daemon_sync_push(
     let (owner, _) = account_api::who(&state, &headers).await?;
     let owner = owner.id.to_string();
     let sender = &env.sender_device_id;
-    if !(env.channel_id.len() == 23 && env.channel_id[3..].bytes().all(|b| b.is_ascii_hexdigit()))
-        || sender.is_empty()
+    if sender.is_empty()
         || sender.len() > 128
         || env.ciphertext_b64.len() > 256 * 1024
         || env.nonce_b64.len() > 128
@@ -1173,26 +1196,32 @@ async fn daemon_sync_push(
         ));
     }
     tokio::task::spawn_blocking(move || {
-        persistence::commit(persistence::require(&state.relay)?,&state.data_dir.join("e2ee_relay_v3.json"),|relay|{
-            let ch=env.channel_id.clone();
-            if relay.channels.contains_key(&ch) && relay.channel_owners.get(&ch)!=Some(&owner) {
-                return Err((StatusCode::FORBIDDEN,"channel unavailable to this account; ownerless files are preserved for offline recovery".into()));
+        let mut store=persistence::require(&state.relay)?.lock()
+            .map_err(|_|(StatusCode::SERVICE_UNAVAILABLE,"relay state unavailable".to_string()))?;
+        let ch=env.channel_id.clone();
+        let exists=channel_exists_for(&store,&ch,&owner)?;
+        let ack=|changed:bool,count:usize| Json(SyncRelayPushResp{
+            stored:true,changed,channel_id:ch.clone(),envelopes_in_channel:count});
+        let rows=store.channels.get(&ch).map(Vec::as_slice).unwrap_or_default();
+        let prior=rows.iter().position(|v|v.sender_device_id==env.sender_device_id);
+        if let Some(i)=prior {
+            let current=&rows[i];
+            if current==&env {
+                // Already durably acknowledged: don't clone, re-encode or write the database.
+                return Ok(ack(false,rows.len()));
             }
+            if env.lamport_clock<=current.lamport_clock {
+                return Err((StatusCode::CONFLICT,
+                    "an equal or newer sender revision is already stored; pull and reconcile before saving".into()));
+            }
+        } else if rows.len()>=16 || (!exists && store.channels.len()>=256) {
+            return Err((StatusCode::INSUFFICIENT_STORAGE,"relay channel or device limit reached".into()));
+        }
+        persistence::stage_and_save(&mut *store,&state.data_dir.join("e2ee_relay_v3.json"),|relay|{
             relay.channel_owners.insert(ch.clone(),owner);
-            if !relay.channels.contains_key(&ch) && relay.channels.len()>=256 {
-                return Err((StatusCode::INSUFFICIENT_STORAGE,"relay channel limit reached".into()));
-            }
-            let list=relay.channels.entry(ch.clone()).or_default();
-            if let Some(i)=list.iter().position(|v|v.sender_device_id==env.sender_device_id){
-                if env.lamport_clock < list[i].lamport_clock {
-                    return Err((StatusCode::CONFLICT,"a newer sender snapshot is already stored".into()));
-                }
-                list[i]=env;
-            }else{
-                if list.len()>=16 { return Err((StatusCode::INSUFFICIENT_STORAGE,"channel device limit reached".into())); }
-                list.push(env);
-            }
-            Ok(Json(SyncRelayPushResp { stored:true,channel_id:ch,envelopes_in_channel:list.len()}))
+            let rows=relay.channels.entry(ch.clone()).or_default();
+            if let Some(i)=prior {rows[i]=env;}else{rows.push(env);}
+            Ok(ack(true,rows.len()))
         })
     }).await.map_err(|_|(StatusCode::SERVICE_UNAVAILABLE,"relay update interrupted".into()))?
 }
@@ -1204,6 +1233,7 @@ struct SyncRelayPullReq {
 
 #[derive(Serialize)]
 struct SyncRelayPullResp {
+    exists: bool,
     channel_id: String,
     envelopes: Vec<EncryptedSyncEnvelope>,
 }
@@ -1215,26 +1245,29 @@ async fn daemon_sync_pull(
 ) -> Result<Json<SyncRelayPullResp>, (StatusCode, String)> {
     let (owner, _) = account_api::who(&state, &headers).await?;
     let owner = owner.id.to_string();
-    let envelopes = {
-        let guard = persistence::require(&state.relay)?
-            .lock()
-            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "relay mutex".into()))?;
-        if guard.channels.contains_key(req.channel_id.trim())
-            && guard.channel_owners.get(req.channel_id.trim()) != Some(&owner)
-        {
-            return Err((
-                StatusCode::FORBIDDEN,
-                "channel unavailable to this account".into(),
-            ));
-        }
-        guard
-            .channels
-            .get(req.channel_id.trim())
-            .cloned()
-            .unwrap_or_default()
+    let channel = req.channel_id.trim();
+    if !valid_channel_id(channel) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "invalid relay channel identifier".into(),
+        ));
+    }
+    let (exists, envelopes) = {
+        let guard = persistence::require(&state.relay)?.lock().map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "relay state unavailable".to_string(),
+            )
+        })?;
+        let exists = channel_exists_for(&guard, channel, &owner)?;
+        (
+            exists,
+            guard.channels.get(channel).cloned().unwrap_or_default(),
+        )
     };
     Ok(Json(SyncRelayPullResp {
-        channel_id: req.channel_id,
+        exists,
+        channel_id: channel.to_owned(),
         envelopes,
     }))
 }
@@ -1279,19 +1312,45 @@ async fn daemon_hub_publish(
 
 async fn daemon_mobile_status(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let relay = persistence::require(&state.relay)?.lock().map_err(|_| {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "local status unavailable".into(),
-        )
-    })?;
+    let owner = if account_api::has_session_credentials(&headers) {
+        Some(account_api::who(&state, &headers).await?.0.id.to_string())
+    } else {
+        None
+    };
+    let (scope, count) = match (owner.as_deref(), state.relay.as_deref()) {
+        (_, None) => ("unavailable", None),
+        (None, Some(_)) => ("sign_in_for_account_count", None),
+        (Some(owner), Some(component)) => {
+            let relay = component.lock().map_err(|_| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "relay state unavailable".to_string(),
+                )
+            })?;
+            let mut count = 0usize;
+            let complete = relay
+                .channel_owners
+                .iter()
+                .filter(|(_, saved)| saved.as_str() == owner)
+                .all(|(channel, _)| {
+                    count += 1;
+                    relay.channels.contains_key(channel)
+                });
+            if complete {
+                ("this_verified_account", Some(count))
+            } else {
+                ("this_account_storage_incomplete", None)
+            }
+        }
+    };
     Ok(Json(serde_json::json!({
         "service":"candel-daemon","version":env!("CARGO_PKG_VERSION"),
         "account_mode":"unconnected","account_connected":false,"broker_controls_available":false,
         "equity":null,"unrealized_pnl":null,"realized_pnl":null,"positions":null,"alerts":null,
-        "relay_channels":relay.channels.len(),"emergency_kill_locked":relay.emergency_kill_locked,
-        "kill_lock_reason":relay.kill_lock_reason,
+        "relay_available":state.relay.is_some(),"relay_channels":count,"relay_scope":scope,
+        "emergency_kill_locked":null,"kill_lock_reason":null,
     })))
 }
 

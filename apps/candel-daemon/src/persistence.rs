@@ -4,7 +4,11 @@
 use axum::http::StatusCode;
 use candel_store::atomic_file;
 use serde::{de::DeserializeOwned, Serialize};
-use std::{io, path::Path, sync::Mutex};
+use std::{
+    io::{self, BufWriter, Write},
+    path::Path,
+    sync::Mutex,
+};
 
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) type ApiError = (StatusCode, String);
@@ -53,33 +57,89 @@ pub(crate) fn commit<T: Clone + Serialize, R>(
             "local state unavailable".into(),
         )
     })?;
+    stage_and_save(&mut *existing, path, change)
+}
+
+struct BoundedWriter<W> {
+    inner: W,
+    remaining: usize,
+}
+impl<W: Write> Write for BoundedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > self.remaining {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "local state exceeds byte limit",
+            ));
+        }
+        let n = self.inner.write(buf)?;
+        self.remaining -= n;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Caller already holds the component mutex. Validate explicit no-ops before
+/// staging. For a real change, stream bounded JSON into the private atomic
+/// temp file: do not allocate another complete encoded copy of the database.
+pub(crate) fn stage_and_save<T: Clone + Serialize, R>(
+    existing: &mut T,
+    path: &Path,
+    change: impl FnOnce(&mut T) -> Result<R, ApiError>,
+) -> Result<R, ApiError> {
     let mut staged = existing.clone();
     let result = change(&mut staged)?;
-    let bytes = serde_json::to_vec(&staged).map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "state encoding failed".into(),
-        )
-    })?;
-    if bytes.len() > MAX_BYTES {
-        return Err((
-            StatusCode::INSUFFICIENT_STORAGE,
-            "local state has reached its configured storage limit".into(),
-        ));
-    }
-    atomic_file::replace(path, &bytes).map_err(|_| {
-        (
-            StatusCode::INSUFFICIENT_STORAGE,
-            "could not save local state; change not acknowledged".into(),
-        )
-    })?;
+    write_state(path, &staged, MAX_BYTES)?;
     *existing = staged;
     Ok(result)
+}
+fn write_state<T: Serialize>(path: &Path, value: &T, limit: usize) -> Result<(), ApiError> {
+    atomic_file::replace_with(path, |file| {
+        let mut out = BoundedWriter {
+            inner: BufWriter::new(file),
+            remaining: limit,
+        };
+        serde_json::to_writer(&mut out, value).map_err(|e| {
+            io::Error::new(e.io_error_kind().unwrap_or(io::ErrorKind::InvalidData), e)
+        })?;
+        out.flush()
+    })
+    .map_err(|e| match e.kind() {
+        io::ErrorKind::FileTooLarge => (
+            StatusCode::INSUFFICIENT_STORAGE,
+            "local state has reached its configured storage limit".into(),
+        ),
+        io::ErrorKind::InvalidData => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "state encoding failed".into(),
+        ),
+        _ => (
+            StatusCode::INSUFFICIENT_STORAGE,
+            "could not save local state; change not acknowledged".into(),
+        ),
+    })
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn streamed_limits_preserve_the_old_file_and_leave_no_temp_on_rejection() {
+        let dir = std::env::temp_dir().join(format!("candel-bounded-json-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("state.json");
+        let original = br#"{"known":true}"#;
+        std::fs::write(&file, original).unwrap();
+        let error = write_state(&file, &vec!["abcdefghij"; 30], 32).unwrap_err();
+        assert_eq!(error.0, StatusCode::INSUFFICIENT_STORAGE);
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        write_state(&file, &vec!["x"], 5).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), br#"["x"]"#);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn failed_save_or_corruption_does_not_publish_a_new_state() {
         let dir = std::env::temp_dir().join(format!(
