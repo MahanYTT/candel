@@ -83,7 +83,8 @@ def run(daemon, executable):
                 observed=page.locator("#exchange-value").inner_text()
                 assert independently["session_date"] in observed and independently["close"]+" TWD" in observed
                 verified_links=page.locator("#exchange-value a").evaluate_all("(a)=>a.map(n=>n.href)")
-                assert independently["dataset_url"] in verified_links and independently["reference_url"] in verified_links
+                assert independently["dataset_url"] in verified_links and independently["reference_url"] in verified_links and independently["reference_use_url"] in verified_links, "missing bibliographic/source link on independent closing price"
+                if independently.get("resource_url"): assert independently["resource_url"] in verified_links, "download of stated published edition not exposed"
                 print(f"PASS {path} {width}px: 1623 remained reference-only; separate TWSE {independently['session_date']} close {independently['close']} TWD through venue reference {independently['venue_figi']}")
                 assert not errors, "uncaught page exception on a real public-source flow"
                 print(f"PASS {path} {width}px: {snapshot['total']} source-qualified directory rows; 2330 official TWSE session {data['session_date']}, delivered close {data['close']} TWD with attribution; not live")

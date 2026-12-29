@@ -107,6 +107,14 @@ def text_appears(page, part):
     page.wait_for_function("(s)=>document.querySelector('#account-state').textContent.toLowerCase().includes(s)", arg=part.lower(),timeout=15000)
 
 
+def expose_account_pins(page):
+    panel=page.locator("#account-pins-panel")
+    panel.wait_for(state="visible",timeout=10000)
+    if panel.evaluate("(p)=>p.tagName==='DETAILS'&&!p.open"):panel.locator(":scope > summary").click()
+
+def pin_status(page,s):
+    page.wait_for_function("(s)=>document.querySelector('#account-pin-state').textContent.toLowerCase().includes(s)",arg=s.lower(),timeout=10000)
+
 def run(daemon, browser_executable):
     with tempfile.TemporaryDirectory(prefix="candel-node-browser-test-") as tmp, \
             socketserver.ThreadingTCPServer(("127.0.0.1", 0), TestSMTP) as mail, \
@@ -149,6 +157,31 @@ def run(daemon, browser_executable):
                 snapshot=page.evaluate("JSON.stringify([Object.entries(localStorage),Object.entries(sessionStorage),document.cookie])")
                 assert all(secret not in snapshot for secret in [password,email,cookie["value"],otp])
                 assert not page.locator("#auth-password").input_value() and not page.locator("#auth-code").input_value()
+                # Choose a reference-only result through the real file input.
+                # This tiny source-format fixture exercises a literal ACT symbol;
+                # a pin is not evidence that the instrument has a price feed.
+                price_calls=[]
+                page.on("request", lambda r: price_calls.append(r.url) if
+                        urlsplit(r.url).path in ("/api/v1/market/history","/api/v1/market/quote","/api/v1/market/close") else None)
+                page.locator("#us-files").set_input_files({
+                    "name":"otherlisted.txt","mimeType":"text/plain",
+                    "buffer":b"ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol\nABR$D|Fixture Preferred Series D|N|ABRpD|N|100|N|ABR-D\nFile Creation Time: 1228202614:01|||||||"})
+                page.locator('#results button[data-symbol="ABR$D"]').click()
+                page.locator("#pin").click()
+                expose_account_pins(page)
+                page.locator("#account-pin-preview").click()
+                pin_status(page,"previewed 0 account pin(s), revision 0")
+                page.locator("#account-pin-local label").filter(has_text="ABR$D").locator("input").check()
+                with page.expect_response(lambda r:r.url.endswith("/api/v1/account/pins") and r.request.method=="PUT",timeout=15000) as changed:
+                    page.locator("#account-pin-push").click()
+                sent=changed.value.request.post_data_json
+                assert changed.value.status==200 and set(sent)=={"owner_id","expected_revision","mode","pins"}
+                assert len(sent["pins"])==1 and sent["pins"][0]["symbol"]=="ABR$D"
+                assert not price_calls and sent["pins"][0]["market_provider"]=="reference" and sent["pins"][0]["currency"] is None
+                assert not any(k in sent["pins"][0] for k in ["name","price","filename","token","referenceName"])
+                pin_status(page,"revision 1 with 1 pin(s)")
+                page.locator("#pin").click() # local removal, no implicit account change
+                assert page.locator('#pins button[data-symbol="ABR$D"]').count()==0
                 page.locator("#offline-copy > summary").click()
                 page.locator("#offline-save").click()
                 page.wait_for_function("()=>/local interface copy is installed/i.test(document.querySelector('#offline-state').textContent)", timeout=15000)
@@ -177,6 +210,27 @@ def run(daemon, browser_executable):
                 recovery.goto(base+"/app/",wait_until="domcontentloaded")
                 recovery.locator("#account-panel > summary").click()
                 text_appears(recovery,"no active account session")
+                assert recovery.locator("#account-pins-panel").is_hidden()
+                recovery.locator("#auth-mode").select_option("login")
+                recovery.locator("#auth-email").fill(email);recovery.locator("#auth-password").fill(password)
+                recovery.locator("#account-do").click();text_appears(recovery,"signed in on this node as browser fixture")
+                expose_account_pins(recovery);recovery.locator("#account-pin-preview").click();pin_status(recovery,"previewed 1 account pin(s), revision 1")
+                assert recovery.locator('#pins button[data-symbol="ABR$D"]').count()==0
+                recovery.locator("#account-pin-remote label").filter(has_text="ABR$D").locator("input").check()
+                recovery.locator("#account-pin-pull").click();pin_status(recovery,"added 1 pin(s) to this browser")
+                assert recovery.locator('#pins button[data-symbol="ABR$D"]').count()==1
+                expose_account_pins(page);page.locator("#account-pin-preview").click();pin_status(page,"revision 1")
+                page.locator("#account-pin-remote label").filter(has_text="ABR$D").locator("input").check()
+                page.locator("#account-pin-remove").click();pin_status(page,"revision 2 with 0 pin(s)")
+                recovery.locator("#account-pin-remote label").filter(has_text="ABR$D").locator("input").check()
+                with recovery.expect_response(lambda r:r.url.endswith("/api/v1/account/pins") and r.request.method=="PUT",timeout=12000) as stale:
+                    recovery.locator("#account-pin-remove").click()
+                assert stale.value.status==409
+                pin_status(recovery,"preview")
+                recovery.locator("#account-pin-preview").click();pin_status(recovery,"previewed 0 account pin(s), revision 2")
+                recovery.locator("#account-signout").click();text_appears(recovery,"signed out")
+                assert recovery.locator("#account-pins-panel").is_hidden() and recovery.locator('#pins button[data-symbol="ABR$D"]').count()==1
+                print("PASS rendered account pins: 390px /mobile pushed exact public ID; independent desktop /app pulled after restart, preserved local pin; stale revision 409; no prices, notes or tokens in transfer")
                 recovery.locator("#auth-mode").select_option("recovery/request")
                 recovery.locator("#auth-email").fill(email)
                 recovery.locator("#account-do").click()
