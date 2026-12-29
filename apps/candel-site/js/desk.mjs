@@ -1,6 +1,6 @@
 /* Candel - Copyright (C) 2026 MahanYTT. AGPL-3.0-or-later; see LICENSE and NOTICE. */
 /* Candel | AGPL-3.0-or-later. No embedding a provider credential, connected brokerage or sample prices. */
-import {defaultCrypto,MarketError,readInstrument,instrument,history,TF,canFrame,stamp,atPrice,priceable,directoryCooldowns,mergeDirectoryCooldowns,onDirectoryCooldownChange} from './market.mjs';
+import {defaultCrypto,MarketError,readInstrument,instrument,history,TF,canFrame,stamp,atPrice,priceable,directoryCooldowns,mergeDirectoryCooldowns,onDirectoryCooldownChange,needsTaiwanVenue,loadTaiwanVenueEvidence,checkTaiwanVenue,knownTaiwanVenueConflict} from './market.mjs';
 import {suggestions,getPairs,filterPairs,reportedVenue} from './catalog.mjs';
 import {CandleChart} from './chart.mjs';
 import {changeLabel,ObservedStudies,Replay} from './studies.mjs';
@@ -37,6 +37,8 @@ const twseLocal=mountTwseFileControls({
   onIdle:()=>{runSearch();}
 });
 const usingDirectory=()=>twseLocal.using()||usActive||nodeDir||dirReady;
+let provenSelection=null;
+const venuePending=i=>needsTaiwanVenue(i)&&provenSelection!==i;
 const storageId='candel.pins.v2';let pins=[],storageOk=true;
 try{const raw=localStorage.getItem(storageId);if(raw&&raw.length<=128000){const rows=JSON.parse(raw);if(Array.isArray(rows)){const seen=new Set();for(const raw of rows.slice(0,200)){const p=readInstrument(raw);if(p&&p.provider!=='csv'&&!seen.has(p.id)){pins.push(p);seen.add(p.id);}}}}}catch{storageOk=false;}
 let theme='dark';try{const saved=localStorage.getItem('candel-theme');if(saved==='light'||saved==='dark')theme=saved;}catch{}
@@ -45,11 +47,11 @@ switchTheme();$('theme').addEventListener('click',()=>{theme=theme==='dark'?'lig
 function writePins(){try{localStorage.setItem(storageId,JSON.stringify(pins));storageOk=true;}catch{storageOk=false;}renderPins();}
 function makeResult(i){const b=el('button','listing');b.type='button';b.dataset.symbol=i.symbol;b.dataset.venue=i.mic||i.exchange;b.append(el('strong',null,i.symbol),el('span','market',reportedVenue(i)),el('span','name',i.name||'Name not supplied'),el('small',null,[i.exchange,i.country,i.currency,i.provider==='twelve'&&i.mic==='XNZE'?'Provider label: '+i.type+' (not NZX-verified)':i.type].filter(Boolean).join(' · ')));b.addEventListener('click',()=>select(i));return b;}
 function renderPins(){const box=$('pins');box.replaceChildren();if(!pins.length)box.append(el('p','micro','No pinned listings yet.'));
-  for(const p of pins){const row=el('div','pin-row'),b=makeResult(p),remove=btn('×',()=>{pins=pins.filter(x=>x.id!==p.id);writePins();});remove.setAttribute('aria-label','Remove '+p.symbol+' '+p.exchange);b.setAttribute('aria-label','Open '+p.name+' '+p.exchange);row.append(b,remove);box.append(row);}
+  for(const p of pins){const row=el('div','pin-row'),b=makeResult(p),remove=btn('×',()=>{pins=pins.filter(x=>x.id!==p.id);writePins();});remove.setAttribute('aria-label','Remove '+p.symbol+' '+p.exchange);if(knownTaiwanVenueConflict(p))b.append(el('small',null,'Provider venue conflicts with Taipei Exchange'));b.setAttribute('aria-label','Open '+p.name+' '+p.exchange);row.append(b,remove);box.append(row);}
   say('pins-hint',storageOk?'Saved only on this browser. Quotes are not saved.':'Browser storage is not available. Pins last only in this tab.');
-  const pinned=!!selected&&pins.some(p=>p.id===selected.id);$('pin').disabled=!selected||selected.provider==='csv';$('pin').textContent=pinned?'Unpin':'Pin';$('pin').setAttribute('aria-pressed',String(pinned));
+  const pinned=!!selected&&pins.some(p=>p.id===selected.id);$('pin').disabled=!selected||selected.provider==='csv'||(!pinned&&venuePending(selected));$('pin').textContent=pinned?'Unpin':'Pin';$('pin').setAttribute('aria-pressed',String(pinned));
 }
-$('pin').addEventListener('click',()=>{if(!selected||selected.provider==='csv')return;if(pins.some(p=>p.id===selected.id))pins=pins.filter(p=>p.id!==selected.id);else if(pins.length>=200){say('pins-hint','Watchlist holds up to 200 pins. Remove one before adding another.');return;}else pins.push(selected);writePins();});
+$('pin').addEventListener('click',()=>{if(!selected||selected.provider==='csv'||(venuePending(selected)&&!pins.some(p=>p.id===selected.id)))return;if(pins.some(p=>p.id===selected.id))pins=pins.filter(p=>p.id!==selected.id);else if(pins.length>=200){say('pins-hint','Watchlist holds up to 200 pins. Remove one before adding another.');return;}else pins.push(selected);writePins();});
 function frames(){const box=$('frames');box.replaceChildren();if(!selected||selected.provider==='csv'){box.textContent='File interval';return;}if(selected.provider==='open_twse'){box.textContent='Published daily sessions';return;}if(selected.provider==='reference'||selected.provider==='twse'){box.textContent='No chart interval';return;}
   for(const [k,v] of Object.entries(TF)){if(!canFrame(selected,k))continue;const b=btn(v.label,()=>{if(frame!==k){frame=k;frames();load(false);}});b.dataset.interval=k;b.setAttribute('aria-pressed',String(frame===k));box.append(b);}
 }
@@ -107,7 +109,7 @@ function pointInTime(){
   $('replay').setAttribute('aria-pressed',String(replay.active));say('replay',replay.active?'Exit replay':'Replay bars');$('replay-controls').hidden=!replay.active;
   $('replay-back').disabled=replay.count<=1;$('replay-next').disabled=replay.count>=replay.total;$('replay-go').max=String(replay.total);$('replay-go').value=String(replay.count);
   $('exchange-card').hidden=replay.active||!hostedOnNode||(!twseEligible(selected)&&!canVerifyTwse(selected));
-  $('quote-card').hidden=replay.active||!priceable(selected);say('readout',ohlc(last));$('trend').setAttribute('aria-pressed',String(chart.drawing));table(true);
+  $('quote-card').hidden=replay.active||!priceable(selected)||venuePending(selected);say('readout',ohlc(last));$('trend').setAttribute('aria-pressed',String(chart.drawing));table(true);
 }
 function show(data,id){
   series=data;seriesId=id;studies=new ObservedStudies(data.bars);replay.reset(data.bars.length);chart.load(data);$('chart-notice').hidden=true;say('chart-notice','');for(const k of controlIds)$(k).disabled=false;
@@ -119,7 +121,7 @@ function toggleReplay(){if(!series)return;if(replay.active){replay.stop();}else{
 $('replay').addEventListener('click',toggleReplay);$('replay-back').addEventListener('click',()=>replayFrame(replay.count-1));$('replay-next').addEventListener('click',()=>replayFrame(replay.count+1));
 $('replay-form').addEventListener('submit',e=>{e.preventDefault();const n=Number($('replay-go').value);if(Number.isInteger(n)&&n>=1&&n<=replay.total)replayFrame(n);});
 chart.onReplayKey=k=>{if(!replay.active)return false;if(k==='ArrowLeft')replayFrame(replay.count-1);else if(k==='ArrowRight')replayFrame(replay.count+1);else if(k==='Home')replayFrame(1);else if(k==='End')replayFrame(replay.total);else return false;return true;};
-function resetQuote(){quoteEpoch++;quoteRequest?.abort();quoteRequest=null;clearTimeout(quoteExpiry);priorQuote=null;$('quote-value').replaceChildren();$('quote-card').hidden=!priceable(selected);$('quote-read').disabled=false;}
+function resetQuote(){quoteEpoch++;quoteRequest?.abort();quoteRequest=null;clearTimeout(quoteExpiry);priorQuote=null;$('quote-value').replaceChildren();$('quote-card').hidden=!priceable(selected)||venuePending(selected);$('quote-read').disabled=false;}
 function renderQuote(q,failed=''){
   const box=$('quote-value'),open=visibleMarketState(q);box.replaceChildren(el('strong',null,(failed?'Prior snapshot: ':'')+q.close+' '+q.currency),
     el('p',null,'Session '+q.session+(q.previous==null?' · Previous close not supplied':' · Previous close '+q.previous+' · '+changeLabel(q.close,q.previous))),
@@ -127,17 +129,17 @@ function renderQuote(q,failed=''){
     el('p','micro','Received '+new Date(q.received).toISOString()+'. '+(open===null?'No current exchange-state indication.':'Provider reported '+(open?'open':'closed')+' when checked.')));
   box.append(document.createTextNode('Data provided by '),link('Twelve Data','https://twelvedata.com/'));if(failed)box.append(el('p','micro',failed));
 }
-$('quote-read').addEventListener('click',async()=>{if(!priceable(selected)||replay.active)return;const q=++quoteEpoch,item=selected;quoteRequest?.abort();quoteRequest=new AbortController();const button=$('quote-read');button.disabled=true;say('quote-value','Checking the exact listing and regular-session source…');
+$('quote-read').addEventListener('click',async()=>{if(!priceable(selected)||replay.active||venuePending(selected))return;const q=++quoteEpoch,item=selected;quoteRequest?.abort();quoteRequest=new AbortController();const button=$('quote-read');button.disabled=true;say('quote-value','Checking the exact listing and regular-session source…');
   try{const source=hostedOnNode&&!hasKey?await nodeQuote(item,location.origin,quoteRequest.signal):await vendorQuote(item,hasKey,quoteRequest.signal);
     if(q!==quoteEpoch||selected.id!==item.id||replay.active)return;priorQuote=source;renderQuote(source);clearTimeout(quoteExpiry);const wait=source.expires-Date.now();if(wait>0)quoteExpiry=setTimeout(()=>{if(q===quoteEpoch&&priorQuote===source&&!replay.active)renderQuote(source);},wait+1);
   }catch(e){if(q!==quoteEpoch||e.code==='cancelled')return;if(priorQuote)renderQuote(priorQuote,e.message);else say('quote-value',e.message||'No verified regular-session quote.');if(e.code==='key')$('connection').open=true;}
   finally{if(q===quoteEpoch)button.disabled=false;}
 });
-function resetOfficial(){resetQuote();closeGeneration++;closeRequest?.abort();closeRequest=null;officialRead=null;$('exchange-card').hidden=!hostedOnNode||(!twseEligible(selected)&&!canVerifyTwse(selected));$('exchange-close').disabled=false;say('exchange-close',canVerifyTwse(selected)?'Verify listing with OpenFIGI and check close':'Check official TWSE close');say('exchange-explain',canVerifyTwse(selected)?'The official issuer list does not state currency or share class. This optional action sends the exact ticker to OpenFIGI via your node to verify a TWD common stock, then checks the exchange report.':'One published Taiwan Stock Exchange session, separate from chart history. No price key required.');$('exchange-value').replaceChildren();}
+function resetOfficial(){resetQuote();closeGeneration++;closeRequest?.abort();closeRequest=null;officialRead=null;$('exchange-card').hidden=!hostedOnNode||venuePending(selected)||(!twseEligible(selected)&&!canVerifyTwse(selected));$('exchange-close').disabled=false;say('exchange-close',canVerifyTwse(selected)?'Verify listing with OpenFIGI and check close':'Check official TWSE close');say('exchange-explain',canVerifyTwse(selected)?'The official issuer list does not state currency or share class. This optional action sends the exact ticker to OpenFIGI via your node to verify a TWD common stock, then checks the exchange report.':'One published Taiwan Stock Exchange session, separate from chart history. No price key required.');$('exchange-value').replaceChildren();}
 function selectedUI(){for(const b of $('open-listings').querySelectorAll('button[data-listing-id]'))b.setAttribute('aria-pressed',String(b.dataset.listingId===selected?.id));resetOfficial();say('reload',selected.provider==='open_twse'?'Reopen published snapshot':'Refresh history');say('source-name',selected.provider==='open_twse'?'Taiwan Stock Exchange / public archive':selected.provider==='csv'?'Local observations':selected.provider==='twelve'?'Twelve Data / listed instrument':selected.provider==='coinbase'?'Coinbase Exchange / spot':selected.provider==='twse'?'Taiwan Stock Exchange / reference':'Reference listing only');
   say('symbol',selected.symbol);say('identity',[selected.name,selected.exchange,selected.mic,selected.country,selected.currency,selected.type,selected.referenceName,selected.referenceDate].filter(Boolean).join(' · '));$('reload').disabled=!['twelve','coinbase','open_twse'].includes(selected.provider);$('node-cache').hidden=!hostedOnNode||selected.provider!=='twelve'||!selected.currency;frames();renderPins();}
 $('exchange-close').addEventListener('click',async()=>{
-  if(!hostedOnNode||replay.active||(!twseEligible(selected)&&!canVerifyTwse(selected)))return;const item=selected,req=++closeGeneration;closeRequest?.abort();closeRequest=new AbortController();
+  if(!hostedOnNode||replay.active||venuePending(selected)||(!twseEligible(selected)&&!canVerifyTwse(selected)))return;const item=selected,req=++closeGeneration;closeRequest?.abort();closeRequest=new AbortController();
   const box=$('exchange-value'),button=$('exchange-close');button.disabled=true;box.textContent='Checking the official exchange report…';
   try{const c=await nodeOfficialClose(item,location.origin,closeRequest.signal,undefined,{verification:canVerifyTwse(item)?'openfigi':'listed'});if(req!==closeGeneration||item.id!==selected.id)return;
     officialRead=c;box.replaceChildren(el('strong',null,c.close+' '+c.currency),el('p',null,'Official close for '+c.session+' ('+c.timezone+'). Not an intraday quote.'),
@@ -150,7 +152,7 @@ $('exchange-close').addEventListener('click',async()=>{
   }catch(e){if(req!==closeGeneration||e.code==='cancelled')return;box.textContent=(officialRead?'Refresh failed. Prior official close: '+officialRead.close+' '+officialRead.currency+' for '+officialRead.session+'. ':'')+(e.message||'No verified exchange close.');}
   finally{if(req===closeGeneration)button.disabled=false;}
 });
-async function select(item){selected=item;frame=item.provider==='open_twse'?'1day':item.provider==='twelve'&&!canFrame(item,frame)?'1day':item.provider==='coinbase'&&!canFrame(item,frame)?'1h':frame;selectedUI();await load(false);}
+async function select(item){provenSelection=null;selected=item;frame=item.provider==='open_twse'?'1day':item.provider==='twelve'&&!canFrame(item,frame)?'1day':item.provider==='coinbase'&&!canFrame(item,frame)?'1h':frame;selectedUI();await load(false);}
 async function load(refresh,source='provider'){
   if(selected.provider==='csv')return;
   if(activeImport){importEpoch++;activeImport.abort();activeImport=null;say('csv-state','Another chart was selected before the import completed.');}
@@ -170,8 +172,22 @@ async function load(refresh,source='provider'){
   const prior=refresh&&series&&seriesId===id;const i=selected,f=frame;
   if(!prior)clearChart('Loading source…');else say('source-status','Checking for an updated series…');
   $('reload').disabled=true;
-  try{const nodeWanted=hostedOnNode&&i.provider==='twelve'&&(source==='cache'||!hasKey);const data=nodeWanted?await nodeHistory(i,f,location.origin,controller.signal,undefined,{source}):await history(i,f,hasKey,controller.signal);if(n!==g)return;show(data,id);}
-  catch(e){if(n!==g||e.code==='cancelled')return;const msg=e.message||'The source did not return this series.';if(!prior){clearChart(msg);say('source-status',i.provider==='twelve'?'No substitute instrument or derivative is used.':'No other venue or currency was substituted.');}else{say('source-status','Refresh failed. Showing the prior snapshot loaded '+new Date(series.fetchedAt).toISOString()+'. '+msg);}
+  try{
+    if(needsTaiwanVenue(i)){
+      const evidence=await loadTaiwanVenueEvidence(location.origin);
+      if(n!==g||selected!==i)return;
+      checkTaiwanVenue(i,evidence);if(provenSelection!==i){provenSelection=i;selectedUI();}
+    }
+    const nodeWanted=hostedOnNode&&i.provider==='twelve'&&(source==='cache'||!hasKey);const data=nodeWanted?await nodeHistory(i,f,location.origin,controller.signal,undefined,{source}):await history(i,f,hasKey,controller.signal);if(n!==g)return;show(data,id);}
+  catch(e){if(n!==g||e.code==='cancelled')return;const msg=e.message||'The source did not return this series.';
+    if(e.code==='venue_conflict'||e.code==='venue_unavailable'){
+      provenSelection=null;selectedUI();clearChart(msg);
+      say('source-name','Provider venue not confirmed');say('identity',i.symbol+' / Vendor-reported '+i.mic+' / Not verified for prices');
+      const name='Read '+i.symbol+' in the separate dated Taipei Exchange report',a=link(name,'/reports/tpex/?q='+encodeURIComponent(i.symbol));
+      a.target='_blank';a.rel='noopener noreferrer';$('source-credit').append(a);
+      say('source-status','No venue, currency, instrument class, or price was substituted. The separate TPEx report is not an XTAI chart.');return;
+    }
+    if(!prior){clearChart(msg);say('source-status',i.provider==='twelve'?'No substitute instrument or derivative is used.':'No other venue or currency was substituted.');}else{say('source-status','Refresh failed. Showing the prior snapshot loaded '+new Date(series.fetchedAt).toISOString()+'. '+msg);}
     if(e.code==='key'){$('connection').open=true;}if(e.retryAt)say('tools-message','Earliest retry: '+new Date(e.retryAt).toISOString()+'.');
   }finally{if(n===g)$('reload').disabled=false;}
 }

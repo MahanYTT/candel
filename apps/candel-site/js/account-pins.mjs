@@ -1,6 +1,6 @@
 /* Candel. Explicit, revision-checked transfers of public listing identifiers on a local node.
  * No contact details, filenames, quotes, private notes, price keys or account tokens are copied. */
-import {instrument, readInstrument, readBoundedText} from './market.mjs';
+import {instrument, readInstrument, readBoundedText, knownTaiwanVenueConflict} from './market.mjs';
 
 const providers = new Set(['twelve', 'twse', 'coinbase', 'binance', 'reference']);
 const references = new Set(['twelve', 'twse', 'coinbase', 'binance', 'sec', 'nasdaq_trader']);
@@ -18,7 +18,7 @@ function valid(row) {
     && (row.classification === null || (row.classification === 'listed_issuer' && row.reference_provider === 'twse'));
 }
 export function asAccountPin(item) {
-  if(!item || !providers.has(item.provider)) return null;
+  if(!item || !providers.has(item.provider) || knownTaiwanVenueConflict(item)) return null;
   const row = {market_provider:item.provider, reference_provider:item.provider === 'reference' ? item.referenceOrigin ?? null : item.provider,
     symbol:item.symbol, exchange:item.exchange, mic_code:item.mic || null, currency:item.currency || null,
     instrument_type:['Listed issuer','Type not supplied'].includes(item.type) ? null : item.type || null,

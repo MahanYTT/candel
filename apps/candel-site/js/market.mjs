@@ -274,3 +274,52 @@ export function stamp(s,value){
   return iso.slice(0,t%1000?23:19).replace('T',' ')+' UTC';
 }
 export function atPrice(v){return v==null?'Not supplied':Number.isFinite(v)?new Intl.NumberFormat(undefined,{maximumSignificantDigits:9}).format(v):'Unavailable';}
+
+// A directory's venue label is not sufficient when the two Taiwanese exchanges disagree.
+// Only user-selected numeric XTAI vendor rows invoke these local reads. No key, account,
+// or query enters the request. Failure/mixed editions must not turn into a paid lookup.
+export const needsTaiwanVenue=i=>i?.provider==='twelve'&&i.mic==='XTAI'&&/^[1-9]\d{3}$/.test(i.symbol);
+const invalidVenue=()=>{throw new MarketError('venue_unavailable','The dated TWSE and Taipei Exchange evidence could not be matched. History, quotes and official-close requests are withheld. Retry while online.');};
+export function taiwanVenueIndex(tw,tp,now=Date.now()){
+  const hex=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
+  if(!tw||!tp||tw.schema_version!==1||tp.schema_version!==1||tw.dataset_url!=='https://data.gov.tw/en/datasets/11549'||
+     tp.dataset_url!=='https://data.gov.tw/en/datasets/11370'||tp.resource_url!=='https://www.tpex.org.tw/web/stock/aftertrading/DAILY_CLOSE_quotes/stk_quote_result.php?l=zh-tw&o=data'||
+     tw.resource_url!=='https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data'||
+     tw.license_url!=='https://data.gov.tw/en/license'||tw.license_url!==tp.license_url||
+     !/^\d{4}-\d\d-\d\d$/.test(tw.session_date)||tw.session_date!==tp.session_date||!hex(tw.source_sha256)||tw.source_sha256!==tp.twse_source_sha256||!hex(tp.source_sha256))invalidVenue();
+  const day=Date.parse(tw.session_date+'T00:00:00Z');
+  if(!Number.isFinite(day)||new Date(day).toISOString().slice(0,10)!==tw.session_date)invalidVenue();
+  for(const d of [tw,tp]){
+    const fetched=Date.parse(d.retrieved_at);
+    if(!Number.isFinite(fetched)||fetched>now+300000||day>fetched+8*3600000||!Array.isArray(d.rows)||!d.rows.length||d.rows.length>20000||
+       (d.row_count!=null&&d.row_count!==d.rows.length)||!d.attribution)invalidVenue();
+  }
+  const columns='code,name,open,high,low,close,shares,transactions';
+  if(![tw,tp].every(d=>d.row_count===d.rows.length&&Array.isArray(d.fields)&&d.fields.join(',')===columns&&typeof d.attribution==='string'&&d.attribution.includes('Open Government Data License'))||
+     !Number.isSafeInteger(tp.source_row_count)||tp.source_row_count<tp.row_count)invalidVenue();
+  const indexes=[new Set(),new Set()];for(const [n,d] of [tw,tp].entries())for(const row of d.rows){
+    if(!Array.isArray(row)||row.length!==8||typeof row[0]!=='string'||!(n?/^[1-9]\d{3}$/:/^[a-z0-9][a-z0-9._-]{0,31}$/i).test(row[0])||
+       typeof row[1]!=='string'||!row[1].trim()||indexes[n].has(row[0]))invalidVenue();
+    indexes[n].add(row[0]);
+  }
+  return {twse:indexes[0],tpex:indexes[1],session:tw.session_date};
+}
+export function checkTaiwanVenue(i,index){
+  if(!needsTaiwanVenue(i))return;
+  if(!index)invalidVenue();
+  if(index.tpex.has(i.symbol)&&!index.twse.has(i.symbol))throw new MarketError('venue_conflict','The Taipei Exchange (TPEx) published '+i.symbol+' on '+index.session+'; the Taiwan Stock Exchange (TWSE) did not list that code in its same-session board. The provider XTAI label conflicts. No XTAI price, quote, or cache was requested.');
+}
+let venueEvidence=null,venuePromise=null;
+export async function loadTaiwanVenueEvidence(origin){
+  if(venueEvidence)return venueEvidence;
+  if(!venuePromise)venuePromise=(async()=>{
+    const c=new AbortController(),timer=setTimeout(()=>c.abort(),8500);
+    try{const fetchAsset=async name=>{const r=await fetch(new URL('/open-data/'+name+'.json',origin),{mode:'same-origin',credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',signal:c.signal});
+      if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get('content-type')||''))invalidVenue();
+      return JSON.parse(await readBoundedText(r,1400000));};
+      const pair=await Promise.all([fetchAsset('twse-daily-report'),fetchAsset('tpex-venue-evidence')]);return venueEvidence=taiwanVenueIndex(...pair);
+    }catch{invalidVenue();}finally{clearTimeout(timer);venuePromise=null;}
+  })();
+  return venuePromise;
+}
+export function knownTaiwanVenueConflict(i){return !!(needsTaiwanVenue(i)&&venueEvidence?.tpex.has(i.symbol)&&!venueEvidence.twse.has(i.symbol));}
