@@ -1687,3 +1687,63 @@ async fn unix_service_stop_drains_inflight_registration_and_reopens_the_acknowle
     .await;
     assert_eq!(session["profile"]["email"], email);
 }
+
+#[tokio::test]
+async fn observed_only_routes_and_invalid_settings_never_require_provider_access() {
+    let dir = Scratch::new();
+    let node = Node::start(&dir.0, false).await;
+    let h = ok(node.get("/health")).await;
+    assert_eq!(h["capabilities"]["execution_simulation"], false);
+    assert_eq!(h["capabilities"]["observed_bar_benchmarks_v1"], true);
+    let price = |t: i64, px: i64, v: i64| json!({"timestamp_ns":t,"open":px,"high":px,"low":px,"close":px,"volume":v});
+    let data = json!({"candles":[price(9007199254740992,1000000001,100000000),price(9007199254740993,2000000000,300000000)]});
+    let r = ok(node.post("/api/v1/research/bar-benchmarks", &data)).await;
+    assert_eq!(r["volume_weighted_bar_close"], "17.5");
+    assert_eq!(r["first_timestamp_ns"], "9007199254740992");
+    assert_eq!(r["last_timestamp_ns"], "9007199254740993");
+    assert!(r["currency"].is_null() && r["symbol"].is_null());
+    for (path, field, to) in [
+        (
+            "/api/v1/exec/simulate",
+            "observed_bar_alternative",
+            "/api/v1/research/bar-benchmarks",
+        ),
+        (
+            "/api/v1/cluster/cube-sweep",
+            "in_sample_grid_alternative",
+            "/api/v1/cluster/sweep",
+        ),
+    ] {
+        let r: Value = expect(node.post(path, &data), StatusCode::NOT_IMPLEMENTED)
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(r[field], to);
+        assert!(r.get("slices").is_none() && r.get("sor_venues").is_none());
+    }
+    let cfg = candel_backtest::BacktestConfig {
+        periods_per_year: Some(0.),
+        ..Default::default()
+    };
+    expect(
+        node.post(
+            "/api/v1/backtest/run",
+            &json!({"exchange":"XNYS","ticker":"EXAMPLE","source":"plot(close)","config":cfg}),
+        ),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let cfg = candel_ai::StrategyLabConfig {
+        train_split: 0.99,
+        ..Default::default()
+    };
+    expect(
+        node.post(
+            "/api/v1/ai/strategy-lab",
+            &json!({"exchange":"XNYS","ticker":"EXAMPLE","config":cfg}),
+        ),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+}

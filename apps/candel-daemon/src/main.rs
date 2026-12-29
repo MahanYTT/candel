@@ -417,7 +417,7 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         capabilities: serde_json::json!({"market_history_v1":true,"market_search_v1":true,"market_listings_v1":true,
             "market_quote_v1":true,"market_quote_provider":"Twelve Data","market_close_v1":true,"market_close_sources":["twse"],"market_close_reference_sources":["openfigi"],
             "market_history_provider":"Twelve Data","market_history_asset_classes":["stock","etf"],
-            "market_entitlement_checked":false,"broker_execution":false,"account_pins_v1":true,"account_sessions":true,"browser_cookie_sessions":true,"email_recovery_v1":true,
+            "market_entitlement_checked":false,"broker_execution":false,"execution_simulation":false,"experimental_cube":false,"observed_bar_benchmarks_v1":true,"account_pins_v1":true,"account_sessions":true,"browser_cookie_sessions":true,"email_recovery_v1":true,
             "storage":{"accounts_available":accounts_ok,"relay_available":state.relay.is_some(),"registry_available":state.quant_hub.is_some()}}),
     })
 }
