@@ -1125,7 +1125,15 @@ impl Terminal {
                 self.archive_selected()
                     .then(|| self.archive.selection().unwrap().0.code.clone())
             })
-            .or_else(|| self.board_selected().then(|| if self.board.tpex {"TPEx board".into()}else{"TWSE board".into()}))
+            .or_else(|| {
+                self.board_selected().then(|| {
+                    if self.board.tpex {
+                        "TPEx board".into()
+                    } else {
+                        "TWSE board".into()
+                    }
+                })
+            })
             .unwrap_or_else(|| "Search".into());
         let archive = self.archive_selected();
         let category = self
