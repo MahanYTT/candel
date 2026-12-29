@@ -39,7 +39,16 @@ def run(browser, url, surface, pins, mixed):
             assert p.locator('#price').inner_text()=='Not available' and p.locator('#quote-card').is_hidden() and p.locator('#exchange-card').is_hidden()
             assert p.locator('#bar-table tr').count()==0 and p.locator('#export').is_disabled()
             a=p.locator('#source-credit a');assert a.get_attribute('href')=='/reports/tpex/?q='+code and a.get_attribute('target')=='_blank'
-            if not mixed: assert latest in p.locator('#chart-notice').inner_text()
+            if not mixed:
+                assert latest in p.locator('#chart-notice').inner_text()
+                expected=next(r for r in allrows['rows'] if r[0]==code)
+                with ctx.expect_page() as page:a.click()
+                report=page.value;report.wait_for_load_state('domcontentloaded');base.wait_text(report,'#edition',latest)
+                assert report.locator('#query').input_value()==code and report.evaluate('window.opener===null')
+                row=report.locator('#rows tr').filter(has=report.locator('th[scope="row"]',has_text=code))
+                assert row.count()==1 and row.locator('th,td').all_inner_texts()==['Not reported' if x is None else str(x) for x in expected]
+                assert p.locator('#symbol').inner_text()==code and p.locator('#price').inner_text()=='Not available'
+                report.close()
             p.locator('#reload').click();base.wait_text(p,'#chart-notice','withheld' if mixed else 'provider XTAI label conflicts')
             # Include direct DOM activation of hidden/disabled source actions: none may initiate a quote.
             p.locator('#quote-read').evaluate('b=>b.click()');p.locator('#exchange-close').evaluate('b=>b.click()')
@@ -52,7 +61,7 @@ def run(browser, url, surface, pins, mixed):
             assert seen and all(s=='/time_series' for s in seen),(seen,p.locator('#chart-notice').inner_text())
         p.locator('#open-listings button',has_text='2330').click();base.wait_public_default(p)
         assert not errors and not api,(errors,api)
-        return {'surface':surface,'mixed_editions':mixed,'blocked_official_codes':codes,'requests_for_blocked':0,'valid_XTAI_control_intercepted':len(seen),'real_external_calls':0,'page_errors':0}
+        return {'surface':surface,'mixed_editions':mixed,'blocked_official_codes':codes,'real_source_deep_links_opened':0 if mixed else len(codes),'requests_for_blocked':0,'valid_XTAI_control_intercepted':len(seen),'real_external_calls':0,'page_errors':0}
     finally:ctx.close()
 if __name__=='__main__':
     a=argparse.ArgumentParser(description=__doc__);a.add_argument('--browser',default=os.getenv('CANDEL_CHROMIUM'));a.add_argument('--site-root',type=Path);a.add_argument('--vendor-stock-csv',required=True,type=Path);args=a.parse_args()
