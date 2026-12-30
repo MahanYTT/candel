@@ -14,7 +14,7 @@ pub use crdt::{
     CrdtRegister, EncryptedSyncEnvelope, KillSwitchState, SyncMergeSummary, SyncedWatchlistEntry,
     WorkspaceCrdtDocument,
 };
-pub use hub::{QuantHubKind, QuantHubPackage, QuantHubRegistry, TearSheetBadge};
+pub use hub::{HubOwnership, QuantHubKind, QuantHubPackage, QuantHubRegistry, TearSheetBadge};
 pub use xchacha20poly1305::{
     derive_sync_key_and_channel, xchacha20_poly1305_decrypt, xchacha20_poly1305_encrypt,
     SyncCryptoError,

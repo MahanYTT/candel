@@ -9,5 +9,6 @@ homepage.workspace = true
 description = "Ultra-lean pure-Rust local time-series store, tick-to-bar aggregator, and gap detector for Candel."
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 candel-core = { path = "../candel-core" }
 thiserror.workspace = true

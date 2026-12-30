@@ -1,14 +1,14 @@
 // Candel (https://candel.app) — Copyright (C) 2026 MahanYTT
 // Licensed under GNU AGPL-3.0-or-later. See LICENSE and NOTICE.
 
-//! Unified `0600` Multi-Provider API Key Vault for AI Providers & Live Brokers,
+//! File-backed (not encrypted) `0600` Multi-Provider API Key Vault for AI Providers & Live Brokers,
 //! with key-format pre-validation, masked UI previews, and live connection diagnostics.
 
 use crate::mailcow::mask_token;
+use candel_store::atomic_file;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -19,7 +19,8 @@ pub enum VaultCategory {
     BrokerExchange,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct StoredCredential {
     pub service_id: String,
     pub api_key: String,
@@ -40,6 +41,14 @@ pub struct StoredCredential {
     pub last_latency_ms: Option<u64>,
     #[serde(default)]
     pub status_note: Option<String>,
+}
+
+impl std::fmt::Debug for StoredCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredCredential")
+            .field("service_id", &self.service_id)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,6 +78,7 @@ pub struct VaultEntryUiDto {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct VaultFile {
     entries: BTreeMap<String, StoredCredential>,
 }
@@ -312,8 +322,33 @@ pub fn validate_credential_format(
     let s = api_secret.trim();
     let u = base_url.trim();
 
-    if !u.is_empty() && !u.starts_with("http://") && !u.starts_with("https://") {
-        return Err("Base URL must start with http:// or https://".into());
+    if !VAULT_CATALOG.iter().any(|spec| spec.id == service_id) {
+        return Err("Unknown credential service.".into());
+    }
+    if [k, s]
+        .iter()
+        .any(|v| v.len() > 8192 || v.chars().any(char::is_control))
+    {
+        return Err("Credential exceeds supported size or contains a control character.".into());
+    }
+    if !u.is_empty() {
+        let url = reqwest::Url::parse(u).map_err(|_| "Invalid service URL.".to_owned())?;
+        let local = url.host_str().is_some_and(|h| {
+            h.eq_ignore_ascii_case("localhost")
+                || h.trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|v| v.is_loopback())
+        });
+        if u.len() > 2048
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !(url.scheme() == "https" || (url.scheme() == "http" && local))
+        {
+            return Err("Use HTTPS (or local loopback HTTP) without credentials, query, or fragment in the URL.".into());
+        }
     }
 
     match service_id {
@@ -408,56 +443,71 @@ impl ApiKeyVault {
         }
     }
 
-    fn load_file(&self) -> VaultFile {
-        let Ok(raw) = fs::read_to_string(&self.path) else {
-            return VaultFile::default();
+    const MAX_VAULT_BYTES: usize = 1024 * 1024;
+    fn load_file(&self) -> Result<VaultFile, String> {
+        let raw = atomic_file::read_bounded(&self.path, Self::MAX_VAULT_BYTES).map_err(|_| {
+            "Stored credentials are unavailable; original file was not changed.".to_owned()
+        })?;
+        let Some(raw) = raw else {
+            return Ok(VaultFile::default());
         };
-        serde_json::from_str(&raw).unwrap_or_default()
-    }
-
-    fn save_file(&self, vf: &VaultFile) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let raw = serde_json::to_string_pretty(vf).map_err(|e| e.to_string())?;
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, raw).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
+        let file: VaultFile = serde_json::from_slice(&raw).map_err(|_| {
+            "Cannot read the existing credential format; original file was not changed.".to_owned()
+        })?;
+        if file.entries.len() > 128
+            || file
+                .entries
+                .iter()
+                .any(|(s, c)| s.is_empty() || s.len() > 128 || s != &c.service_id)
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+            return Err(
+                "Stored credential records are invalid; original file was not changed.".into(),
+            );
         }
-        fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
+        Ok(file)
     }
-
-    pub fn get_credential(&self, service_id: &str) -> Option<StoredCredential> {
-        let vf = self.load_file();
-        if let Some(mut cred) = vf.entries.get(service_id).cloned() {
-            if cred.api_key.is_empty() {
-                if let Some(spec) = VAULT_CATALOG.iter().find(|s| s.id == service_id) {
-                    cred.api_key = first_env(spec.env_key_vars);
-                    if cred.api_secret.is_empty() {
-                        cred.api_secret = first_env(spec.env_secret_vars);
-                    }
-                }
-            }
-            return Some(cred);
+    fn save_file(&self, vf: &VaultFile) -> Result<(), String> {
+        let raw =
+            serde_json::to_vec(vf).map_err(|_| "Could not serialize credentials.".to_owned())?;
+        if raw.len() > Self::MAX_VAULT_BYTES {
+            return Err("Credential store size limit exceeded.".into());
         }
-        let spec = VAULT_CATALOG.iter().find(|s| s.id == service_id)?;
-        let env_k = first_env(spec.env_key_vars);
-        let env_s = first_env(spec.env_secret_vars);
-        if !env_k.is_empty() || !spec.requires_api_key {
-            Some(StoredCredential {
-                service_id: service_id.to_string(),
-                api_key: env_k,
-                api_secret: env_s,
-                base_url: spec.default_base_url.to_string(),
-                environment: "paper".to_string(),
+        atomic_file::replace(&self.path, &raw)
+            .map_err(|_| "Credential update could not be saved.".into())
+    }
+    pub fn try_get_credential(&self, service_id: &str) -> Result<Option<StoredCredential>, String> {
+        let vf = self.load_file()?;
+        let Some(spec) = VAULT_CATALOG.iter().find(|spec| spec.id == service_id) else {
+            return Ok(None);
+        };
+        let mut entry = vf
+            .entries
+            .get(service_id)
+            .cloned()
+            .unwrap_or_else(|| StoredCredential {
+                service_id: service_id.to_owned(),
+                base_url: spec.default_base_url.to_owned(),
+                environment: "paper".to_owned(),
                 ..Default::default()
-            })
-        } else {
-            None
+            });
+        if entry.api_key.is_empty() && entry.api_secret.is_empty() {
+            // Never mix a locally stored key with an unrelated environment secret.
+            // An unpersisted environment override is not the previous verified credential.
+            entry.api_key = first_env(spec.env_key_vars);
+            entry.api_secret = first_env(spec.env_secret_vars);
+            if spec.requires_api_key {
+                entry.forget_verification();
+            }
         }
+        if spec.requires_api_key
+            && (entry.api_key.is_empty() || (spec.needs_secret && entry.api_secret.is_empty()))
+        {
+            return Ok(None);
+        }
+        Ok(Some(entry))
+    }
+    pub fn get_credential(&self, service_id: &str) -> Option<StoredCredential> {
+        self.try_get_credential(service_id).ok().flatten()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -471,13 +521,54 @@ impl ApiKeyVault {
         environment: Option<&str>,
         verification: Option<(bool, u64, String)>,
     ) -> Result<StoredCredential, String> {
-        let mut vf = self.load_file();
+        let _lock = atomic_file::lock(&self.path)
+            .map_err(|_| "Credential store is not writable.".to_owned())?;
+        let mut vf = self.load_file()?;
         let mut entry = vf.entries.remove(service_id).unwrap_or(StoredCredential {
             service_id: service_id.to_string(),
             environment: "paper".to_string(),
             ..Default::default()
         });
 
+        if model_or_account.is_some_and(|v| v.len() > 512 || v.chars().any(char::is_control))
+            || environment.is_some_and(|v| !matches!(v.trim(), "" | "paper" | "live"))
+        {
+            return Err("Invalid model, account or environment.".into());
+        }
+        // If a saved secret would be sent to a different host, require the
+        // user to enter it explicitly for the new destination.
+        let spec = VAULT_CATALOG
+            .iter()
+            .find(|spec| spec.id == service_id)
+            .ok_or("Unknown credential service.")?;
+        let origin = |url: &str| {
+            reqwest::Url::parse(if url.trim().is_empty() {
+                spec.default_base_url
+            } else {
+                url.trim()
+            })
+            .ok()
+            .map(|u| u.origin().ascii_serialization())
+        };
+        if let Some(new_url) = base_url {
+            if origin(&entry.base_url) != origin(new_url)
+                && ((!entry.api_key.is_empty() && api_key.is_none_or(|v| v.trim().is_empty()))
+                    || (!entry.api_secret.is_empty()
+                        && api_secret.is_none_or(|v| v.trim().is_empty())))
+            {
+                return Err(
+                    "Re-enter the credential explicitly when changing its service origin.".into(),
+                );
+            }
+        }
+        let changed = api_key.is_some_and(|v| !v.trim().is_empty() && v.trim() != entry.api_key)
+            || api_secret.is_some_and(|v| !v.trim().is_empty() && v.trim() != entry.api_secret)
+            || base_url.is_some_and(|v| v.trim() != entry.base_url)
+            || model_or_account.is_some_and(|v| v.trim() != entry.model_or_account)
+            || environment.is_some_and(|v| !v.trim().is_empty() && v.trim() != entry.environment);
+        if changed {
+            entry.forget_verification();
+        }
         if let Some(k) = api_key {
             let trimmed = k.trim();
             if !trimmed.is_empty() {
@@ -516,7 +607,19 @@ impl ApiKeyVault {
                     .map(|d| d.as_millis() as i64)
                     .unwrap_or(0),
             );
-            entry.status_note = Some(note);
+            let mut status = note;
+            for secret in [&entry.api_key, &entry.api_secret] {
+                if !secret.is_empty() {
+                    status = status.replace(secret, "[redacted]");
+                }
+            }
+            entry.status_note = Some(
+                status
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(512)
+                    .collect(),
+            );
         }
 
         vf.entries.insert(service_id.to_string(), entry.clone());
@@ -525,27 +628,28 @@ impl ApiKeyVault {
     }
 
     pub fn delete_credential(&self, service_id: &str) -> Result<(), String> {
-        let mut vf = self.load_file();
+        let _lock = atomic_file::lock(&self.path)
+            .map_err(|_| "Credential store is not writable.".to_owned())?;
+        let mut vf = self.load_file()?;
         vf.entries.remove(service_id);
         self.save_file(&vf)
     }
 
-    pub fn list_ui_entries(&self) -> Vec<VaultEntryUiDto> {
-        let vf = self.load_file();
-        VAULT_CATALOG
+    pub fn try_list_ui_entries(&self) -> Result<Vec<VaultEntryUiDto>, String> {
+        let vf = self.load_file()?;
+        Ok(VAULT_CATALOG
             .iter()
             .map(|spec| {
                 let saved = vf.entries.get(spec.id);
-                let raw_key = saved
-                    .map(|c| c.api_key.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| first_env(spec.env_key_vars));
-                let raw_sec = saved
-                    .map(|c| c.api_secret.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| first_env(spec.env_secret_vars));
+                let stored =
+                    saved.is_some_and(|v| !v.api_key.is_empty() || !v.api_secret.is_empty());
+                let (raw_key, raw_sec) = match saved.filter(|_| stored) {
+                    Some(c) => (c.api_key.clone(), c.api_secret.clone()),
+                    None => (
+                        first_env(spec.env_key_vars),
+                        first_env(spec.env_secret_vars),
+                    ),
+                };
 
                 let configured = if spec.requires_api_key {
                     !raw_key.is_empty() && (!spec.needs_secret || !raw_sec.is_empty())
@@ -580,13 +684,32 @@ impl ApiKeyVault {
                         .map(|c| c.environment.clone())
                         .filter(|e| !e.is_empty())
                         .unwrap_or_else(|| "paper".to_string()),
-                    verified_ok: saved.map(|c| c.verified_ok).unwrap_or(false),
+                    verified_ok: saved.is_some_and(|c| {
+                        c.verified_ok
+                            && c.last_verified_ms.is_some()
+                            && (stored || !spec.requires_api_key)
+                    }),
                     last_verified_ms: saved.and_then(|c| c.last_verified_ms),
                     last_latency_ms: saved.and_then(|c| c.last_latency_ms),
                     status_note: saved.and_then(|c| c.status_note.clone()),
                 }
             })
-            .collect()
+            .collect())
+    }
+
+    /// Older callers get no credential list for a damaged store, never a new or
+    /// substituted catalog. Interactive callers should surface try_list_ui_entries.
+    pub fn list_ui_entries(&self) -> Vec<VaultEntryUiDto> {
+        self.try_list_ui_entries().unwrap_or_default()
+    }
+}
+
+impl StoredCredential {
+    fn forget_verification(&mut self) {
+        self.verified_ok = false;
+        self.last_verified_ms = None;
+        self.last_latency_ms = None;
+        self.status_note = None;
     }
 }
 
@@ -604,7 +727,103 @@ fn first_env(vars: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use uuid::Uuid;
+
+    #[test]
+    fn corrupted_and_future_vaults_are_never_treated_as_empty_or_replaced() {
+        let d = std::env::temp_dir().join(format!("candel-vault-test-{}", Uuid::new_v4()));
+        fs::create_dir(&d).unwrap();
+        let p = d.join("credentials.json");
+        let v = ApiKeyVault::new(&p);
+        for bytes in [
+            b"invalid".as_slice(),
+            br#"{"entries":{},"future":2}"#.as_slice(),
+        ] {
+            fs::write(&p, bytes).unwrap();
+            assert!(v.try_list_ui_entries().is_err());
+            assert!(v.try_get_credential("openrouter").is_err());
+            assert!(v.delete_credential("openrouter").is_err());
+            assert!(v
+                .upsert_credential(
+                    "openrouter",
+                    Some("sk-or-fixture"),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None
+                )
+                .is_err());
+            assert_eq!(fs::read(&p).unwrap(), bytes);
+        }
+        fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn verification_expires_on_configuration_change_and_independent_writers_do_not_overwrite() {
+        let d = std::env::temp_dir().join(format!("candel-vault-config-test-{}", Uuid::new_v4()));
+        fs::create_dir(&d).unwrap();
+        let p = d.join("credentials.json");
+        let v = ApiKeyVault::new(&p);
+        let b = v.clone();
+        let join = std::thread::spawn(move || {
+            b.upsert_credential(
+                "ollama",
+                None,
+                None,
+                Some("http://127.0.0.1:11434"),
+                Some("local-fixture"),
+                None,
+                None,
+            )
+            .unwrap()
+        });
+        let old = v
+            .upsert_credential(
+                "openai_compat",
+                Some("fixture-key-123"),
+                None,
+                Some("https://fixture-one.example.test/"),
+                None,
+                None,
+                Some((true, 8, "fixture-key-123 connected".into())),
+            )
+            .unwrap();
+        assert_eq!(old.status_note.as_deref(), Some("[redacted] connected"));
+        assert!(!format!("{old:?}").contains("fixture-key"));
+        assert!(v
+            .upsert_credential(
+                "openai_compat",
+                None,
+                None,
+                Some("https://fixture-two.example.test/"),
+                None,
+                None,
+                None
+            )
+            .is_err());
+        assert!(
+            v.try_get_credential("openai_compat")
+                .unwrap()
+                .unwrap()
+                .verified_ok
+        );
+        let changed = v
+            .upsert_credential(
+                "openai_compat",
+                Some("replacement fixture"),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(!changed.verified_ok && changed.status_note.is_none());
+        join.join().unwrap();
+        assert_eq!(v.load_file().unwrap().entries.len(), 2);
+        fs::remove_dir_all(d).unwrap();
+    }
 
     #[test]
     fn vault_validates_key_prefixes_and_masks_secrets() {
@@ -613,7 +832,9 @@ mod tests {
             validate_credential_format("openai", "AIzaSyTest12345678901234", "", "").unwrap_err();
         assert!(err.contains("Google Gemini"));
 
-        let tmp = std::env::temp_dir().join(format!("candel_vault_{}.json", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("candel-vault-mask-{}", Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let tmp = dir.join("credentials.json");
         let vault = ApiKeyVault::new(&tmp);
         vault
             .upsert_credential(
@@ -631,9 +852,9 @@ mod tests {
         let oa = entries.iter().find(|e| e.service_id == "openai").unwrap();
         assert!(oa.configured);
         assert!(oa.verified_ok);
-        assert_eq!(oa.masked_key, "sk-p••••••••1234");
+        assert_eq!(oa.masked_key, "********");
         assert!(!oa.masked_key.contains("567890"));
 
-        let _ = fs::remove_file(&tmp);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

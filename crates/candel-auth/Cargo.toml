@@ -9,8 +9,10 @@ homepage.workspace = true
 description = "Accounts, PBKDF-HMAC-SHA256 authentication, pure-Rust Mailcow SMTPS/STARTTLS email verification, and 0600 multi-provider API Key Vault for Candel."
 
 [dependencies]
+candel-store = { path = "../candel-store" }
 base64.workspace = true
 reqwest.workspace = true
+ring = "0.17"
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true

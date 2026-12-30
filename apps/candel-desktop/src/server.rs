@@ -39,9 +39,8 @@ use candel_compute::{
     Rsi, Sma, Stochastic, Supertrend, VolumeProfileResult, Vwap, Wma,
 };
 use candel_core::{
-    generate_synthetic_candles, Actor, AnchorPoint, Candle, ChartCommand, ChartState, ChartType,
-    CommandBus, CommandEnvelope, DrawingObject, DrawingStyle, DrawingTool, Price, Symbol,
-    Timeframe,
+    Actor, AnchorPoint, Candle, ChartCommand, ChartState, ChartType, CommandBus, CommandEnvelope,
+    DrawingObject, DrawingStyle, DrawingTool, Price, Symbol, Timeframe,
 };
 use candel_exec::{simulate_execution_plan, ExecAlgoRequest, ExecSimulationReport};
 use candel_feed::{
@@ -58,8 +57,8 @@ use candel_lake::{
 use candel_macro::{run_macro_intelligence_suite, MacroSuiteReport, MacroSuiteRequest};
 use candel_options::{calibrate_vol_surface, evaluate_multileg_strategy, MultiLegRequest};
 use candel_orderflow::{
-    compute_footprints, compute_liquidity_heatmap, compute_tpo_profiles, fetch_or_synthesize_l2,
-    DomLadderSnapshot, FootprintSeries, LiquidityHeatmapDto, TpoSessionProfile,
+    compute_footprints, compute_liquidity_heatmap, compute_tpo_profiles, DomLadderSnapshot,
+    FootprintSeries, LiquidityHeatmapDto, TpoSessionProfile,
 };
 use candel_script::{
     transpile_pine_v5, SandboxLimits, ScriptEngine, ScriptOutput, TranspiledPine,
@@ -106,12 +105,12 @@ pub struct WatchlistItemDto {
     pub symbol_key: String,
     pub name: String,
     pub asset_class: String,
-    pub price: f64,
-    pub change: f64,
-    pub change_pct: f64,
-    pub high: f64,
-    pub low: f64,
-    pub volume: f64,
+    pub price: Option<f64>,
+    pub change: Option<f64>,
+    pub change_pct: Option<f64>,
+    pub high: Option<f64>,
+    pub low: Option<f64>,
+    pub volume: Option<f64>,
     pub sparkline: Vec<f64>,
     pub is_live: bool,
 }
@@ -338,12 +337,12 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
                 symbol_key: key,
                 name: item.name.to_string(),
                 asset_class: item.asset_class.badge().to_string(),
-                price: item.seed_price,
-                change: 0.0,
-                change_pct: 0.0,
-                high: item.seed_price * 1.012,
-                low: item.seed_price * 0.988,
-                volume: 0.0,
+                price: None,
+                change: None,
+                change_pct: None,
+                high: None,
+                low: None,
+                volume: None,
                 sparkline: Vec::new(),
                 is_live: false,
             }
@@ -356,7 +355,16 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
 
-    for custom in persisted.custom_watchlist.into_iter().rev() {
+    for mut custom in persisted.custom_watchlist.into_iter().rev() {
+        // Old snapshots may contain invented levels. Restore metadata only.
+        custom.price = None;
+        custom.change = None;
+        custom.change_pct = None;
+        custom.high = None;
+        custom.low = None;
+        custom.volume = None;
+        custom.sparkline.clear();
+        custom.is_live = false;
         if !initial_watchlist
             .iter()
             .any(|w| w.symbol_key == custom.symbol_key)
@@ -420,7 +428,7 @@ pub async fn start_loopback_server() -> Result<SocketAddr, String> {
             crdt_doc: persisted.crdt_doc.unwrap_or_else(|| {
                 WorkspaceCrdtDocument::new(format!("desktop-{}", &Uuid::new_v4().to_string()[..8]))
             }),
-            quant_hub: persisted.quant_hub.unwrap_or_else(QuantHubRegistry::seeded),
+            quant_hub: persisted.quant_hub.unwrap_or_default(),
             local_relay_channels: HashMap::new(),
         })),
         store,
@@ -775,7 +783,7 @@ async fn api_bootstrap(State(state): State<DesktopServerState>) -> Json<Bootstra
         sample_pine_v5: SAMPLE_PINE_V5_SCRIPT,
         wasm_plugins: state.wasm_registry.list_plugins(),
         providers,
-        account: state.accounts.active_profile().map(|(p, _)| p),
+        account: state.accounts.active_profile(),
         mailcow: state.accounts.mailcow_config().masked_for_ui(),
         vault_entries: state.vault.list_ui_entries(),
         risk_config: guard.risk_config.clone(),
@@ -848,7 +856,11 @@ async fn api_watchlist_add(
         return Ok(Json(existing));
     }
 
-    let (candles, _, is_live) = load_series(&state, &sym, Timeframe::Minutes(15), 96, false).await;
+    let (candles, label, is_live) =
+        load_series(&state, &sym, Timeframe::Minutes(15), 96, false).await;
+    if candles.is_empty() {
+        return Err((StatusCode::BAD_GATEWAY, label));
+    }
     let dto = build_quote_from_candles(&sym, &sym.ticker, class, &candles, is_live);
 
     {
@@ -1056,7 +1068,7 @@ async fn api_chart_data(
     let class = classify_symbol(&sym);
     let sym_key = format!("{}:{}", sym.exchange, sym.ticker);
 
-    if class == AssetClass::Crypto && req.is_primary_pane {
+    if sym.exchange == "BINANCE" && req.is_primary_pane {
         let binance_tk = sym.ticker.replace(['-', '/'], "");
         let _ = state.stream_switch_tx.send(binance_tk);
     }
@@ -1064,7 +1076,10 @@ async fn api_chart_data(
     let (full_candles, source_label, is_live_source) =
         load_series(&state, &sym, tf, limit, req.force_refresh).await;
 
-    if let Some(last) = full_candles.last() {
+    if full_candles.is_empty() {
+        return Err((StatusCode::BAD_GATEWAY, source_label));
+    }
+    if let Some(last) = full_candles.last().filter(|_| is_live_source) {
         check_alerts_paper_and_quote(&state, &sym.ticker, last.close.to_f64());
     }
 
@@ -1076,7 +1091,7 @@ async fn api_chart_data(
         let name = guard
             .watchlist
             .iter()
-            .find(|w| w.ticker == sym.ticker)
+            .find(|w| w.exchange == sym.exchange && w.ticker == sym.ticker)
             .map(|w| w.name.clone())
             .unwrap_or_else(|| sym.ticker.clone());
 
@@ -1096,7 +1111,11 @@ async fn api_chart_data(
         let dto =
             build_quote_from_candles(&sym, &instrument_name, class, &full_candles, is_live_source);
         let mut guard = state.inner.lock().expect("workspace mutex");
-        if let Some(slot) = guard.watchlist.iter_mut().find(|w| w.ticker == sym.ticker) {
+        if let Some(slot) = guard
+            .watchlist
+            .iter_mut()
+            .find(|w| w.exchange == sym.exchange && w.ticker == sym.ticker)
+        {
             *slot = dto;
         }
     }
@@ -2925,23 +2944,12 @@ fn default_dom_levels() -> usize {
     14
 }
 
-async fn api_orderflow_dom(
-    State(state): State<DesktopServerState>,
-    Json(req): Json<OrderflowDomReq>,
-) -> Result<Json<DomLadderSnapshot>, (StatusCode, String)> {
-    let sym = parse_user_symbol(&req.symbol)
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid symbol".into()))?;
-    let tf = parse_timeframe(&req.tf).unwrap_or(Timeframe::Minutes(15));
-    let (candles, _, _) = load_series(&state, &sym, tf, 120, false).await;
-    let ladder = fetch_or_synthesize_l2(
-        &state.http_client,
-        &sym.exchange,
-        &sym.ticker,
-        &candles,
-        req.levels.clamp(6, 30),
+async fn api_orderflow_dom() -> impl IntoResponse {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(serde_json::json!({"code":"verified_depth_unavailable",
+        "message":"There is no verified symbol-and-venue depth connection here. No order book was synthesized."})),
     )
-    .await;
-    Ok(Json(ladder))
 }
 
 #[derive(Deserialize)]
@@ -3314,14 +3322,12 @@ struct AuthActionResp {
     mailcow_configured: bool,
     mailcow_sent: bool,
     message: String,
-    /// Populated ONLY when Mailcow SMTP has not been configured yet on localhost so local setup testing never dead-ends
-    local_dev_code: Option<String>,
 }
 
 async fn api_auth_status(State(state): State<DesktopServerState>) -> Json<serde_json::Value> {
     let mc = state.accounts.mailcow_config();
     Json(serde_json::json!({
-        "account": state.accounts.active_profile().map(|(p, _)| p),
+        "account": state.accounts.active_profile(),
         "mailcow": mc.masked_for_ui(),
     }))
 }
@@ -3338,43 +3344,30 @@ async fn api_auth_register(
     State(state): State<DesktopServerState>,
     Json(req): Json<AuthRegisterReq>,
 ) -> Result<Json<AuthActionResp>, (StatusCode, String)> {
+    let mc = state.accounts.try_mailcow_config().map_err(|_| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "account storage unavailable".into(),
+        )
+    })?;
+    if !mc.is_ready() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Email verification is not configured. No account was created.".into(),
+        ));
+    }
     let (prof, otp) = state
         .accounts
         .register_pending(&req.email, &req.display_name, &req.password)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-
-    let mc = state.accounts.mailcow_config();
-    let mc_ready = mc.is_ready();
-    let (sent, msg, dev_code) = if mc_ready {
-        match send_mailcow_verification_email(&mc, &prof.email, &prof.display_name, &otp).await {
-            Ok(_) => (
-                true,
-                format!(
-                    "6-digit verification code sent to {} via Mailcow ({}).",
-                    prof.email, mc.smtp_host
-                ),
-                None,
-            ),
-            Err(err) => (false, format!("Mailcow delivery failed: {err}"), None),
-        }
-    } else {
-        (
-            false,
-            format!(
-                "Account created for {}. Configure your Mailcow SMTP host in the 'Mailcow & SMTP' tab to send live emails, or verify locally with sandbox code {}.",
-                prof.email, otp
-            ),
-            Some(otp),
-        )
-    };
-
+    send_mailcow_verification_email(&mc,&prof.email,&prof.display_name,&otp).await
+        .map_err(|_|(StatusCode::SERVICE_UNAVAILABLE,"Verification email was not accepted by the mail server. Retry when delivery is available.".into()))?;
     Ok(Json(AuthActionResp {
         profile: Some(prof),
         verification_required: true,
-        mailcow_configured: mc_ready,
-        mailcow_sent: sent,
-        message: msg,
-        local_dev_code: dev_code,
+        mailcow_configured: true,
+        mailcow_sent: true,
+        message: "Mail server accepted the verification email. Check your inbox.".into(),
     }))
 }
 
@@ -3397,9 +3390,8 @@ async fn api_auth_verify(
         profile: Some(prof),
         verification_required: false,
         mailcow_configured: mc_ready,
-        mailcow_sent: true,
+        mailcow_sent: false,
         message: "Email verified — Candel account is active.".into(),
-        local_dev_code: None,
     }))
 }
 
@@ -3412,38 +3404,36 @@ async fn api_auth_resend(
     State(state): State<DesktopServerState>,
     Json(req): Json<AuthResendReq>,
 ) -> Result<Json<AuthActionResp>, (StatusCode, String)> {
+    let mc = state.accounts.try_mailcow_config().map_err(|_| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "account storage unavailable".into(),
+        )
+    })?;
+    if !mc.is_ready() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Email verification is not configured.".into(),
+        ));
+    }
     let (prof, otp) = state
         .accounts
         .regenerate_otp(&req.email)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    let mc = state.accounts.mailcow_config();
-    let mc_ready = mc.is_ready();
-    let (sent, msg, dev_code) = if mc_ready {
-        match send_mailcow_verification_email(&mc, &prof.email, &prof.display_name, &otp).await {
-            Ok(_) => (
-                true,
-                format!(
-                    "Fresh 6-digit code dispatched to {} via Mailcow.",
-                    prof.email
-                ),
-                None,
-            ),
-            Err(e) => (false, format!("Mailcow error: {e}"), None),
-        }
-    } else {
-        (
-            false,
-            format!("Mailcow SMTP not configured yet — local sandbox code: {otp}"),
-            Some(otp),
-        )
-    };
+    send_mailcow_verification_email(&mc, &prof.email, &prof.display_name, &otp)
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Verification email delivery failed. Retry when delivery is available.".into(),
+            )
+        })?;
     Ok(Json(AuthActionResp {
         profile: Some(prof),
         verification_required: true,
-        mailcow_configured: mc_ready,
-        mailcow_sent: sent,
-        message: msg,
-        local_dev_code: dev_code,
+        mailcow_configured: true,
+        mailcow_sent: true,
+        message: "Mail server accepted the new verification email. Check your inbox.".into(),
     }))
 }
 
@@ -3463,9 +3453,8 @@ async fn api_auth_login(
             profile: Some(prof),
             verification_required: false,
             mailcow_configured: mc_ready,
-            mailcow_sent: true,
+            mailcow_sent: false,
             message: "Signed in to Candel account.".into(),
-            local_dev_code: None,
         })),
         Err(AuthError::EmailNotVerified) => Ok(Json(AuthActionResp {
             profile: None,
@@ -3474,7 +3463,6 @@ async fn api_auth_login(
             mailcow_sent: false,
             message: "Email not verified yet — enter your 6-digit Mailcow code or click Resend."
                 .into(),
-            local_dev_code: None,
         })),
         Err(e) => Err((StatusCode::UNAUTHORIZED, e.to_string())),
     }
@@ -3587,8 +3575,14 @@ async fn api_mailcow_test(
     Ok(Json(rep))
 }
 
-async fn api_vault_list(State(state): State<DesktopServerState>) -> Json<Vec<VaultEntryUiDto>> {
-    Json(state.vault.list_ui_entries())
+async fn api_vault_list(
+    State(state): State<DesktopServerState>,
+) -> Result<Json<Vec<VaultEntryUiDto>>, (StatusCode, String)> {
+    state
+        .vault
+        .try_list_ui_entries()
+        .map(Json)
+        .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))
 }
 
 #[derive(Deserialize)]
@@ -3883,7 +3877,10 @@ async fn api_ai_mtf_prep(
     } else {
         "BEARISH (4H EMA20 < EMA50)"
     };
-    let spot = m15_bars.last().map(|c| c.close.to_f64()).unwrap_or(100.0);
+    let spot = m15_bars
+        .last()
+        .map(|c| c.close.to_f64())
+        .ok_or_else(|| (StatusCode::BAD_GATEWAY, "No market bars".to_owned()))?;
     let d1_poc = d1_vp.as_ref().map(|v| v.poc_price).unwrap_or(spot);
     let call_wall = gex.as_ref().map(|g| g.call_wall).unwrap_or(spot * 1.03);
     let put_wall = gex.as_ref().map(|g| g.put_wall).unwrap_or(spot * 0.97);
@@ -4016,14 +4013,14 @@ async fn load_series(
 
     if !force_refresh {
         if let Ok(guard) = state.inner.lock() {
-            if let Some((cached, label, live)) = guard.candle_cache.get(&cache_key) {
+            if let Some((cached, label, _)) = guard.candle_cache.get(&cache_key) {
                 if cached.len() >= limit.min(120) {
                     let slice = if cached.len() > limit {
                         cached[cached.len() - limit..].to_vec()
                     } else {
                         cached.clone()
                     };
-                    return (slice, label.clone(), *live);
+                    return (slice, format!("Cached snapshot: {label}"), false);
                 }
             }
         }
@@ -4049,21 +4046,8 @@ async fn load_series(
             };
             (slice, loaded.source_label, loaded.is_live_source)
         }
-        _ => {
-            if let Ok(stored) = state.store.load_recent(symbol, tf, limit) {
-                if stored.len() >= 20 {
-                    return (stored, "LOCAL CACHE".into(), false);
-                }
-            }
-            let seed = builtin_watchlist()
-                .into_iter()
-                .find(|i| i.symbol.ticker == symbol.ticker)
-                .map(|i| i.seed_price)
-                .unwrap_or(150.0);
-            let synth =
-                generate_synthetic_candles(limit.max(240), seed, timeframe_seconds(tf) as i64);
-            (synth, "OFFLINE SYNTHETIC".into(), false)
-        }
+        Ok(_) => (Vec::new(), "No bars returned".into(), false),
+        Err(error) => (Vec::new(), error.to_string(), false),
     }
 }
 
@@ -4088,12 +4072,16 @@ async fn refresh_watchlist_quotes(state: &DesktopServerState) {
             continue;
         }
         let dto = build_quote_from_candles(&sym, &name, class, &candles, is_live);
-        if let Some(last) = candles.last() {
+        if let Some(last) = candles.last().filter(|_| is_live) {
             check_alerts_paper_and_quote(state, &sym.ticker, last.close.to_f64());
         }
         {
             let mut guard = state.inner.lock().expect("workspace mutex");
-            if let Some(slot) = guard.watchlist.iter_mut().find(|w| w.ticker == sym.ticker) {
+            if let Some(slot) = guard
+                .watchlist
+                .iter_mut()
+                .find(|w| w.exchange == sym.exchange && w.ticker == sym.ticker)
+            {
                 *slot = dto.clone();
             }
         }
@@ -4112,7 +4100,23 @@ fn build_quote_from_candles(
     candles: &[Candle],
     is_live: bool,
 ) -> WatchlistItemDto {
-    let last = candles.last().map(|c| c.close.to_f64()).unwrap_or(100.0);
+    let Some(last) = candles.last().map(|c| c.close.to_f64()) else {
+        return WatchlistItemDto {
+            exchange: sym.exchange.clone(),
+            ticker: sym.ticker.clone(),
+            symbol_key: sym.to_string(),
+            name: name.to_string(),
+            asset_class: class.badge().to_string(),
+            price: None,
+            change: None,
+            change_pct: None,
+            high: None,
+            low: None,
+            volume: None,
+            sparkline: Vec::new(),
+            is_live: false,
+        };
+    };
     let lookback = candles.len().saturating_sub(24.min(candles.len()));
     let slice = if candles.is_empty() {
         &[]
@@ -4141,12 +4145,12 @@ fn build_quote_from_candles(
         symbol_key: format!("{}:{}", sym.exchange, sym.ticker),
         name: name.to_string(),
         asset_class: class.badge().to_string(),
-        price: last,
-        change,
-        change_pct,
-        high,
-        low,
-        volume,
+        price: Some(last),
+        change: Some(change),
+        change_pct: Some(change_pct),
+        high: Some(high),
+        low: Some(low),
+        volume: Some(volume),
         sparkline,
         is_live,
     }
@@ -4159,12 +4163,16 @@ fn check_alerts_paper_and_quote(state: &DesktopServerState, ticker: &str, price:
 
     if let Ok(mut guard) = state.inner.lock() {
         if let Some(item) = guard.watchlist.iter_mut().find(|w| w.ticker == ticker) {
-            let base = (item.price - item.change).max(1e-12);
-            item.price = price;
-            item.change = price - base;
-            item.change_pct = (item.change / base) * 100.0;
-            item.high = item.high.max(price);
-            item.low = item.low.min(price);
+            let base = item
+                .price
+                .zip(item.change)
+                .map(|(p, c)| p - c)
+                .filter(|v| *v > 0.0);
+            item.price = Some(price);
+            item.change = base.map(|open| price - open);
+            item.change_pct = base.map(|open| (price - open) / open * 100.0);
+            item.high = Some(item.high.map_or(price, |high| high.max(price)));
+            item.low = Some(item.low.map_or(price, |low| low.min(price)));
         }
 
         paper_events = guard.paper.on_price_update(ticker, price);
@@ -4457,7 +4465,11 @@ struct DesktopQuantPortfolioReq {
     #[serde(default)]
     weighting: candel_backtest::PortfolioWeightingMode,
     #[serde(default)]
+    spread_bps: Option<f64>,
+    #[serde(default)]
     target_annual_vol_pct: Option<f64>,
+    #[serde(default)]
+    periods_per_year: Option<f64>,
     #[serde(default)]
     worker_url: Option<String>,
 }
@@ -4493,8 +4505,12 @@ async fn api_quant_portfolio(
         weighting: req.weighting,
         commission_bps: 4.0,
         slippage_bps: 2.0,
+        spread_bps: req
+            .spread_bps
+            .unwrap_or_else(|| candel_backtest::PortfolioBacktestConfig::default().spread_bps),
         allow_short: true,
-        target_annual_vol_pct: req.target_annual_vol_pct.or(Some(18.0)),
+        target_annual_vol_pct: req.target_annual_vol_pct,
+        periods_per_year: req.periods_per_year,
     };
 
     if let Some(worker) = req
@@ -4568,8 +4584,6 @@ struct EmergencyFlattenReq {
     #[serde(default = "default_true")]
     lock_trading: bool,
     #[serde(default)]
-    fallback_price: Option<f64>,
-    #[serde(default)]
     reason: Option<String>,
 }
 
@@ -4598,13 +4612,11 @@ async fn api_paper_emergency_flatten(
 ) -> Json<EmergencyFlattenResp> {
     let req = req.unwrap_or(EmergencyFlattenReq {
         lock_trading: true,
-        fallback_price: None,
         reason: None,
     });
     let resp = {
         let mut guard = state.inner.lock().expect("workspace mutex");
-        let fallback = req.fallback_price.unwrap_or(100.0);
-        let (cancelled, closed, net_pnl) = guard.paper.emergency_flatten_all(fallback);
+        let (cancelled, closed, net_pnl) = guard.paper.emergency_flatten_all();
         let reason = req
             .reason
             .unwrap_or_else(|| "Emergency Kill-Switch Flatten Engaged".to_string());
@@ -4619,7 +4631,7 @@ async fn api_paper_emergency_flatten(
             .trigger_kill_switch(locked_now, reason.clone(), now_ms);
 
         let msg = format!(
-            "KILL-SWITCH EXECUTED: Flattened {} position(s), cancelled {} working order(s) ({:+.2} USD){}",
+            "Paper simulation: closed {} marked position(s), cancelled {} working order(s) ({:+.2} USD){}",
             closed,
             cancelled,
             net_pnl,
@@ -4802,12 +4814,12 @@ fn apply_crdt_into_workspace(guard: &mut WorkspaceInner) {
                     symbol_key: sw.symbol_key,
                     name: sw.name,
                     asset_class: sw.asset_class,
-                    price: 100.0,
-                    change: 0.0,
-                    change_pct: 0.0,
-                    high: 101.0,
-                    low: 99.0,
-                    volume: 0.0,
+                    price: None,
+                    change: None,
+                    change_pct: None,
+                    high: None,
+                    low: None,
+                    volume: None,
                     sparkline: Vec::new(),
                     is_live: false,
                 },
@@ -5105,13 +5117,21 @@ async fn api_hub_publish(
     let author = req
         .author
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            state
-                .accounts
-                .active_profile()
-                .map(|(p, _)| p.display_name)
-                .unwrap_or_else(|| "candel-quant".to_string())
-        });
+        .or_else(|| state.accounts.active_profile().map(|p| p.display_name))
+        .ok_or((
+            StatusCode::BAD_REQUEST,
+            "a submitting author is required".into(),
+        ))?;
+    let required = |value: Option<f64>| {
+        value.filter(|n| n.is_finite()).ok_or((
+            StatusCode::BAD_REQUEST,
+            "complete measured performance metrics and dataset tag are required".to_owned(),
+        ))
+    };
+    let dataset = req.dataset_tag.filter(|s| !s.trim().is_empty()).ok_or((
+        StatusCode::BAD_REQUEST,
+        "measured dataset tag is required".to_owned(),
+    ))?;
     let pkg = QuantHubPackage::new_signed(
         if slug.is_empty() {
             format!("strategy-{}", &Uuid::new_v4().to_string()[..8])
@@ -5122,24 +5142,16 @@ async fn api_hub_publish(
         author,
         req.version.unwrap_or_else(|| "1.0.0".to_string()),
         kind,
-        req.description.unwrap_or_else(|| {
-            "Verified strategy package published from Candel Desktop Studio.".to_string()
-        }),
-        if req.tags.is_empty() {
-            vec!["Verified".into(), "Studio".into()]
-        } else {
-            req.tags
-        },
+        req.description.unwrap_or_default(),
+        req.tags,
         req.source_code,
         TearSheetBadge {
-            oos_sharpe: req.oos_sharpe.unwrap_or(1.62),
-            oos_return_pct: req.oos_return_pct.unwrap_or(21.4),
-            max_drawdown_pct: req.max_drawdown_pct.unwrap_or(5.1),
-            win_rate_pct: req.win_rate_pct.unwrap_or(58.5),
-            deflated_sharpe_pct: req.deflated_sharpe_pct.unwrap_or(83.2),
-            dataset_tag: req
-                .dataset_tag
-                .unwrap_or_else(|| "Desktop-WalkForward".to_string()),
+            oos_sharpe: required(req.oos_sharpe)?,
+            oos_return_pct: required(req.oos_return_pct)?,
+            max_drawdown_pct: required(req.max_drawdown_pct)?,
+            win_rate_pct: required(req.win_rate_pct)?,
+            deflated_sharpe_pct: required(req.deflated_sharpe_pct)?,
+            dataset_tag: dataset,
         },
     );
 
@@ -5160,6 +5172,7 @@ async fn api_mobile_status(State(state): State<DesktopServerState>) -> Json<serd
     Json(serde_json::json!({
         "service": "candel-desktop",
         "version": env!("CARGO_PKG_VERSION"),
+        "account_mode":"paper","account_connected":false,"broker_controls_available":false,
         "active_symbol": guard.active_symbol_key,
         "equity": sum.equity,
         "unrealized_pnl": sum.unrealized_pnl,
@@ -5174,45 +5187,14 @@ async fn api_mobile_status(State(state): State<DesktopServerState>) -> Json<serd
     }))
 }
 
-#[derive(Deserialize)]
-struct MobileKillReq {
-    #[serde(default = "default_true")]
-    lock_trading: bool,
-    #[serde(default)]
-    disarm_only: bool,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-async fn api_mobile_kill_switch(
-    State(state): State<DesktopServerState>,
-    Json(req): Json<MobileKillReq>,
-) -> Json<serde_json::Value> {
-    if req.disarm_only || !req.lock_trading {
-        let risk = api_risk_disarm_kill(State(state)).await;
-        return Json(serde_json::json!({
-            "ok": true,
-            "emergency_kill_locked": risk.0.emergency_kill_locked,
-            "kill_lock_reason": risk.0.kill_lock_reason,
-        }));
-    }
-    let flat = api_paper_emergency_flatten(
-        State(state),
-        Json(Some(EmergencyFlattenReq {
-            lock_trading: true,
-            fallback_price: None,
-            reason: req.reason,
-        })),
+async fn api_mobile_kill_switch() -> impl IntoResponse {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(
+            serde_json::json!({"ok":false,"code":"broker_control_unavailable",
+        "message":"The legacy terminal contains a paper simulator, not a connected brokerage. No orders were changed."}),
+        ),
     )
-    .await;
-    Json(serde_json::json!({
-        "ok": true,
-        "message": flat.0.message,
-        "closed_positions": flat.0.closed_positions,
-        "cancelled_orders": flat.0.cancelled_orders,
-        "emergency_kill_locked": flat.0.emergency_kill_locked,
-        "kill_lock_reason": flat.0.kill_lock_reason,
-    }))
 }
 
 // ============================================================================
@@ -5584,7 +5566,10 @@ async fn api_exec_live_step(
     let tf = parse_timeframe(&req.tf)
         .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid timeframe".into()))?;
     let (candles, _, _) = load_series(&state, &sym, tf, 120, false).await;
-    let last_px = candles.last().map(|c| c.close.to_f64()).unwrap_or(100.0);
+    let last_px = candles
+        .last()
+        .map(|c| c.close.to_f64())
+        .ok_or_else(|| (StatusCode::BAD_GATEWAY, "No market bars".to_owned()))?;
     let avg_vol = if candles.is_empty() {
         1_000.0
     } else {

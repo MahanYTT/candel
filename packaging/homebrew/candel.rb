@@ -1,35 +1,20 @@
-# typed: false
 # frozen_string_literal: true
 
-# Candel v6.1.0 GA — Homebrew Cask (macOS Apple Silicon & Rosetta 2)
-# Tap usage:
-#   brew tap mahanytt/tap https://github.com/MahanYTT/candel
-#   brew install --cask candel
+# Local cask for the immutable v6.1.0 release, not a Homebrew gallery listing.
 cask "candel" do
   version "6.1.0"
-  sha256 :no_check # Verified against https://github.com/MahanYTT/candel/releases/download/v6.1.0/SHA256SUMS.txt
+  sha256 "f5da73cbbdd6b55870416215bd1b8bf8037d40585a845b694ece89f8815073af"
 
   url "https://github.com/MahanYTT/candel/releases/download/v#{version}/Candel-macos-aarch64.dmg",
       verified: "github.com/MahanYTT/candel/"
   name "Candel"
-  desc "Native Rust & WebGPU charting, L3 MBO quant, Macro Temporal RAG & FIX 4.4 terminal"
+  desc "Desktop charting workspace and command-line tool"
   homepage "https://candel.app/"
 
-  livecheck do
-    url :url
-    strategy :github_latest
-  end
-
-  auto_updates true
+  depends_on arch: :arm64
   depends_on macos: ">= :monterey"
 
   app "Candel.app"
+  binary "#{appdir}/Candel.app/Contents/MacOS/candel", target: "candel"
   binary "#{appdir}/Candel.app/Contents/MacOS/candel-desktop", target: "candel-desktop"
-
-  zap trash: [
-    "~/Library/Application Support/Candel",
-    "~/Library/Caches/app.candel.desktop",
-    "~/Library/Preferences/app.candel.desktop.plist",
-    "~/Library/Saved Application State/app.candel.desktop.savedState",
-  ]
 end

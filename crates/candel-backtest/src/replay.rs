@@ -169,6 +169,8 @@ impl BarReplaySession {
             quantity: pos.quantity,
             gross_pnl,
             fees: total_fees,
+            entry_fee: pos.entry_fee,
+            exit_fee,
             net_pnl,
             return_pct,
             exit_reason: "Replay Manual Close".into(),

@@ -12,3 +12,8 @@ node_modules/
 dist/
 .vscode/
 .idea/
+
+# Local smoke-test and static-output files
+__pycache__/
+*.pyc
+/_site/

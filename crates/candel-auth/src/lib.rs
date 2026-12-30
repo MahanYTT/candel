@@ -9,9 +9,9 @@ pub mod vault;
 
 pub use accounts::{AccountManager, AuthError, PublicUserProfile, UserAccount};
 pub use mailcow::{
-    build_verification_mime_email, mask_token, send_mailcow_verification_email,
-    verify_mailcow_connection, MailcowConfig, MailcowConfigUiDto, MailcowError,
-    MailcowHealthReport, SmtpTlsMode,
+    build_verification_mime_email, mask_token, send_mailcow_recovery_email,
+    send_mailcow_verification_email, verify_mailcow_connection, MailcowConfig, MailcowConfigUiDto,
+    MailcowError, MailcowHealthReport, SmtpTlsMode,
 };
 pub use vault::{
     validate_credential_format, ApiKeyVault, ServiceSpec, StoredCredential, VaultCategory,

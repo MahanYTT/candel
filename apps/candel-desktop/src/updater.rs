@@ -6,8 +6,13 @@ use sha2::{Digest, Sha256};
 use std::{path::PathBuf, process::Command, time::Duration};
 
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/MahanYTT/candel/releases/latest";
-const UPDATER_UA: &str =
-    "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)";
+const UPDATER_UA: &str = concat!(
+    "Candel/",
+    env!("CARGO_PKG_VERSION"),
+    " (+",
+    env!("CARGO_PKG_REPOSITORY"),
+    ")"
+);
 
 #[derive(Debug, Clone)]
 pub struct ReleaseUpdate {

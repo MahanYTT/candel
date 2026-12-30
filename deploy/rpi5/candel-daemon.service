@@ -1,5 +1,5 @@
 [Unit]
-Description=Candel Ultra-Lean Trading Backend Daemon (candel.app)
+Description=Candel loopback chart and reference-data service
 After=network-online.target
 Wants=network-online.target
 
@@ -10,10 +10,14 @@ Group=candel
 ExecStart=/usr/local/bin/candel-daemon
 Restart=on-failure
 RestartSec=3
+StateDirectory=candel
+StateDirectoryMode=0700
+UMask=0077
+Environment=CANDEL_DATA_DIR=/var/lib/candel
 Environment=CANDEL_PORT=8787
 Environment=RUST_LOG=candel_daemon=info
 
-# Hard Raspberry Pi 5 resource guardrails so other services never starve
+# Example service resource budgets, not measured memory/latency guarantees.
 MemoryMax=256M
 MemoryHigh=180M
 CPUQuota=40%

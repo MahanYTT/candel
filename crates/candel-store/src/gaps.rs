@@ -11,29 +11,31 @@ pub struct TimeGap {
     pub missing_bars: usize,
 }
 
-/// Scans a chronologically sorted slice of candles and identifies missing bars
-/// for a fixed bar duration `step_ns`.
+/// Detect only proven missing buckets on a continuous fixed-duration grid.
+/// Do not use this as a holiday/session-aware equity gap detector. A pair
+/// that is backward or not aligned to the same grid is not evidence for a
+/// specific missing interval. Arithmetic remains defined at timestamp limits.
 pub fn detect_gaps(candles: &[Candle], step_ns: i64) -> Vec<TimeGap> {
-    if candles.len() < 2 || step_ns <= 0 {
+    if step_ns <= 0 {
         return Vec::new();
     }
-    let mut gaps = Vec::new();
-    for pair in candles.windows(2) {
-        let prev = pair[0].timestamp_ns;
-        let next = pair[1].timestamp_ns;
-        let delta = next - prev;
-        if delta > step_ns {
-            let missing = ((delta / step_ns) - 1) as usize;
-            if missing > 0 {
-                gaps.push(TimeGap {
-                    start_ns: prev + step_ns,
-                    end_ns: next - step_ns,
-                    missing_bars: missing,
-                });
+    let step = i128::from(step_ns);
+    candles
+        .windows(2)
+        .filter_map(|pair| {
+            let prev = i128::from(pair[0].timestamp_ns);
+            let next = i128::from(pair[1].timestamp_ns);
+            let delta = next - prev;
+            if delta <= step || delta % step != 0 {
+                return None;
             }
-        }
-    }
-    gaps
+            Some(TimeGap {
+                start_ns: i64::try_from(prev + step).ok()?,
+                end_ns: i64::try_from(next - step).ok()?,
+                missing_bars: usize::try_from(delta / step - 1).ok()?,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -52,6 +54,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn does_not_guess_from_irregular_reverse_or_extreme_timestamps() {
+        assert!(detect_gaps(&[bar_at(0), bar_at(25)], 10).is_empty());
+        assert!(detect_gaps(&[bar_at(50), bar_at(0)], 10).is_empty());
+        let g = detect_gaps(&[bar_at(i64::MIN + 1), bar_at(i64::MAX)], i64::MAX);
+        assert_eq!(
+            g,
+            vec![TimeGap {
+                start_ns: 0,
+                end_ns: 0,
+                missing_bars: 1
+            }]
+        );
+    }
     #[test]
     fn detects_missing_bar_ranges() {
         let step = 60_000_000_000_i64;

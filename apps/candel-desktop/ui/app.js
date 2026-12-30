@@ -6162,6 +6162,9 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
     updateGpuWsTelemetryBadge();
   }
 
+  function observedMetric(value, digits, unit = "") {
+    return Number.isFinite(value) ? value.toFixed(digits) + unit : "Not available";
+  }
   async function runScriptBacktest() {
     let source = document.getElementById("scriptSourceEditor").value;
     if (source.includes("//@version=") || source.includes("strategy(") || source.includes("indicator(") || source.includes("ta.")) {
@@ -6188,11 +6191,11 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       const npEl = document.getElementById("kpiNetProfit");
       npEl.textContent = `${m.net_profit >= 0 ? "+" : ""}$${m.net_profit.toFixed(2)} (${m.total_return_pct >= 0 ? "+" : ""}${m.total_return_pct.toFixed(2)}%)`;
       npEl.className = `kpi-val mono ${m.net_profit >= 0 ? "up-text" : "down-text"}`;
-      document.getElementById("kpiWinRate").textContent = `${m.win_rate_pct.toFixed(1)}% (${m.total_trades} trades)`;
-      document.getElementById("kpiPf").textContent = Number.isFinite(m.profit_factor) ? m.profit_factor.toFixed(2) : "∞";
-      document.getElementById("kpiSharpe").textContent = m.sharpe_ratio.toFixed(2);
+      document.getElementById("kpiWinRate").textContent = `${observedMetric(m.win_rate_pct, 1, "%")} (${m.total_trades} trades)`;
+      document.getElementById("kpiPf").textContent = observedMetric(m.profit_factor, 2);
+      document.getElementById("kpiSharpe").textContent = observedMetric(m.sharpe_per_observation, 2);
       document.getElementById("kpiDd").textContent = `-${m.max_drawdown_pct.toFixed(2)}%`;
-      document.getElementById("kpiMc").textContent = `${rep.monte_carlo.probability_of_profit_pct.toFixed(1)}% (P50 $${rep.monte_carlo.p50_final_equity.toFixed(0)})`;
+      document.getElementById("kpiMc").textContent = !rep.monte_carlo?.runs ? "Not available" : `${rep.monte_carlo.probability_of_profit_pct.toFixed(1)}% (P50 $${rep.monte_carlo.p50_final_equity.toFixed(0)})`;
 
       const tbody = document.getElementById("tradesTableBody");
       tbody.innerHTML = "";
@@ -6301,26 +6304,22 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
       state.sweepReport = rep;
       state.hoveredSweepCell = rep.best_plateau_cell || rep.best_raw_cell || null;
 
-      document.getElementById("qkpiSpeed").textContent = `${rep.total_combinations} runs · ${Math.round(rep.combinations_per_sec).toLocaleString("en-US")}/s (${rep.worker_threads}T)`;
-      if (rep.best_plateau_cell) {
-        const w = rep.best_plateau_cell;
-        document.getElementById("qkpiPlateau").textContent = `${w.fast_param}/${w.slow_param} · SR ${w.sharpe_ratio.toFixed(2)}`;
-        document.getElementById("sweepCellDetailText").textContent = `★ Optimal 8-Neighbor Plateau: ${rep.fast_label}=${w.fast_param} × ${rep.slow_label}=${w.slow_param} · Plateau ${w.plateau_score.toFixed(2)} · Return ${w.total_return_pct >= 0 ? "+" : ""}${w.total_return_pct.toFixed(2)}% · Backend: ${rep.execution_backend} (${rep.elapsed_ms.toFixed(1)}ms)`;
+      document.getElementById("qkpiSpeed").textContent = Number.isFinite(rep.combinations_per_sec)
+        ? `${rep.total_combinations} runs; ${Math.round(rep.combinations_per_sec)}/s`
+        : `${rep.total_combinations} runs; speed not measured`;
+      const winner = rep.best_plateau_cell || rep.best_raw_cell;
+      document.getElementById("qkpiPlateau").textContent = winner
+        ? `${winner.fast_param}/${winner.slow_param}; SR/observation ${observedMetric(winner.sharpe_per_observation, 2)}`
+        : "No qualifying cell";
+      document.getElementById("sweepCellDetailText").textContent = rep.validation_method;
+      document.getElementById("applySweepWinnerBtn").disabled = !winner || !rep.winning_script_source;
+      for (const id of ["qkpiDsr", "qkpiCpcv", "qkpiPbo"]) {
+        const node = document.getElementById(id);
+        node.textContent = "Not computed";
+        node.style.color = "";
       }
-      const dsrEl = document.getElementById("qkpiDsr");
-      dsrEl.textContent = `${rep.deflated_sharpe_ratio_pct.toFixed(1)}%`;
-      dsrEl.style.color = rep.deflated_sharpe_ratio_pct >= 65 ? "var(--tv-up-bright)" : "#fbbf24";
-
-      const cpcvEl = document.getElementById("qkpiCpcv");
-      cpcvEl.textContent = `${rep.cpcv_median_oos_sharpe.toFixed(2)} SR`;
-      cpcvEl.style.color = rep.cpcv_median_oos_sharpe > 0 ? "var(--tv-up-bright)" : "var(--tv-down-bright)";
-
-      const pboEl = document.getElementById("qkpiPbo");
-      pboEl.textContent = `${rep.probability_of_backtest_overfitting_pct.toFixed(1)}%`;
-      pboEl.style.color = rep.probability_of_backtest_overfitting_pct <= 35 ? "var(--tv-up-bright)" : "var(--tv-down-bright)";
-
       renderSweepHeatmap();
-      setStatus(`Quant Cluster completed ${rep.total_combinations} combinations on ${rep.execution_backend} in ${rep.elapsed_ms.toFixed(1)}ms`);
+      setStatus(`Compared ${rep.total_combinations} in-sample cells on ${rep.execution_backend}. Runtime: ${observedMetric(rep.elapsed_ms, 1, "ms")}.`);
     } catch (err) {
       showToast(`Parameter sweep error: ${err.message}`, "error");
     } finally {
@@ -6377,12 +6376,12 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
         const y = padT + r * ch;
 
         roundRect(c, x + 1, y + 1, Math.max(2, cw - 2), Math.max(2, ch - 2), 3);
-        if (!cell || !cell.valid) {
+        if (!cell || !cell.valid || !Number.isFinite(cell.sharpe_per_observation)) {
           c.fillStyle = "rgba(255, 255, 255, 0.03)";
           c.fill();
           continue;
         }
-        c.fillStyle = sharpeToThermalColor(cell.sharpe_ratio);
+        c.fillStyle = sharpeToThermalColor(cell.sharpe_per_observation);
         c.fill();
 
         const isWinner = winner && winner.row_idx === r && winner.col_idx === col;
@@ -6398,7 +6397,7 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
           c.font = `${isWinner ? "700" : "500"} 9.5px "JetBrains Mono", monospace`;
           c.textAlign = "center";
           c.textBaseline = "middle";
-          const lbl = isWinner ? `★${cell.sharpe_ratio.toFixed(1)}` : cell.sharpe_ratio.toFixed(2);
+          const lbl = isWinner ? `★${observedMetric(cell.sharpe_per_observation,1)}` : observedMetric(cell.sharpe_per_observation,2);
           c.fillText(lbl, x + cw * 0.5, y + ch * 0.5);
         }
       }
@@ -6425,11 +6424,11 @@ signal_short(crossunder(f, s), "Impulse bear cross")`,
   }
 
   async function applySweepWinnerToScript() {
-    if (!state.sweepReport) return;
+    if (!state.sweepReport?.winning_script_source) return;
     document.getElementById("scriptSourceEditor").value = state.sweepReport.winning_script_source;
     const w = state.sweepReport.best_plateau_cell;
     showToast(
-      `Applied Plateau Winner (${w ? `${w.fast_param}/${w.slow_param}` : "Optimal"}) & launching 500-run Monte Carlo`,
+      `Applied Plateau Winner (${w ? `${w.fast_param}/${w.slow_param}` : "Optimal"}); running a historical test`,
       "info"
     );
     await runScriptBacktest();
@@ -6467,7 +6466,7 @@ signal_long(close > hi[1], "Donchian Breakout")
 signal_short(close < lo[1], "Donchian Breakdown")`;
     }
     document.getElementById("scriptSourceEditor").value = src;
-    showToast(`Applied cell (${f}/${s} · Sharpe ${cell.sharpe_ratio.toFixed(2)}) & running Strategy Tester`, "info");
+    showToast(`Applied cell (${f}/${s} · Sharpe ${observedMetric(cell.sharpe_per_observation,2)}) & running Strategy Tester`, "info");
     await runScriptBacktest();
   }
 
@@ -6493,18 +6492,19 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
         tf: state.tf,
         script_source: scriptSource,
         weighting,
-        target_annual_vol_pct: 18.0,
+        target_annual_vol_pct: null, // no explicit periods per year supplied by this legacy chart
         worker_url: workerUrl,
       });
       state.portfolioReport = rep;
 
+      const definedRatio=(v,n=2)=>Number.isFinite(v)?v.toFixed(n):"Not defined";
       const retEl = document.getElementById("pkpiRet");
-      retEl.textContent = `${rep.total_return_pct >= 0 ? "+" : ""}${rep.total_return_pct.toFixed(2)}% ($${rep.net_profit.toFixed(0)})`;
+      retEl.textContent = `${rep.total_return_pct >= 0 ? "+" : ""}${rep.total_return_pct.toFixed(2)}% (notional ${rep.net_profit.toFixed(0)})`;
       retEl.style.color = rep.total_return_pct >= 0 ? "var(--tv-up-bright)" : "var(--tv-down-bright)";
 
-      document.getElementById("pkpiSharpe").textContent = rep.sharpe_ratio.toFixed(2);
+      document.getElementById("pkpiSharpe").textContent = definedRatio(rep.sharpe_ratio,2);
       document.getElementById("pkpiDd").textContent = `${rep.max_drawdown_pct.toFixed(2)}%`;
-      document.getElementById("pkpiDiv").textContent = `${rep.diversification_ratio.toFixed(2)}×`;
+      document.getElementById("pkpiDiv").textContent = `${definedRatio(rep.diversification_ratio,2)}×`;
       document.getElementById("pkpiBets").textContent = `${rep.effective_bets_n.toFixed(2)} / ${rep.asset_attributions.length}`;
 
       const tbody = document.getElementById("portfolioTableBody");
@@ -6516,8 +6516,8 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
           .map((sym, j) => {
             if (j === idx) return "";
             const shortSym = sym.split(":").pop();
-            const val = Number(corrRow[j] || 0);
-            return `<span class="corr-chip mono">${escapeHtml(shortSym)} ${val >= 0 ? "+" : ""}${val.toFixed(2)}</span>`;
+            const val = corrRow[j];
+            return `<span class="corr-chip mono">${escapeHtml(shortSym)} ${val >= 0 ? "+" : ""}${definedRatio(val,2)}</span>`;
           })
           .join("");
 
@@ -6527,8 +6527,8 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
           <td class="mono" style="color:var(--accent-pill);">${att.weight_pct.toFixed(1)}%</td>
           <td class="mono ${up ? "up-text" : "down-text"}">${up ? "+" : ""}$${att.net_pnl.toFixed(2)}</td>
           <td class="mono ${up ? "up-text" : "down-text"}">${att.return_pct >= 0 ? "+" : ""}${att.return_pct.toFixed(2)}%</td>
-          <td class="mono">${att.sharpe_ratio.toFixed(2)}</td>
-          <td class="mono">${att.annualized_vol_pct.toFixed(1)}%</td>
+          <td class="mono">${definedRatio(att.sharpe_ratio,2)}</td>
+          <td class="mono">${definedRatio(att.annualized_vol_pct,1)}%</td>
           <td>${corrBadges}</td>
         `;
         tr.onclick = async () => {
@@ -6539,7 +6539,7 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
       });
 
       renderPortfolioEquityCurve();
-      setStatus(`Portfolio Engine complete: Sharpe ${rep.sharpe_ratio.toFixed(2)} · Diversification ${rep.diversification_ratio.toFixed(2)}× across ${rep.asset_attributions.length} sleeves`);
+      setStatus(`Portfolio Engine complete: Sharpe ${definedRatio(rep.sharpe_ratio,2)} · Diversification ${definedRatio(rep.diversification_ratio,2)}× across ${rep.asset_attributions.length} sleeves`);
     } catch (err) {
       showToast(`Portfolio engine error: ${err.message}`, "error");
     } finally {
@@ -7484,7 +7484,7 @@ signal_short(close < lo[1], "Donchian Breakdown")`;
           renderSweepHeatmap();
           const detail = document.getElementById("sweepCellDetailText");
           if (cell.valid) {
-            detail.textContent = `${state.sweepReport.fast_label}=${cell.fast_param} × ${state.sweepReport.slow_label}=${cell.slow_param}  →  Sharpe ${cell.sharpe_ratio.toFixed(2)}  |  Plateau Score ${cell.plateau_score.toFixed(2)}  |  Return ${cell.total_return_pct >= 0 ? "+" : ""}${cell.total_return_pct.toFixed(2)}%  |  Max DD ${cell.max_drawdown_pct.toFixed(2)}%  |  Trades ${cell.trades}`;
+            detail.textContent = `${state.sweepReport.fast_label}=${cell.fast_param} × ${state.sweepReport.slow_label}=${cell.slow_param}  →  SR/observation ${observedMetric(cell.sharpe_per_observation,2)}  |  Plateau Score ${observedMetric(cell.plateau_score,2)}  |  Return ${cell.total_return_pct >= 0 ? "+" : ""}${observedMetric(cell.total_return_pct,2)}%  |  Max DD ${observedMetric(cell.max_drawdown_pct,2)}%  |  Trades ${cell.trades}`;
           } else {
             detail.textContent = `${state.sweepReport.fast_label}=${cell.fast_param} × ${state.sweepReport.slow_label}=${cell.slow_param}  →  Skipped (Fast >= Slow ordering constraint)`;
           }

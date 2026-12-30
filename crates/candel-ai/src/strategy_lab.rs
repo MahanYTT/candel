@@ -15,6 +15,15 @@ pub struct StrategyLabConfig {
     pub backtest: BacktestConfig,
 }
 
+impl StrategyLabConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(0.5..=0.85).contains(&self.train_split) || !(1..=50_000).contains(&self.min_oos_trades)
+        {
+            return Err("Supply a training fraction from 0.50 to 0.85 and a positive minimum of up to 50,000 held-out trades.".into());
+        }
+        self.backtest.validate().map_err(|e| e.to_string())
+    }
+}
 impl Default for StrategyLabConfig {
     fn default() -> Self {
         Self {
@@ -34,8 +43,8 @@ pub struct CandidateEvaluation {
     pub source: String,
     pub in_sample: PerformanceMetrics,
     pub out_of_sample: PerformanceMetrics,
-    /// Out-of-sample return / max(abs(in-sample return), 1.0) — detects curve-fitting.
-    pub walk_forward_ratio: f64,
+    /// Test return divided by absolute training return when defined. Not a probability.
+    pub walk_forward_ratio: Option<f64>,
     pub passed_walk_forward: bool,
     pub composite_score: f64,
 }
@@ -46,11 +55,11 @@ pub struct StrategyLabReport {
     pub candidates: Vec<CandidateEvaluation>,
     pub train_bars: usize,
     pub test_bars: usize,
+    pub selection_basis: String,
 }
 
-/// Self-evolving strategy lab: generates candidate strategies, compiles & backtests
-/// them through `candel-script` + `candel-backtest`, and validates with a 70/30
-/// walk-forward split to catch overfitting.
+/// Historical comparison of four fixed scripts on separated training and test periods.
+/// Reports the supplied observations, not a forecast or a probability of generalization.
 pub struct StrategyLab;
 
 impl StrategyLab {
@@ -96,17 +105,28 @@ signal_short(close < lo[1], "20-bar low breakdown")"##,
     }
 
     pub fn evolve(candles: &[Candle], config: &StrategyLabConfig) -> StrategyLabReport {
-        if candles.len() < 40 {
-            return StrategyLabReport {
-                winner: None,
-                candidates: Vec::new(),
-                train_bars: candles.len(),
-                test_bars: 0,
-            };
+        let unavailable = |reason: String| StrategyLabReport {
+            winner: None,
+            candidates: vec![],
+            train_bars: 0,
+            test_bars: 0,
+            selection_basis: reason,
+        };
+        if let Err(e) = config.validate() {
+            return unavailable(e);
         }
-
-        let split = ((candles.len() as f64) * config.train_split.clamp(0.5, 0.85)).round() as usize;
-        let split = split.clamp(25, candles.len() - 15);
+        if let Err(e) = BacktestEngine::validate_observations(candles) {
+            return unavailable(e.to_string());
+        }
+        let split = (candles.len() as f64 * config.train_split).round() as usize;
+        if split < 25 || candles.len() - split < 15 {
+            return unavailable("The requested split needs at least 25 training and 15 held-out observations; no split or strategy was substituted.".into());
+        }
+        // Only performance metrics are returned; no bootstrap is used to choose or evaluate a candidate.
+        let config_for_bars = BacktestConfig {
+            monte_carlo_runs: 0,
+            ..config.backtest.clone()
+        };
         let train = &candles[..split];
         let test = &candles[split..];
 
@@ -116,7 +136,7 @@ signal_short(close < lo[1], "20-bar low breakdown")"##,
                 train,
                 source,
                 SandboxLimits::default(),
-                &config.backtest,
+                &config_for_bars,
             ) else {
                 continue;
             };
@@ -124,21 +144,23 @@ signal_short(close < lo[1], "20-bar low breakdown")"##,
                 test,
                 source,
                 SandboxLimits::default(),
-                &config.backtest,
+                &config_for_bars,
             ) else {
                 continue;
             };
 
             let is_ret = is_rep.metrics.total_return_pct;
             let oos_ret = oos_rep.metrics.total_return_pct;
-            let wf_ratio = oos_ret / is_ret.abs().max(1.0);
+            let wf_ratio = if is_ret.abs() > 1e-12 {
+                Some(oos_ret / is_ret.abs())
+            } else {
+                None
+            };
             let passed = oos_rep.metrics.total_trades >= config.min_oos_trades
                 && oos_rep.metrics.max_drawdown_pct < 35.0;
 
-            let composite_score = (oos_rep.metrics.sharpe_ratio * 2.0) + (oos_ret * 0.25)
-                - (oos_rep.metrics.max_drawdown_pct * 0.15)
-                + (is_rep.metrics.sharpe_ratio * 0.5);
-
+            // Select on the training data alone; test outcomes cannot change who was selected.
+            let composite_score = is_ret - is_rep.metrics.max_drawdown_pct;
             evaluated.push(CandidateEvaluation {
                 name: name.into(),
                 source: source.into(),
@@ -151,13 +173,17 @@ signal_short(close < lo[1], "20-bar low breakdown")"##,
         }
 
         evaluated.sort_by(|a, b| b.composite_score.total_cmp(&a.composite_score));
-        let winner = evaluated.first().cloned();
+        let winner = evaluated
+            .iter()
+            .find(|c| c.in_sample.total_trades > 0)
+            .cloned();
 
         StrategyLabReport {
             winner,
             candidates: evaluated,
             train_bars: train.len(),
             test_bars: test.len(),
+            selection_basis:"Ranked on the training return percentage minus training peak drawdown percentage; at least one training trade required for a selection. The separate test period was not used for ranking.".into(),
         }
     }
 }
@@ -167,6 +193,58 @@ mod tests {
     use super::*;
     use candel_core::generate_synthetic_candles;
 
+    #[test]
+    fn rejects_invalid_or_impossible_split_instead_of_changing_it() {
+        let c = generate_synthetic_candles(60, 100., 23);
+        for f in [0.2, 0.99, f64::NAN] {
+            let r = StrategyLab::evolve(
+                &c,
+                &StrategyLabConfig {
+                    train_split: f,
+                    ..Default::default()
+                },
+            );
+            assert!(r.winner.is_none() && r.candidates.is_empty());
+            assert_eq!(r.train_bars, 0);
+        }
+        let r = StrategyLab::evolve(&c[..40], &StrategyLabConfig::default());
+        assert!(r.selection_basis.contains("no split"));
+        assert_eq!(r.test_bars, 0);
+    }
+    #[test]
+    fn held_out_prices_cannot_choose_the_training_winner() {
+        let original = generate_synthetic_candles(240, 100., 60);
+        let cfg = StrategyLabConfig::default();
+        let a = StrategyLab::evolve(&original, &cfg);
+        let mut changed = original.clone();
+        for (i, c) in changed[a.train_bars..].iter_mut().enumerate() {
+            let v = candel_core::Price::from_f64(if i % 2 == 0 { 101. } else { 65. });
+            c.high = v;
+            c.low = v;
+            c.open = v;
+            c.close = v;
+        }
+        let b = StrategyLab::evolve(&changed, &cfg);
+        assert_eq!(
+            a.winner.as_ref().unwrap().name,
+            b.winner.as_ref().unwrap().name
+        );
+        assert_eq!(
+            a.candidates
+                .iter()
+                .map(|c| (&c.name, c.composite_score))
+                .collect::<Vec<_>>(),
+            b.candidates
+                .iter()
+                .map(|c| (&c.name, c.composite_score))
+                .collect::<Vec<_>>()
+        );
+        assert!(a
+            .candidates
+            .iter()
+            .zip(&b.candidates)
+            .any(|(x, y)| x.out_of_sample.total_return_pct != y.out_of_sample.total_return_pct));
+    }
     #[test]
     fn strategy_lab_evaluates_and_ranks_candidates_walk_forward() {
         let candles = generate_synthetic_candles(240, 100.0, 60);
