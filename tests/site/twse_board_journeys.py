@@ -39,7 +39,11 @@ def run(browser, url, report, route, width, height):
                 external.append(u.hostname);r.abort();return
             paths.append(u.path);r.continue_()
         ctx.route("**/*",guard);p.on("response",lambda r:bad.append([r.status,r.url]) if r.status>=400 else None)
-        p.goto(url+route); link=p.locator("#twse-board-link");link.focus();link.press("Enter")
+        p.goto(url+route); link=p.locator("#twse-board-link")
+        with p.expect_popup() as report_page:
+            link.focus();link.press("Enter")
+        p=report_page.value;p.wait_for_load_state("domcontentloaded")
+        p.on("pageerror",lambda e: errors.append(str(e)))
         p.locator("#query").wait_for(state="visible");p.wait_for_function("!document.querySelector('#query').disabled")
         assert p.locator("#edition").inner_text()==report["session_date"]
         assert report["source_sha256"] in p.locator("#retrieval").inner_text()
